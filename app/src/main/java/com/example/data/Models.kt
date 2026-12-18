@@ -1,0 +1,316 @@
+package com.example.data
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+enum class ChatType {
+    DIRECT, GROUP, COMMUNITY;
+
+    companion object {
+        fun fromRaw(raw: String?): ChatType =
+            entries.firstOrNull { it.name == raw } ?: DIRECT
+    }
+}
+
+enum class MessageType {
+    TEXT, IMAGE, AUDIO, POLL, LOCATION, DOCUMENT, SPLIT_BILL, SYSTEM;
+
+    companion object {
+        fun fromRaw(raw: String?): MessageType =
+            entries.firstOrNull { it.name == raw } ?: TEXT
+    }
+}
+
+enum class StatusType {
+    TEXT, IMAGE;
+
+    companion object {
+        fun fromRaw(raw: String?): StatusType =
+            entries.firstOrNull { it.name == raw } ?: TEXT
+    }
+}
+
+enum class CallType {
+    VOICE, VIDEO;
+
+    companion object {
+        fun fromRaw(raw: String?): CallType =
+            entries.firstOrNull { it.name == raw } ?: VOICE
+    }
+}
+
+enum class CallDirection {
+    INCOMING, OUTGOING, MISSED;
+
+    companion object {
+        fun fromRaw(raw: String?): CallDirection =
+            entries.firstOrNull { it.name == raw } ?: OUTGOING
+    }
+}
+
+enum class CallStatus {
+    RINGING, CONNECTED, ENDED, DECLINED, MISSED;
+
+    companion object {
+        fun fromRaw(raw: String?): CallStatus =
+            entries.firstOrNull { it.name == raw } ?: RINGING
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CallSession(
+    @DocumentId val id: String = "",
+    val callerUid: String = "",
+    val callerName: String = "",
+    val callerPhotoUrl: String? = null,
+    val calleeUid: String = "",
+    val calleeName: String = "",
+    val calleePhotoUrl: String? = null,
+    val memberUids: List<String> = emptyList(),
+    val callType: String = "VOICE",
+    val status: String = "RINGING",
+    val offerSdp: String? = null,
+    val answerSdp: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class IceCandidateRecord(
+    @DocumentId val id: String = "",
+    val sessionId: String = "",
+    val senderId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val sdpMid: String = "",
+    val sdpMLineIndex: Int = 0,
+    val candidate: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserPrivate(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val email: String? = null,
+    val about: String = "Hey there! I am using VerdeChat.",
+    val photoUrl: String? = null,
+    val readReceipts: Boolean = true,
+    val themeMode: String = "SYSTEM",
+    val wallpaperId: String = "doodle",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserPublic(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val about: String = "Hey there! I am using VerdeChat.",
+    val photoUrl: String? = null,
+    val discoverable: Boolean = true,
+    val online: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CallLog(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val peerUid: String = "",
+    val peerName: String = "",
+    val peerPhotoUrl: String? = null,
+    val callType: String = "VOICE",
+    val direction: String = "OUTGOING",
+    val durationSeconds: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ChatThread(
+    @DocumentId val id: String = "",
+    val chatType: String = "DIRECT",
+    val title: String = "",
+    val description: String? = null,
+    val avatarUrl: String? = null,
+    val createdBy: String = "",
+    val memberUids: List<String> = emptyList(),
+    val adminUids: List<String> = emptyList(),
+    val memberNames: Map<String, String> = emptyMap(),
+    val lastMessageText: String = "",
+    val lastMessageType: String = "TEXT",
+    val lastMessageSenderId: String = "",
+    val lastMessageSenderName: String = "",
+    val lastMessageReadBy: List<String> = emptyList(),
+    val archivedBy: List<String> = emptyList(),
+    val pinnedBy: List<String> = emptyList(),
+    val mutedBy: List<String> = emptyList(),
+    val favoritedBy: List<String> = emptyList(),
+    val typingUids: List<String> = emptyList(),
+    val disappearingSeconds: Long = 0L,
+    val pinnedMessageId: String? = null,
+    val pinnedMessagePreview: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    fun isUnreadFor(currentUserId: String): Boolean =
+        !isSelfChat(currentUserId) &&
+            lastMessageSenderId.isNotBlank() &&
+            lastMessageSenderId != currentUserId &&
+            currentUserId !in lastMessageReadBy
+
+    fun resolveDisplayName(currentUserId: String): String {
+        if (ChatType.fromRaw(chatType) != ChatType.DIRECT) {
+            return title.ifBlank { "Group Chat" }
+        }
+        if (memberUids.size <= 1) {
+            val selfName = memberNames[currentUserId] ?: title.ifBlank { "You" }
+            return "$selfName (You)"
+        }
+        val peerUid = memberUids.firstOrNull { it != currentUserId } ?: currentUserId
+        return memberNames[peerUid] ?: title.ifBlank { "Contact" }
+    }
+
+    fun isSelfChat(currentUserId: String): Boolean =
+        ChatType.fromRaw(chatType) == ChatType.DIRECT &&
+            memberUids.all { it == currentUserId }
+
+    fun resolveAvatarUrl(
+        currentUserId: String,
+        publicUsers: List<UserPublic>,
+        selfPhotoUrl: String? = null,
+    ): String? {
+        if (ChatType.fromRaw(chatType) != ChatType.DIRECT) {
+            return avatarUrl
+        }
+        if (isSelfChat(currentUserId)) {
+            return publicUsers.firstOrNull { it.userId == currentUserId }?.photoUrl
+                ?: selfPhotoUrl
+                ?: avatarUrl
+        }
+        val peerUid = memberUids.firstOrNull { it != currentUserId } ?: return null
+        return publicUsers.firstOrNull { it.userId == peerUid }?.photoUrl
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ChatMessage(
+    @DocumentId val id: String = "",
+    val chatId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val messageType: String = "TEXT",
+    val text: String = "",
+    val mediaData: String? = null,
+    val mediaDurationSec: Long? = null,
+    val waveform: List<Long>? = null,
+    val replyToMessageId: String? = null,
+    val replyToSenderName: String? = null,
+    val replyToPreview: String? = null,
+    val reactions: Map<String, String> = emptyMap(),
+    val starredBy: List<String> = emptyList(),
+    val readBy: List<String> = emptyList(),
+    val pollQuestion: String? = null,
+    val pollOptions: List<String>? = null,
+    val pollVotes: Map<String, String>? = null,
+    val locationName: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val forwarded: Boolean = false,
+    val edited: Boolean = false,
+    val deletedForEveryone: Boolean = false,
+    val burnAfterRead: Boolean = false,
+    val effect: String? = null,
+    val splitTotal: Double? = null,
+    val splitPaidUids: List<String> = emptyList(),
+    val deletedForUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+data class ScheduledMessageItem(
+    val id: String,
+    val chatId: String,
+    val text: String,
+    val sendAtMillis: Long,
+    val burnAfterRead: Boolean = false,
+    val effect: String? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StatusUpdate(
+    @DocumentId val id: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorPhotoUrl: String? = null,
+    val statusType: String = "TEXT",
+    val text: String = "",
+    val backgroundColorHex: Long = 0xFF00A884,
+    val mediaData: String? = null,
+    val visibility: String = "PUBLIC",
+    val viewedBy: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class Channel(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val name: String = "",
+    val description: String = "",
+    val visibility: String = "PUBLIC",
+    val followerUids: List<String> = emptyList(),
+    val followerCount: Long = 0L,
+    val lastPostText: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ChannelPost(
+    @DocumentId val id: String = "",
+    val channelId: String = "",
+    val ownerId: String = "",
+    val text: String = "",
+    val visibility: String = "PUBLIC",
+    val reactions: Map<String, String> = emptyMap(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class Community(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val name: String = "",
+    val description: String = "",
+    val memberUids: List<String> = emptyList(),
+    val linkedGroupIds: List<String> = emptyList(),
+    val announcementText: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}

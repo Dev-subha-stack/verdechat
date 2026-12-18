@@ -1,0 +1,881 @@
+package com.example.ui
+
+import android.Manifest
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.DonutLarge
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.DonutLarge
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.R
+import com.example.data.CallDirection
+import com.example.data.CallType
+import com.example.data.ChatMessage
+import com.example.data.ChatThread
+import com.example.data.ChatType
+import com.example.data.MediaHelper
+import com.example.data.MessagingRepository
+import com.example.data.NotificationHelper
+import com.example.data.PreferencesManager
+import com.example.data.UiState
+import com.example.data.authStateFlow
+import com.example.data.signOut
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.rememberCameraCaptureLauncher
+import com.example.ui.screens.ActiveCallSession
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CallOverlayDialog
+import com.example.ui.screens.CallsTab
+import com.example.ui.screens.ChatDetailScreen
+import com.example.ui.screens.ChatsTab
+import com.example.ui.screens.CommunitiesTab
+import com.example.ui.screens.IncomingCallDialog
+import com.example.ui.screens.MediaPreviewDialog
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.StarredMessagesScreen
+import com.example.ui.screens.UpdatesTab
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.LocalVerdeColors
+import com.example.ui.theme.ThemePreference
+import com.example.ui.theme.UnreadBadgeGreen
+import com.example.ui.theme.VerdeChatTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
+
+private enum class HomeTab {
+    CHATS, UPDATES, COMMUNITIES, CALLS
+}
+
+private sealed interface SubRoute {
+    data object Home : SubRoute
+    data class Chat(val chatId: String) : SubRoute
+    data object Settings : SubRoute
+    data object Starred : SubRoute
+}
+
+@Composable
+fun VerdeChatRoot(
+    launchChatId: String? = null,
+    onConsumeLaunchChatId: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val prefs = remember(context) { PreferencesManager(context) }
+    val localTheme by prefs.themePreference.collectAsStateWithLifecycle(initialValue = ThemePreference.SYSTEM)
+    val localWallpaper by prefs.wallpaperId.collectAsStateWithLifecycle(initialValue = "doodle")
+    val localReadReceipts by prefs.readReceipts.collectAsStateWithLifecycle(initialValue = true)
+
+    val auth = remember { Firebase.auth }
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+
+    VerdeChatTheme(themePreference = localTheme) {
+        val user = currentUser
+        if (user == null) {
+            AuthScreen(onAuthSuccess = {})
+        } else {
+            key(user.uid) {
+                AuthenticatedApp(
+                    user = user,
+                    prefs = prefs,
+                    localTheme = localTheme,
+                    localWallpaper = localWallpaper,
+                    localReadReceipts = localReadReceipts,
+                    launchChatId = launchChatId,
+                    onConsumeLaunchChatId = onConsumeLaunchChatId,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AuthenticatedApp(
+    user: FirebaseUser,
+    prefs: PreferencesManager,
+    localTheme: ThemePreference,
+    localWallpaper: String,
+    localReadReceipts: Boolean,
+    launchChatId: String?,
+    onConsumeLaunchChatId: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val vm: MessagingViewModel = viewModel(
+        key = user.uid,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val dbId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(dbId)
+                MessagingViewModel(app.applicationContext, MessagingRepository(db), user.uid)
+            }
+        },
+    )
+
+    LaunchedEffect(user.uid) {
+        vm.ensureInitialized(user)
+    }
+
+    LaunchedEffect(vm) {
+        vm.events.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val userPrivateState by vm.userPrivate.collectAsStateWithLifecycle()
+    val publicUsersState by vm.publicUsers.collectAsStateWithLifecycle()
+    val chatsState by vm.chats.collectAsStateWithLifecycle()
+    val statusesState by vm.statuses.collectAsStateWithLifecycle()
+    val channelsState by vm.channels.collectAsStateWithLifecycle()
+    val communitiesState by vm.communities.collectAsStateWithLifecycle()
+    val callsState by vm.callLogs.collectAsStateWithLifecycle()
+    val optimisticReadFingerprints by vm.optimisticReadFingerprints.collectAsStateWithLifecycle()
+    val incomingCall by vm.incomingCall.collectAsStateWithLifecycle()
+
+    val userPrivate = (userPrivateState as? UiState.Success)?.data
+    val allChats = (chatsState as? UiState.Success)?.data ?: emptyList()
+    val publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList()
+
+    // Sync Firestore user settings to local DataStore theme/wallpaper
+    LaunchedEffect(userPrivate?.themeMode, userPrivate?.wallpaperId, userPrivate?.readReceipts) {
+        userPrivate?.let {
+            prefs.setThemePreference(ThemePreference.fromRaw(it.themeMode))
+            prefs.setWallpaperId(it.wallpaperId)
+            prefs.setReadReceipts(it.readReceipts)
+        }
+    }
+
+    var activeTab by remember { mutableStateOf(HomeTab.CHATS) }
+    var subRoute by remember { mutableStateOf<SubRoute>(SubRoute.Home) }
+    var activeCall by remember { mutableStateOf<ActiveCallSession?>(null) }
+    var pendingQuickPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var isEncodingQuickPhoto by remember { mutableStateOf(false) }
+    var pendingQuickPhotoPayload by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    LaunchedEffect(activeCall?.sessionId) {
+        vm.setActiveCallSessionId(activeCall?.sessionId)
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        NotificationHelper.ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !NotificationHelper.hasNotificationPermission(context)
+        ) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val selfPhotoUrl = userPrivate?.photoUrl ?: user.photoUrl?.toString()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> vm.setAppForeground(true)
+                Lifecycle.Event.ON_STOP -> vm.setAppForeground(false)
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            vm.setAppForeground(false)
+        }
+    }
+
+    LaunchedEffect(launchChatId) {
+        if (!launchChatId.isNullOrBlank()) {
+            activeTab = HomeTab.CHATS
+            subRoute = SubRoute.Chat(launchChatId)
+            NotificationHelper.cancelNotification(context, launchChatId)
+            onConsumeLaunchChatId()
+        }
+    }
+
+    val launchQuickCamera = rememberCameraCaptureLauncher(
+        onPhotoCaptured = { uri -> pendingQuickPhotoUri = uri },
+        onError = { msg -> vm.emitNotice(msg) },
+    )
+
+    val isChatUnread: (ChatThread) -> Boolean = { chat ->
+        chat.isUnreadFor(user.uid) &&
+            optimisticReadFingerprints[chat.id] != vm.chatMessageFingerprint(chat)
+    }
+
+    val unreadChatCount = remember(allChats, user.uid, optimisticReadFingerprints) {
+        allChats.count { chat ->
+            user.uid !in chat.archivedBy && isChatUnread(chat)
+        }
+    }
+
+    val effectiveWallpaper = userPrivate?.wallpaperId ?: localWallpaper
+    val effectiveReadReceipts = userPrivate?.readReceipts ?: localReadReceipts
+    val effectiveTheme = userPrivate?.themeMode?.let { ThemePreference.fromRaw(it) } ?: localTheme
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isExpanded = maxWidth >= 840.dp
+        val selectedChatId = (subRoute as? SubRoute.Chat)?.chatId
+            ?: if (isExpanded) allChats.firstOrNull()?.id else null
+        val visibleOpenChatId = when {
+            subRoute is SubRoute.Chat -> (subRoute as SubRoute.Chat).chatId
+            isExpanded && activeTab == HomeTab.CHATS -> allChats.firstOrNull()?.id
+            else -> null
+        }
+
+        LaunchedEffect(visibleOpenChatId, allChats) {
+            vm.setOpenChatId(visibleOpenChatId)
+            if (!visibleOpenChatId.isNullOrBlank()) {
+                NotificationHelper.cancelNotification(context, visibleOpenChatId)
+                allChats.firstOrNull { it.id == visibleOpenChatId }?.let { vm.markChatOpened(it) }
+            }
+        }
+
+        val effectiveRoute: SubRoute = if (!isExpanded) {
+            subRoute
+        } else {
+            when (subRoute) {
+                is SubRoute.Settings -> SubRoute.Settings
+                is SubRoute.Starred -> SubRoute.Starred
+                else -> SubRoute.Home
+            }
+        }
+
+        AnimatedContent(
+            targetState = effectiveRoute,
+            transitionSpec = {
+                val forward = targetState !is SubRoute.Home
+                if (forward) {
+                    (slideInHorizontally(
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        initialOffsetX = { fullWidth -> (fullWidth * 0.24f).toInt() },
+                    ) + fadeIn(tween(180))) togetherWith (fadeOut(tween(140)))
+                } else {
+                    (fadeIn(tween(180))) togetherWith (slideOutHorizontally(
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        targetOffsetX = { fullWidth -> (fullWidth * 0.24f).toInt() },
+                    ) + fadeOut(tween(140)))
+                }
+            },
+            label = "subRouteTransition",
+        ) { route ->
+        if (route is SubRoute.Settings) {
+            BackHandler { subRoute = SubRoute.Home }
+            SettingsScreen(
+                userPrivate = userPrivate,
+                themePreference = effectiveTheme,
+                wallpaperId = effectiveWallpaper,
+                readReceipts = effectiveReadReceipts,
+                onBack = { subRoute = SubRoute.Home },
+                onUpdateProfile = { name, about -> vm.updateProfile(displayName = name, about = about) },
+                onThemeChanged = { theme ->
+                    scope.launch { prefs.setThemePreference(theme) }
+                    vm.updateProfile(themeMode = theme.name)
+                },
+                onWallpaperChanged = { wp ->
+                    scope.launch { prefs.setWallpaperId(wp) }
+                    vm.updateProfile(wallpaperId = wp)
+                },
+                onReadReceiptsChanged = { enabled ->
+                    scope.launch { prefs.setReadReceipts(enabled) }
+                    vm.updateProfile(readReceipts = enabled)
+                },
+                onTestNotification = {
+                    val targetChat = allChats.firstOrNull()
+                    if (targetChat != null) {
+                        NotificationHelper.showIncomingMessageNotification(
+                            context = context,
+                            chatId = targetChat.id,
+                            chatTitle = targetChat.resolveDisplayName(user.uid),
+                            senderName = targetChat.resolveDisplayName(user.uid),
+                            messageText = "Hey! Try replying directly from this notification.",
+                            memberUids = targetChat.memberUids,
+                        )
+                        scope.launch { snackbarHostState.showSnackbar("Notification posted — pull down the shade to reply!") }
+                    }
+                },
+                onSignOut = {
+                    signOut(credentialManager, scope)
+                },
+            )
+        } else if (route is SubRoute.Starred) {
+            BackHandler { subRoute = SubRoute.Home }
+            val activeMessages = selectedChatId?.let {
+                (vm.messagesForChat(it).collectAsStateWithLifecycle().value as? UiState.Success)?.data
+            }.orEmpty().filter { user.uid in it.starredBy }
+
+            StarredMessagesScreen(
+                starredMessages = activeMessages,
+                onBack = { subRoute = SubRoute.Home },
+                onOpenChat = { cid ->
+                    allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                    subRoute = SubRoute.Chat(cid)
+                },
+            )
+        } else if (!isExpanded && route is SubRoute.Chat) {
+            val chatId = route.chatId
+            val chat = allChats.firstOrNull { it.id == chatId }
+            BackHandler { subRoute = SubRoute.Home }
+            if (chat != null) {
+                ChatDetailHost(
+                    chat = chat,
+                    allChats = allChats,
+                    vm = vm,
+                    publicUsers = publicUsers,
+                    selfPhotoUrl = selfPhotoUrl,
+                    wallpaperId = effectiveWallpaper,
+                    readReceipts = effectiveReadReceipts,
+                    showBackButton = true,
+                    onBack = { subRoute = SubRoute.Home },
+                    onStartCall = { type ->
+                        val peerUid = chat.memberUids.firstOrNull { it != user.uid }
+                        if (peerUid == null) {
+                            vm.emitNotice("Cannot place a call to yourself. Pick another contact to call.")
+                        } else {
+                            activeCall = ActiveCallSession(
+                                peerUid = peerUid,
+                                peerName = chat.resolveDisplayName(user.uid),
+                                peerPhotoUrl = chat.resolveAvatarUrl(user.uid, publicUsers, selfPhotoUrl),
+                                callType = type,
+                            )
+                        }
+                    },
+                    onOpenWallpaperSettings = { subRoute = SubRoute.Settings },
+                )
+            } else {
+                LaunchedEffect(Unit) { subRoute = SubRoute.Home }
+            }
+        } else {
+            // Main tabbed layout (with NavigationRail on Expanded screens, NavigationBar on Compact/Medium)
+            val verde = LocalVerdeColors.current
+            Scaffold(
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                bottomBar = {
+                    if (!isExpanded) {
+                        NavigationBar(
+                            containerColor = verde.navBarContainer,
+                            windowInsets = WindowInsets.navigationBars,
+                        ) {
+                            HomeTab.entries.forEach { tab ->
+                                val selected = activeTab == tab
+                                val label = when (tab) {
+                                    HomeTab.CHATS -> stringResource(R.string.tab_chats)
+                                    HomeTab.UPDATES -> stringResource(R.string.tab_updates)
+                                    HomeTab.COMMUNITIES -> stringResource(R.string.tab_communities)
+                                    HomeTab.CALLS -> stringResource(R.string.tab_calls)
+                                }
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { activeTab = tab },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        indicatorColor = verde.chipSelectedBg,
+                                        selectedIconColor = verde.chipSelectedText,
+                                        selectedTextColor = verde.textPrimary,
+                                        unselectedIconColor = verde.textSecondary,
+                                        unselectedTextColor = verde.textSecondary,
+                                    ),
+                                    icon = {
+                                        val icon = when (tab) {
+                                            HomeTab.CHATS -> if (selected) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Outlined.Chat
+                                            HomeTab.UPDATES -> if (selected) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge
+                                            HomeTab.COMMUNITIES -> if (selected) Icons.Filled.Groups else Icons.Outlined.Groups
+                                            HomeTab.CALLS -> if (selected) Icons.Filled.Call else Icons.Outlined.Call
+                                        }
+                                        if (tab == HomeTab.CHATS && unreadChatCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(containerColor = UnreadBadgeGreen, contentColor = Color.White) {
+                                                        Text(unreadChatCount.toString())
+                                                    }
+                                                },
+                                            ) {
+                                                Icon(icon, contentDescription = label)
+                                            }
+                                        } else {
+                                            Icon(icon, contentDescription = label)
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    if (isExpanded) {
+                        NavigationRail(containerColor = verde.navBarContainer) {
+                            Spacer(Modifier.height(12.dp))
+                            HomeTab.entries.forEach { tab ->
+                                val selected = activeTab == tab
+                                val label = when (tab) {
+                                    HomeTab.CHATS -> stringResource(R.string.tab_chats)
+                                    HomeTab.UPDATES -> stringResource(R.string.tab_updates)
+                                    HomeTab.COMMUNITIES -> stringResource(R.string.tab_communities)
+                                    HomeTab.CALLS -> stringResource(R.string.tab_calls)
+                                }
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { activeTab = tab },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        indicatorColor = verde.chipSelectedBg,
+                                        selectedIconColor = verde.chipSelectedText,
+                                    ),
+                                    icon = {
+                                        val icon = when (tab) {
+                                            HomeTab.CHATS -> if (selected) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Outlined.Chat
+                                            HomeTab.UPDATES -> if (selected) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge
+                                            HomeTab.COMMUNITIES -> if (selected) Icons.Filled.Groups else Icons.Outlined.Groups
+                                            HomeTab.CALLS -> if (selected) Icons.Filled.Call else Icons.Outlined.Call
+                                        }
+                                        Icon(icon, contentDescription = label)
+                                    },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                        VerticalDivider(color = verde.divider)
+                    }
+
+                    AnimatedContent(
+                        targetState = activeTab,
+                        transitionSpec = {
+                            fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                        },
+                        label = "homeTabTransition",
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    ) { tab ->
+                        when (tab) {
+                            HomeTab.CHATS -> {
+                                if (isExpanded) {
+                                    Row(modifier = Modifier.fillMaxSize()) {
+                                        Box(modifier = Modifier.weight(0.4f).fillMaxHeight()) {
+                                            ChatsTab(
+                                                currentUserId = user.uid,
+                                                selfPhotoUrl = selfPhotoUrl,
+                                                chatsState = chatsState,
+                                                publicUsersState = publicUsersState,
+                                                selectedChatId = selectedChatId,
+                                                onOpenChat = { cid ->
+                                                    allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                                                    subRoute = SubRoute.Chat(cid)
+                                                },
+                                                onOpenDirectChat = { peer ->
+                                                    vm.openDirectChat(peer) { cid -> subRoute = SubRoute.Chat(cid) }
+                                                },
+                                                onCreateGroup = { title, desc, peers ->
+                                                    vm.createGroup(title, desc, peers) { cid -> subRoute = SubRoute.Chat(cid) }
+                                                },
+                                                onToggleChatFlag = { chat, field -> vm.toggleChatFlag(chat, field) },
+                                                onOpenStarredMessages = { subRoute = SubRoute.Starred },
+                                                onOpenSettings = { subRoute = SubRoute.Settings },
+                                                onQuickCameraClick = launchQuickCamera,
+                                                isChatUnread = isChatUnread,
+                                            )
+                                        }
+                                        VerticalDivider(color = verde.divider)
+                                        Box(modifier = Modifier.weight(0.6f).fillMaxHeight()) {
+                                            val detailChat = allChats.firstOrNull { it.id == selectedChatId }
+                                            if (detailChat != null) {
+                                                ChatDetailHost(
+                                                    chat = detailChat,
+                                                    allChats = allChats,
+                                                    vm = vm,
+                                                    publicUsers = publicUsers,
+                                                    selfPhotoUrl = selfPhotoUrl,
+                                                    wallpaperId = effectiveWallpaper,
+                                                    readReceipts = effectiveReadReceipts,
+                                                    showBackButton = false,
+                                                    onBack = {},
+                                                    onStartCall = { type ->
+                                                        val peerUid = detailChat.memberUids.firstOrNull { it != user.uid }
+                                                        if (peerUid == null) {
+                                                            vm.emitNotice("Cannot place a call to yourself. Pick another contact to call.")
+                                                        } else {
+                                                            activeCall = ActiveCallSession(
+                                                                peerUid = peerUid,
+                                                                peerName = detailChat.resolveDisplayName(user.uid),
+                                                                peerPhotoUrl = detailChat.resolveAvatarUrl(user.uid, publicUsers, selfPhotoUrl),
+                                                                callType = type,
+                                                            )
+                                                        }
+                                                    },
+                                                    onOpenWallpaperSettings = { subRoute = SubRoute.Settings },
+                                                )
+                                            } else {
+                                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                    Text("Select a chat to start messaging", color = verde.textSecondary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    ChatsTab(
+                                        currentUserId = user.uid,
+                                        selfPhotoUrl = selfPhotoUrl,
+                                        chatsState = chatsState,
+                                        publicUsersState = publicUsersState,
+                                        selectedChatId = null,
+                                        onOpenChat = { cid ->
+                                            allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                                            subRoute = SubRoute.Chat(cid)
+                                        },
+                                        onOpenDirectChat = { peer ->
+                                            vm.openDirectChat(peer) { cid -> subRoute = SubRoute.Chat(cid) }
+                                        },
+                                        onCreateGroup = { title, desc, peers ->
+                                            vm.createGroup(title, desc, peers) { cid -> subRoute = SubRoute.Chat(cid) }
+                                        },
+                                        onToggleChatFlag = { chat, field -> vm.toggleChatFlag(chat, field) },
+                                        onOpenStarredMessages = { subRoute = SubRoute.Starred },
+                                        onOpenSettings = { subRoute = SubRoute.Settings },
+                                        onQuickCameraClick = launchQuickCamera,
+                                        isChatUnread = isChatUnread,
+                                    )
+                                }
+                            }
+
+                            HomeTab.UPDATES -> {
+                                UpdatesTab(
+                                    currentUserId = user.uid,
+                                    userPrivate = userPrivate,
+                                    statusesState = statusesState,
+                                    channelsState = channelsState,
+                                    onPostStatus = { type, text, bg, media -> vm.postStatus(type, text, bg, media) },
+                                    onMarkStatusViewed = { st -> vm.markStatusViewed(st) },
+                                    onCreateChannel = { name, desc -> vm.createChannel(name, desc) },
+                                    onToggleFollowChannel = { ch -> vm.toggleFollowChannel(ch) },
+                                    onOpenChannelPosts = { channelId ->
+                                        vm.postsForChannel(channelId).collectAsStateWithLifecycle().value
+                                    },
+                                    onPostToChannel = { channelId, text -> vm.postToChannel(channelId, text) },
+                                    onNotice = { msg -> vm.emitNotice(msg) },
+                                )
+                            }
+
+                            HomeTab.COMMUNITIES -> {
+                                CommunitiesTab(
+                                    communitiesState = communitiesState,
+                                    chats = allChats,
+                                    onCreateCommunity = { name, desc, linked ->
+                                        vm.createCommunity(name, desc, linked)
+                                    },
+                                )
+                            }
+
+                            HomeTab.CALLS -> {
+                                CallsTab(
+                                    currentUserId = user.uid,
+                                    callsState = callsState,
+                                    publicUsers = publicUsers,
+                                    onStartCall = { session -> activeCall = session },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+
+    // Incoming Call Banner/Full-Screen Dialog
+    incomingCall?.let { inc ->
+        if (activeCall == null) {
+            IncomingCallDialog(
+                session = inc,
+                onAccept = {
+                    NotificationHelper.cancelCallNotification(context, inc.id)
+                    vm.setActiveCallSessionId(inc.id)
+                    vm.dismissIncomingCallBanner(inc.id)
+                    activeCall = ActiveCallSession(
+                        peerUid = inc.callerUid,
+                        peerName = inc.callerName,
+                        peerPhotoUrl = inc.callerPhotoUrl,
+                        callType = CallType.fromRaw(inc.callType),
+                        sessionId = inc.id,
+                        isCaller = false,
+                        offerSdp = inc.offerSdp,
+                    )
+                },
+                onDecline = {
+                    NotificationHelper.cancelCallNotification(context, inc.id)
+                    vm.declineIncomingCall(inc)
+                },
+            )
+        }
+    }
+
+    // Active Call Full-Screen WebRTC Overlay
+    activeCall?.let { session ->
+        CallOverlayDialog(
+            session = session,
+            currentUserId = user.uid,
+            vm = vm,
+            onEndCall = { direction, duration ->
+                activeCall = null
+                vm.setActiveCallSessionId(null)
+                vm.logCall(
+                    peerUid = session.peerUid,
+                    peerName = session.peerName,
+                    peerPhotoUrl = session.peerPhotoUrl,
+                    callType = session.callType,
+                    direction = direction,
+                    durationSeconds = duration,
+                )
+            },
+        )
+    }
+
+    // Quick Camera Photo Preview Before Choosing Target Chat
+    pendingQuickPhotoUri?.let { uri ->
+        MediaPreviewDialog(
+            uri = uri,
+            sendButtonLabel = "Next",
+            isSending = isEncodingQuickPhoto,
+            onCancel = {
+                if (!isEncodingQuickPhoto) pendingQuickPhotoUri = null
+            },
+            onSend = { caption ->
+                scope.launch {
+                    isEncodingQuickPhoto = true
+                    val encoded = MediaHelper.encodeUriToDataUrl(context, uri)
+                    isEncodingQuickPhoto = false
+                    if (encoded != null) {
+                        pendingQuickPhotoUri = null
+                        pendingQuickPhotoPayload = caption to encoded
+                    } else {
+                        pendingQuickPhotoUri = null
+                        vm.emitNotice("Could not process captured photo.")
+                    }
+                }
+            },
+        )
+    }
+
+    // Quick Camera Photo Send Target Sheet
+    pendingQuickPhotoPayload?.let { (caption, dataUrl) ->
+        ModalBottomSheet(onDismissRequest = { pendingQuickPhotoPayload = null }) {
+            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+                Text(
+                    text = "Send photo to...",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(allChats, key = { it.id }) { target ->
+                        val title = target.resolveDisplayName(user.uid)
+                        ListItem(
+                            headlineContent = { Text(title, fontWeight = FontWeight.Medium) },
+                            leadingContent = {
+                                UserAvatar(
+                                    name = title,
+                                    photoUrl = target.resolveAvatarUrl(user.uid, publicUsers, selfPhotoUrl),
+                                    isGroup = ChatType.fromRaw(target.chatType) != ChatType.DIRECT,
+                                    size = 42.dp,
+                                )
+                            },
+                            modifier = Modifier.clickable {
+                                vm.sendImage(target, caption, dataUrl)
+                                pendingQuickPhotoPayload = null
+                                vm.markChatOpened(target)
+                                subRoute = SubRoute.Chat(target.id)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatDetailHost(
+    chat: ChatThread,
+    allChats: List<ChatThread>,
+    vm: MessagingViewModel,
+    publicUsers: List<com.example.data.UserPublic>,
+    selfPhotoUrl: String?,
+    wallpaperId: String,
+    readReceipts: Boolean,
+    showBackButton: Boolean,
+    onBack: () -> Unit,
+    onStartCall: (CallType) -> Unit,
+    onOpenWallpaperSettings: () -> Unit,
+) {
+    val context = LocalContext.current
+    val messagesState by vm.messagesForChat(chat.id).collectAsStateWithLifecycle()
+    val scheduledMessages by vm.scheduledMessages.collectAsStateWithLifecycle()
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            NotificationHelper.showIncomingMessageNotification(
+                context = context,
+                chatId = chat.id,
+                chatTitle = chat.resolveDisplayName(vm.currentUserId),
+                senderName = chat.resolveDisplayName(vm.currentUserId),
+                messageText = chat.lastMessageText.ifBlank { "Hey! Reply directly from the notification shade." },
+                memberUids = chat.memberUids,
+            )
+        }
+    }
+
+    ChatDetailScreen(
+        chat = chat,
+        allChats = allChats,
+        currentUserId = vm.currentUserId,
+        messagesState = messagesState,
+        publicUsers = publicUsers,
+        selfPhotoUrl = selfPhotoUrl,
+        scheduledMessages = scheduledMessages,
+        wallpaperId = wallpaperId,
+        readReceiptsEnabled = readReceipts,
+        showBackButton = showBackButton,
+        onBack = onBack,
+        onSendText = { text, reply, burn, effect ->
+            vm.sendText(chat, text, reply, burnAfterRead = burn, effect = effect)
+        },
+        onScheduleMessage = { text, delaySec, burn, effect ->
+            vm.scheduleMessage(chat, text, delaySec, burnAfterRead = burn, effect = effect)
+        },
+        onSendScheduledNow = { item -> vm.sendScheduledNow(chat, item) },
+        onCancelScheduled = { id -> vm.cancelScheduledMessage(id) },
+        onSendImage = { caption, data, reply -> vm.sendImage(chat, caption, data, reply) },
+        onSendVoiceNote = { data, dur, wave, reply -> vm.sendVoiceNote(chat, data, dur, wave, reply) },
+        onSendPoll = { q, opts -> vm.sendPoll(chat, q, opts) },
+        onSendLocation = { name, lat, lng -> vm.sendLocation(chat, name, lat, lng) },
+        onSendDocument = { docName -> vm.sendDocument(chat, docName) },
+        onSendSplitBill = { title, total -> vm.sendSplitBill(chat, title, total) },
+        onToggleSplitPaid = { msg -> vm.toggleSplitBillPaid(chat.id, msg) },
+        onPinMessage = { msg -> vm.pinMessageToChat(chat.id, msg) },
+        onForwardMessage = { target, msg -> vm.forwardMessage(target, msg) },
+        onToggleReaction = { msg, emoji -> vm.toggleReaction(chat.id, msg, emoji) },
+        onToggleStar = { msg -> vm.toggleStar(chat.id, msg) },
+        onVotePoll = { msg, idx -> vm.votePoll(chat.id, msg, idx) },
+        onMarkRead = { msg -> vm.markRead(chat.id, msg) },
+        onEditMessage = { msgId, newText -> vm.editMessage(chat.id, msgId, newText) },
+        onDeleteForEveryone = { msgId -> vm.deleteForEveryone(chat.id, msgId) },
+        onDeleteForMe = { msg -> vm.deleteForMe(chat.id, msg) },
+        onSetDisappearingTimer = { secs -> vm.setDisappearingTimer(chat.id, secs) },
+        onTypingChanged = { typing -> vm.setTyping(chat.id, typing) },
+        onStartCall = onStartCall,
+        onOpenWallpaperSettings = onOpenWallpaperSettings,
+        onPreviewNotification = {
+            if (NotificationHelper.hasNotificationPermission(context)) {
+                NotificationHelper.showIncomingMessageNotification(
+                    context = context,
+                    chatId = chat.id,
+                    chatTitle = chat.resolveDisplayName(vm.currentUserId),
+                    senderName = chat.resolveDisplayName(vm.currentUserId),
+                    messageText = chat.lastMessageText.ifBlank { "Hey! Reply directly from the notification shade." },
+                    memberUids = chat.memberUids,
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        },
+    )
+}

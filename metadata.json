@@ -1,0 +1,6 @@
+{
+  "name": "VerdeChat",
+  "description": "Real-time messaging app with WhatsApp-inspired UI, chats, groups, status updates, calls, media sharing, and message reactions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

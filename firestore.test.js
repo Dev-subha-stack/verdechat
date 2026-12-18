@@ -1,0 +1,576 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_123";
+const BOB_UID = "bob_456";
+const CHARLIE_UID = "charlie_789";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+test("Unauthenticated user cannot read or write any collection", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const past = new Date(Date.now() - 1000);
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("users_public").where("discoverable", "==", true).get());
+  await assertFails(unauthDb.collection("chats").where("memberUids", "array-contains", ALICE_UID).get());
+  await assertFails(unauthDb.collection("statuses").where("visibility", "==", "PUBLIC").get());
+  await assertFails(
+    unauthDb.collection("chats").doc("chat_1").set({
+      chatType: "DIRECT",
+      title: "",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID],
+      adminUids: [ALICE_UID],
+      lastMessageText: "Hi",
+      lastMessageType: "TEXT",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageSenderName: "Alice",
+      archivedBy: [],
+      pinnedBy: [],
+      mutedBy: [],
+      favoritedBy: [],
+      typingUids: [],
+      disappearingSeconds: 0,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+});
+
+test("Private user profile & call logs are strictly isolated to owner", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      about: "Hey there! I am using VerdeChat.",
+      readReceipts: true,
+      themeMode: "SYSTEM",
+      wallpaperId: "doodle",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Bob cannot read or write Alice's private PII profile
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).update({ about: "Hacked" }));
+
+  // Alice can log her own calls; Bob cannot read them
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("calls").doc("call_1").set({
+      userId: ALICE_UID,
+      peerUid: BOB_UID,
+      peerName: "Bob",
+      callType: "VIDEO",
+      direction: "OUTGOING",
+      durationSeconds: 42,
+      createdAt: past,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("calls").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("calls").get());
+});
+
+test("Public directory query requires discoverable filter and blocks cross-user edits", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    aliceDb.collection("users_public").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      about: "Available",
+      discoverable: true,
+      online: true,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Filtered query succeeds; unfiltered query fails
+  await assertSucceeds(bobDb.collection("users_public").where("discoverable", "==", true).get());
+  await assertFails(bobDb.collection("users_public").get());
+  await assertFails(bobDb.collection("users_public").doc(ALICE_UID).update({ online: false }));
+});
+
+test("Chats and messages enforce membership, sender integrity, and action-based updates", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const past = new Date(Date.now() - 5000);
+  const now = new Date(Date.now() - 1000);
+
+  // Alice checks & creates her deterministic self-chat (fresh onboarding path)
+  const selfChatDoc = await assertSucceeds(
+    aliceDb.collection("chats").doc(`self_${ALICE_UID}`).get()
+  );
+  if (selfChatDoc.exists) throw new Error("Expected self-chat to not exist yet");
+  await assertFails(bobDb.collection("chats").doc(`self_${ALICE_UID}`).get());
+  await assertSucceeds(
+    aliceDb.collection("chats").doc(`self_${ALICE_UID}`).set({
+      chatType: "DIRECT",
+      title: "Alice",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID],
+      adminUids: [ALICE_UID],
+      memberNames: { [ALICE_UID]: "Alice" },
+      lastMessageText: "Message yourself — notes, reminders, media",
+      lastMessageType: "TEXT",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageSenderName: "Alice",
+      archivedBy: [],
+      pinnedBy: [ALICE_UID],
+      mutedBy: [],
+      favoritedBy: [],
+      typingUids: [],
+      disappearingSeconds: 0,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Alice creates a chat with Bob
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_ab").set({
+      chatType: "DIRECT",
+      title: "",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      adminUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      lastMessageText: "Tap to start chatting",
+      lastMessageType: "TEXT",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageSenderName: "Alice",
+      archivedBy: [],
+      pinnedBy: [],
+      mutedBy: [],
+      favoritedBy: [],
+      typingUids: [],
+      disappearingSeconds: 0,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Also create an Alice-only chat so unfiltered list queries are strictly tested
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_alice_only").set({
+      chatType: "DIRECT",
+      title: "",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID],
+      adminUids: [ALICE_UID],
+      memberNames: { [ALICE_UID]: "Alice" },
+      lastMessageText: "Private note",
+      lastMessageType: "TEXT",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageSenderName: "Alice",
+      archivedBy: [],
+      pinnedBy: [],
+      mutedBy: [],
+      favoritedBy: [],
+      typingUids: [],
+      disappearingSeconds: 0,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Filtered list query succeeds for Alice & Bob; unfiltered fails; Charlie denied
+  await assertSucceeds(bobDb.collection("chats").where("memberUids", "array-contains", BOB_UID).get());
+  await assertFails(bobDb.collection("chats").get());
+  await assertFails(charlieDb.collection("chats").doc("chat_ab").get());
+  await assertFails(charlieDb.collection("chats").where("memberUids", "array-contains", BOB_UID).get());
+  const charlieSnap = await assertSucceeds(
+    charlieDb.collection("chats").where("memberUids", "array-contains", CHARLIE_UID).get()
+  );
+  if (charlieSnap.size !== 0) throw new Error("Charlie should see 0 chats");
+
+  // Alice sends a message
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_ab").collection("messages").doc("msg_1").set({
+      chatId: "chat_ab",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "TEXT",
+      text: "Hello Bob!",
+      reactions: {},
+      starredBy: [],
+      readBy: [ALICE_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      deletedForUids: [],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Reject ghost `id` field matching @DocumentId trap
+  await assertFails(
+    aliceDb.collection("chats").doc("chat_ab").collection("messages").doc("msg_bad").set({
+      id: "msg_bad",
+      chatId: "chat_ab",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "TEXT",
+      text: "Bad payload",
+      reactions: {},
+      starredBy: [],
+      readBy: [ALICE_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      deletedForUids: [],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Charlie cannot send or read messages in chat_ab
+  await assertFails(
+    charlieDb.collection("chats").doc("chat_ab").collection("messages").doc("msg_c").set({
+      chatId: "chat_ab",
+      senderId: CHARLIE_UID,
+      senderName: "Charlie",
+      memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
+      messageType: "TEXT",
+      text: "Intruder",
+      reactions: {},
+      starredBy: [],
+      readBy: [CHARLIE_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      deletedForUids: [],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Bob can react and mark read, but CANNOT edit Alice's message text
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chat_ab").collection("messages").doc("msg_1").update({
+      reactions: { [BOB_UID]: "❤️" },
+      readBy: [ALICE_UID, BOB_UID],
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("chats").doc("chat_ab").collection("messages").doc("msg_1").update({
+      text: "Forged text",
+      edited: true,
+      updatedAt: now,
+    })
+  );
+
+  // Alice can edit her own message text
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_ab").collection("messages").doc("msg_1").update({
+      text: "Hello Bob! (updated)",
+      edited: true,
+      updatedAt: now,
+    })
+  );
+
+  // Bob CANNOT delete Alice's normal message for everyone
+  await assertFails(
+    bobDb.collection("chats").doc("chat_ab").collection("messages").doc("msg_1").update({
+      text: "This message was deleted",
+      deletedForEveryone: true,
+      messageType: "TEXT",
+      updatedAt: now,
+    })
+  );
+
+  // Alice sends a burnAfterRead + effect message and split bill; Bob can trigger burn and mark split paid
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_ab").collection("messages").doc("msg_burn").set({
+      chatId: "chat_ab",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "TEXT",
+      text: "Secret code 9482",
+      reactions: {},
+      starredBy: [],
+      readBy: [ALICE_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      burnAfterRead: true,
+      effect: "CONFETTI",
+      deletedForUids: [],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chat_ab").collection("messages").doc("msg_burn").update({
+      text: "This message was deleted",
+      deletedForEveryone: true,
+      messageType: "TEXT",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chat_ab").update({
+      pinnedMessageId: "msg_1",
+      pinnedMessagePreview: "Hello Bob! (updated)",
+      updatedAt: now,
+    })
+  );
+});
+
+test("Statuses, Channels, and Communities enforce ownership and query alignment", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 3000);
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    aliceDb.collection("statuses").doc("st_1").set({
+      authorId: ALICE_UID,
+      authorName: "Alice",
+      statusType: "TEXT",
+      text: "Shipping VerdeChat!",
+      backgroundColorHex: 0xff00a884,
+      visibility: "PUBLIC",
+      viewedBy: [ALICE_UID],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(bobDb.collection("statuses").where("visibility", "==", "PUBLIC").get());
+  await assertFails(bobDb.collection("statuses").get());
+  await assertSucceeds(
+    bobDb.collection("statuses").doc("st_1").update({
+      viewedBy: [ALICE_UID, BOB_UID],
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("statuses").doc("st_1").update({
+      text: "Tampered",
+      updatedAt: now,
+    })
+  );
+
+  // Channels
+  await assertSucceeds(
+    aliceDb.collection("channels").doc("ch_1").set({
+      ownerId: ALICE_UID,
+      name: "Android Builders",
+      description: "Updates and tips",
+      visibility: "PUBLIC",
+      followerUids: [ALICE_UID],
+      followerCount: 1,
+      lastPostText: "Welcome!",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(bobDb.collection("channels").where("visibility", "==", "PUBLIC").get());
+  await assertSucceeds(
+    bobDb.collection("channels").doc("ch_1").update({
+      followerUids: [ALICE_UID, BOB_UID],
+      followerCount: 2,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("channels").doc("ch_1").collection("posts").doc("p_1").set({
+      channelId: "ch_1",
+      ownerId: BOB_UID,
+      text: "Unauthorized post",
+      visibility: "PUBLIC",
+      reactions: {},
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+});
+
+test("Chat lastMessageReadBy, high-res media limits, and WebRTC call signaling rules", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const past = new Date(Date.now() - 4000);
+  const now = new Date(Date.now() - 1000);
+
+  // Alice creates a chat with Bob and sends a 400k image message
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_media").set({
+      chatType: "DIRECT",
+      title: "",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      adminUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      lastMessageText: "Photo",
+      lastMessageType: "IMAGE",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageSenderName: "Alice",
+      lastMessageReadBy: [ALICE_UID],
+      archivedBy: [],
+      pinnedBy: [],
+      mutedBy: [],
+      favoritedBy: [],
+      typingUids: [],
+      disappearingSeconds: 0,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Bob marks the chat thread read via lastMessageReadBy without needing to bump updatedAt
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chat_media").update({
+      lastMessageReadBy: [ALICE_UID, BOB_UID],
+    })
+  );
+
+  // 400k base64 payload succeeds; >900k fails
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_media").collection("messages").doc("img_hd").set({
+      chatId: "chat_media",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "IMAGE",
+      text: "Crisp photo",
+      mediaData: "a".repeat(400000),
+      reactions: {},
+      starredBy: [],
+      readBy: [ALICE_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      deletedForUids: [],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("chats").doc("chat_media").collection("messages").doc("img_too_big").set({
+      chatId: "chat_media",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "IMAGE",
+      text: "",
+      mediaData: "a".repeat(900005),
+      reactions: {},
+      starredBy: [],
+      readBy: [ALICE_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      deletedForUids: [],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // WebRTC call session: Alice rings Bob
+  await assertSucceeds(
+    aliceDb.collection("call_sessions").doc("sess_1").set({
+      callerUid: ALICE_UID,
+      callerName: "Alice",
+      calleeUid: BOB_UID,
+      calleeName: "Bob",
+      memberUids: [ALICE_UID, BOB_UID],
+      callType: "VIDEO",
+      status: "RINGING",
+      offerSdp: "v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Bob can query his call sessions, answer, and post ICE candidates
+  await assertSucceeds(
+    bobDb.collection("call_sessions").where("memberUids", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("call_sessions").doc("sess_1").update({
+      status: "CONNECTED",
+      answerSdp: "v=0\r\no=- 456 2 IN IP4 127.0.0.1\r\n",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("call_sessions").doc("sess_1").collection("candidates").doc("cand_1").set({
+      sessionId: "sess_1",
+      senderId: BOB_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+      candidate: "candidate:1 1 UDP 2122252543 192.168.1.2 50000 typ host",
+      createdAt: now,
+    })
+  );
+
+  // Charlie (non-member) is strictly denied
+  await assertFails(charlieDb.collection("call_sessions").doc("sess_1").get());
+  await assertFails(
+    charlieDb.collection("call_sessions").doc("sess_1").update({ status: "ENDED", updatedAt: now })
+  );
+  await assertFails(
+    charlieDb.collection("call_sessions").doc("sess_1").collection("candidates").doc("cand_bad").set({
+      sessionId: "sess_1",
+      senderId: CHARLIE_UID,
+      memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+      candidate: "candidate:bad",
+      createdAt: now,
+    })
+  );
+});
+

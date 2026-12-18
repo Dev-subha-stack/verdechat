@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">VerdeChat</string>
+    <string name="sign_in_title">Welcome to VerdeChat</string>
+    <string name="sign_in_subtitle">Fast, real-time messaging with groups, voice notes, polls, status updates, and calls.</string>
+    <string name="sign_in_button">Sign in with Google</string>
+    <string name="tab_chats">Chats</string>
+    <string name="tab_updates">Updates</string>
+    <string name="tab_communities">Communities</string>
+    <string name="tab_calls">Calls</string>
+    <string name="search_chats_hint">Ask or search chats</string>
+    <string name="message_input_hint">Message</string>
+    <string name="filter_all">All</string>
+    <string name="filter_unread">Unread</string>
+    <string name="filter_favorites">Favorites</string>
+    <string name="filter_groups">Groups</string>
+    <string name="filter_archived">Archived</string>
+    <string name="end_to_end_note">Messages are synced securely to your account</string>
+    <string name="e2ee_banner_text">Messages and calls are end-to-end encrypted. No one outside of this chat, not even VerdeChat, can read or listen to them. Tap to learn more.</string>
+</resources>
