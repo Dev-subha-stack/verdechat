@@ -16,7 +16,7 @@ enum class ChatType {
 }
 
 enum class MessageType {
-    TEXT, IMAGE, AUDIO, POLL, LOCATION, DOCUMENT, SPLIT_BILL, SYSTEM;
+    TEXT, IMAGE, VIDEO, AUDIO, GIF, POLL, LOCATION, DOCUMENT, SPLIT_BILL, SYSTEM;
 
     companion object {
         fun fromRaw(raw: String?): MessageType =
@@ -25,7 +25,7 @@ enum class MessageType {
 }
 
 enum class StatusType {
-    TEXT, IMAGE;
+    TEXT, IMAGE, GIF;
 
     companion object {
         fun fromRaw(raw: String?): StatusType =
@@ -104,6 +104,7 @@ data class UserPrivate(
     val readReceipts: Boolean = true,
     val themeMode: String = "SYSTEM",
     val wallpaperId: String = "doodle",
+    val accentColorId: String = "emerald",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -161,6 +162,11 @@ data class ChatThread(
     val disappearingSeconds: Long = 0L,
     val pinnedMessageId: String? = null,
     val pinnedMessagePreview: String? = null,
+    val editSettingsAdminsOnly: Boolean = false,
+    val sendMessagesAdminsOnly: Boolean = false,
+    val addMembersAdminsOnly: Boolean = false,
+    val approveNewMembers: Boolean = false,
+    val communityId: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
@@ -261,8 +267,14 @@ data class StatusUpdate(
     val text: String = "",
     val backgroundColorHex: Long = 0xFF00A884,
     val mediaData: String? = null,
+    val songData: String? = null,
+    val songTitle: String? = null,
+    val songArtist: String? = null,
+    val songDurationSec: Long? = null,
     val visibility: String = "PUBLIC",
     val viewedBy: List<String> = emptyList(),
+    val viewerTimestamps: Map<String, Long> = emptyMap(),
+    val reactions: Map<String, String> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -305,6 +317,7 @@ data class Community(
     val memberUids: List<String> = emptyList(),
     val linkedGroupIds: List<String> = emptyList(),
     val announcementText: String = "",
+    val avatarUrl: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )

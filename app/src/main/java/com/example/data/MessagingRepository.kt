@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
@@ -33,7 +34,7 @@ class MessagingRepository(
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+            ?: throw IllegalStateException("User must be signed in before accessing Firestore.")
     }
 
     private fun <T> Flow<T>.wrapFirestoreFlow(path: String): Flow<T> = catch { error ->
@@ -54,7 +55,12 @@ class MessagingRepository(
         var currentPath = "users/$uid"
         return try {
             require(uid.isNotBlank()) { "UID must not be blank" }
-            val displayName = user.displayName?.takeIf { it.isNotBlank() } ?: "VerdeChat User"
+            val chosenName = pendingSignUpDisplayName?.takeIf { it.isNotBlank() }
+            pendingSignUpDisplayName = null
+            val displayName = chosenName
+                ?: user.displayName?.takeIf { it.isNotBlank() }
+                ?: user.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
+                ?: "VerdeChat User"
             val photoUrl = user.photoUrl?.toString()?.take(1000)
 
             val privateRef = db.collection("users").document(uid)
@@ -69,11 +75,12 @@ class MessagingRepository(
                     "readReceipts" to true,
                     "themeMode" to "SYSTEM",
                     "wallpaperId" to "doodle",
+                    "accentColorId" to "emerald",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ).filterValues { it != null }
                 privateRef.set(payload).await()
-            } else if (photoUrl != null && privateSnap.getString("photoUrl") != photoUrl) {
+            } else if (photoUrl != null && privateSnap.getString("photoUrl").isNullOrBlank()) {
                 privateRef.update(
                     mapOf(
                         "photoUrl" to photoUrl,
@@ -102,7 +109,7 @@ class MessagingRepository(
                     "online" to true,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-                if (photoUrl != null && publicSnap.getString("photoUrl") != photoUrl) {
+                if (photoUrl != null && publicSnap.getString("photoUrl").isNullOrBlank()) {
                     updates["photoUrl"] = photoUrl
                 }
                 publicRef.update(updates).await()
@@ -214,12 +221,18 @@ class MessagingRepository(
     fun observeStatuses(): Flow<List<StatusUpdate>> = flow {
         requireUserId()
         val path = "statuses"
+        val twentyFourHoursMs = 86_400_000L
         emitAll(
             db.collection("statuses")
                 .whereEqualTo("visibility", "PUBLIC")
                 .snapshots()
                 .map { snap ->
+                    val cutoffMs = System.currentTimeMillis() - twentyFourHoursMs
                     snap.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { st ->
+                            val createdMs = st.createdAt?.toDate()?.time ?: return@filter true
+                            createdMs >= cutoffMs
+                        }
                         .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .wrapFirestoreFlow(path)
@@ -346,6 +359,12 @@ class MessagingRepository(
         memberPeers: List<UserPublic>,
         currentUserName: String,
         chatType: ChatType = ChatType.GROUP,
+        avatarUrl: String? = null,
+        editSettingsAdminsOnly: Boolean = false,
+        sendMessagesAdminsOnly: Boolean = false,
+        addMembersAdminsOnly: Boolean = false,
+        approveNewMembers: Boolean = false,
+        communityId: String? = null,
     ): Result<String> {
         val chatId = "grp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val path = "chats/$chatId"
@@ -362,6 +381,7 @@ class MessagingRepository(
                 "chatType" to chatType.name,
                 "title" to cleanTitle,
                 "description" to description.trim().take(300).ifBlank { null },
+                "avatarUrl" to avatarUrl?.take(245_000),
                 "createdBy" to myUid,
                 "memberUids" to memberUids,
                 "adminUids" to listOf(myUid),
@@ -377,6 +397,11 @@ class MessagingRepository(
                 "favoritedBy" to emptyList<String>(),
                 "typingUids" to emptyList<String>(),
                 "disappearingSeconds" to 0L,
+                "editSettingsAdminsOnly" to editSettingsAdminsOnly,
+                "sendMessagesAdminsOnly" to sendMessagesAdminsOnly,
+                "addMembersAdminsOnly" to addMembersAdminsOnly,
+                "approveNewMembers" to approveNewMembers,
+                "communityId" to communityId?.take(128),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
@@ -415,10 +440,13 @@ class MessagingRepository(
             val uid = requireUserId()
             val cleanSender = senderName.ifBlank { "You" }.take(80)
             val cleanText = text.trim().take(4000)
+            require((mediaData?.length ?: 0) <= 895_000) { "Media exceeds cloud size limit. Please pick a smaller file." }
             val msgRef = db.collection("chats").document(chat.id).collection("messages").document(msgId)
             val replyPreview = replyTo?.let {
                 when (MessageType.fromRaw(it.messageType)) {
                     MessageType.IMAGE -> "Photo"
+                    MessageType.GIF -> "GIF"
+                    MessageType.VIDEO -> "Video (${it.mediaDurationSec ?: 0}s)"
                     MessageType.AUDIO -> "Voice message (${it.mediaDurationSec ?: 0}s)"
                     MessageType.POLL -> "Poll: ${it.pollQuestion.orEmpty()}"
                     MessageType.LOCATION -> "Location: ${it.locationName.orEmpty()}"
@@ -435,7 +463,7 @@ class MessagingRepository(
                 "memberUids" to chat.memberUids.take(50),
                 "messageType" to messageType.name,
                 "text" to cleanText,
-                "mediaData" to mediaData?.take(895_000),
+                "mediaData" to mediaData,
                 "mediaDurationSec" to mediaDurationSec?.coerceIn(0L, 3600L),
                 "waveform" to waveform?.take(40),
                 "replyToMessageId" to replyTo?.id?.takeIf { it.isNotBlank() },
@@ -467,6 +495,8 @@ class MessagingRepository(
             val previewSummary = when {
                 burnAfterRead -> "Secret message"
                 messageType == MessageType.IMAGE -> if (cleanText.isBlank()) "Photo" else "Photo: $cleanText"
+                messageType == MessageType.GIF -> if (cleanText.isBlank()) "GIF" else "GIF: $cleanText"
+                messageType == MessageType.VIDEO -> if (cleanText.isBlank()) "Video (${mediaDurationSec ?: 0}s)" else "Video: $cleanText"
                 messageType == MessageType.AUDIO -> "Voice message (${mediaDurationSec ?: 0}s)"
                 messageType == MessageType.POLL -> "Poll: ${pollQuestion.orEmpty()}"
                 messageType == MessageType.LOCATION -> "Location: ${locationName.orEmpty()}"
@@ -612,15 +642,67 @@ class MessagingRepository(
     suspend fun deleteMessageForEveryone(chatId: String, messageId: String): Result<Unit> {
         val path = "chats/$chatId/messages/$messageId"
         return try {
-            requireUserId()
+            val uid = requireUserId()
             db.document(path).update(
                 mapOf(
                     "text" to "This message was deleted",
                     "deletedForEveryone" to true,
                     "messageType" to MessageType.TEXT.name,
+                    "edited" to false,
+                    "burnAfterRead" to false,
+                    "mediaData" to FieldValue.delete(),
+                    "mediaDurationSec" to FieldValue.delete(),
+                    "waveform" to FieldValue.delete(),
+                    "replyToMessageId" to FieldValue.delete(),
+                    "replyToSenderName" to FieldValue.delete(),
+                    "replyToPreview" to FieldValue.delete(),
+                    "reactions" to emptyMap<String, String>(),
+                    "starredBy" to emptyList<String>(),
+                    "pollQuestion" to FieldValue.delete(),
+                    "pollOptions" to FieldValue.delete(),
+                    "pollVotes" to FieldValue.delete(),
+                    "locationName" to FieldValue.delete(),
+                    "latitude" to FieldValue.delete(),
+                    "longitude" to FieldValue.delete(),
+                    "effect" to FieldValue.delete(),
+                    "splitTotal" to FieldValue.delete(),
+                    "splitPaidUids" to FieldValue.delete(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
+
+            // Also scrub chat list preview and pinned banner so other users never see deleted text
+            try {
+                val chatRef = db.collection("chats").document(chatId)
+                val chatSnap = chatRef.get().await()
+                val chatUpdates = mutableMapOf<String, Any>()
+
+                if (chatSnap.getString("pinnedMessageId") == messageId) {
+                    chatUpdates["pinnedMessageId"] = FieldValue.delete()
+                    chatUpdates["pinnedMessagePreview"] = FieldValue.delete()
+                }
+
+                val msgsSnap = chatRef.collection("messages")
+                    .whereArrayContains("memberUids", uid)
+                    .get()
+                    .await()
+                val latestDocId = msgsSnap.documents
+                    .maxByOrNull { it.getTimestamp("createdAt")?.toDate()?.time ?: 0L }
+                    ?.id
+                if (latestDocId == messageId) {
+                    chatUpdates["lastMessageText"] = "This message was deleted"
+                    chatUpdates["lastMessageType"] = MessageType.TEXT.name
+                }
+
+                if (chatUpdates.isNotEmpty()) {
+                    chatUpdates["updatedAt"] = FieldValue.serverTimestamp()
+                    chatRef.update(chatUpdates).await()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (syncErr: Exception) {
+                Log.w("MessagingRepository", "Failed to sync chat preview after delete", syncErr)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -747,6 +829,264 @@ class MessagingRepository(
         }
     }
 
+    suspend fun updateGroupPermissions(
+        chatId: String,
+        editSettingsAdminsOnly: Boolean,
+        sendMessagesAdminsOnly: Boolean,
+        addMembersAdminsOnly: Boolean,
+        approveNewMembers: Boolean,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            db.document(path).update(
+                mapOf(
+                    "editSettingsAdminsOnly" to editSettingsAdminsOnly,
+                    "sendMessagesAdminsOnly" to sendMessagesAdminsOnly,
+                    "addMembersAdminsOnly" to addMembersAdminsOnly,
+                    "approveNewMembers" to approveNewMembers,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGroupInfo(
+        chatId: String,
+        title: String,
+        description: String,
+        avatarUrl: String?,
+        avatarChanged: Boolean,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            val cleanTitle = title.trim().take(100)
+            require(cleanTitle.isNotEmpty()) { "Group name cannot be empty" }
+            val updates = mutableMapOf<String, Any>(
+                "title" to cleanTitle,
+                "description" to description.trim().take(300),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (avatarChanged) {
+                if (avatarUrl.isNullOrBlank()) {
+                    updates["avatarUrl"] = FieldValue.delete()
+                } else {
+                    updates["avatarUrl"] = avatarUrl.take(250_000)
+                }
+            }
+            db.document(path).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addGroupMembers(
+        chatId: String,
+        chat: ChatThread,
+        newPeers: List<UserPublic>,
+        actorName: String,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            val uid = requireUserId()
+            val existingIds = chat.memberUids.distinct()
+            val additions = newPeers.filter { it.userId.isNotBlank() && it.userId !in existingIds }
+            if (additions.isEmpty()) return Result.success(Unit)
+            val nextMembers = (existingIds + additions.map { it.userId }).distinct().take(50)
+            val nextNames = chat.memberNames.toMutableMap().apply {
+                additions.forEach { put(it.userId, it.displayName.take(80)) }
+            }
+            db.document(path).update(
+                mapOf(
+                    "memberUids" to nextMembers,
+                    "memberNames" to nextNames,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            // Best-effort system log message
+            try {
+                val addedLabel = additions.joinToString(", ") { it.displayName }
+                val sysId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                val sysPayload = mapOf(
+                    "chatId" to chatId,
+                    "senderId" to uid,
+                    "senderName" to actorName.ifBlank { "Member" }.take(80),
+                    "memberUids" to nextMembers,
+                    "messageType" to MessageType.SYSTEM.name,
+                    "text" to "$actorName added $addedLabel".take(500),
+                    "reactions" to emptyMap<String, String>(),
+                    "starredBy" to emptyList<String>(),
+                    "readBy" to listOf(uid),
+                    "forwarded" to false,
+                    "edited" to false,
+                    "deletedForEveryone" to false,
+                    "deletedForUids" to emptyList<String>(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                db.document("$path/messages/$sysId").set(sysPayload).await()
+            } catch (_: Exception) {
+                // Non-fatal
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeGroupMember(
+        chatId: String,
+        chat: ChatThread,
+        targetUid: String,
+        targetName: String,
+        actorName: String,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            val uid = requireUserId()
+            val nextMembers = chat.memberUids.filter { it != targetUid }.distinct()
+            if (nextMembers.isEmpty()) return Result.failure(IllegalStateException("Cannot remove the last member"))
+            val nextAdmins = chat.adminUids.filter { it != targetUid }.distinct()
+                .ifEmpty { listOf(nextMembers.first()) }
+            val nextNames = chat.memberNames.toMutableMap().apply { remove(targetUid) }
+            db.document(path).update(
+                mapOf(
+                    "memberUids" to nextMembers,
+                    "adminUids" to nextAdmins,
+                    "memberNames" to nextNames,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            try {
+                val sysId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+                val sysPayload = mapOf(
+                    "chatId" to chatId,
+                    "senderId" to uid,
+                    "senderName" to actorName.ifBlank { "Admin" }.take(80),
+                    "memberUids" to nextMembers,
+                    "messageType" to MessageType.SYSTEM.name,
+                    "text" to "$actorName removed $targetName".take(500),
+                    "reactions" to emptyMap<String, String>(),
+                    "starredBy" to emptyList<String>(),
+                    "readBy" to listOf(uid),
+                    "forwarded" to false,
+                    "edited" to false,
+                    "deletedForEveryone" to false,
+                    "deletedForUids" to emptyList<String>(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                db.document("$path/messages/$sysId").set(sysPayload).await()
+            } catch (_: Exception) {
+                // Non-fatal
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleGroupAdmin(
+        chatId: String,
+        chat: ChatThread,
+        targetUid: String,
+        makeAdmin: Boolean,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            val nextAdmins = if (makeAdmin) {
+                (chat.adminUids + targetUid).distinct().take(20)
+            } else {
+                chat.adminUids.filter { it != targetUid }.distinct()
+            }
+            if (nextAdmins.isEmpty()) {
+                return Result.failure(IllegalStateException("A group must keep at least one admin"))
+            }
+            db.document(path).update(
+                mapOf(
+                    "adminUids" to nextAdmins,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun exitGroup(
+        chatId: String,
+        chat: ChatThread,
+        myName: String,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            val uid = requireUserId()
+            val remainingMembers = chat.memberUids.filter { it != uid }.distinct()
+            if (remainingMembers.isEmpty()) {
+                db.document(path).delete().await()
+                return Result.success(Unit)
+            }
+            val remainingAdmins = chat.adminUids.filter { it != uid }.distinct()
+                .ifEmpty { listOf(remainingMembers.first()) }
+            val nextNames = chat.memberNames.toMutableMap().apply { remove(uid) }
+            val cleanName = myName.ifBlank { "Member" }.take(80)
+            db.document(path).update(
+                mapOf(
+                    "memberUids" to remainingMembers,
+                    "adminUids" to remainingAdmins,
+                    "memberNames" to nextNames,
+                    "lastMessageText" to "$cleanName left".take(500),
+                    "lastMessageType" to MessageType.SYSTEM.name,
+                    "lastMessageSenderId" to uid,
+                    "lastMessageSenderName" to cleanName,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteGroup(chatId: String): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            db.document(path).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateTypingStatus(chatId: String, isTyping: Boolean): Result<Unit> {
         val path = "chats/$chatId"
         return try {
@@ -772,21 +1112,38 @@ class MessagingRepository(
         text: String,
         backgroundColorHex: Long,
         mediaData: String? = null,
+        songData: String? = null,
+        songTitle: String? = null,
+        songArtist: String? = null,
+        songDurationSec: Long? = null,
     ): Result<Unit> {
         val statusId = "st_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val path = "statuses/$statusId"
         return try {
             val uid = requireUserId()
+            val mediaLen = mediaData?.length ?: 0
+            val songLen = songData?.length ?: 0
+            require(songLen <= 700_000) { "Selected song is too large. Please pick a shorter clip." }
+            require(mediaLen + songLen <= 895_000) { "Status photo and song exceed cloud size limit. Please pick a shorter song clip." }
+            val safeAvatarUrl = authorPhotoUrl?.take(245_000)?.takeIf {
+                it.length + mediaLen + songLen <= 920_000
+            }
             val payload = mapOf(
                 "authorId" to uid,
                 "authorName" to authorName.ifBlank { "You" }.take(80),
-                "authorPhotoUrl" to authorPhotoUrl?.take(1000),
+                "authorPhotoUrl" to safeAvatarUrl,
                 "statusType" to statusType.name,
                 "text" to text.trim().take(500),
                 "backgroundColorHex" to backgroundColorHex,
-                "mediaData" to mediaData?.take(895_000),
+                "mediaData" to mediaData,
+                "songData" to songData,
+                "songTitle" to songTitle?.trim()?.take(100)?.takeIf { it.isNotEmpty() },
+                "songArtist" to songArtist?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
+                "songDurationSec" to songDurationSec?.coerceIn(0L, 600L),
                 "visibility" to "PUBLIC",
-                "viewedBy" to listOf(uid),
+                "viewedBy" to emptyList<String>(),
+                "viewerTimestamps" to emptyMap<String, Long>(),
+                "reactions" to emptyMap<String, String>(),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
@@ -804,11 +1161,14 @@ class MessagingRepository(
         val path = "statuses/${status.id}"
         return try {
             val uid = requireUserId()
-            if (uid in status.viewedBy) return Result.success(Unit)
-            val updated = (status.viewedBy + uid).distinct().take(200)
+            if (uid == status.authorId) return Result.success(Unit)
+            if (uid in status.viewedBy && status.viewerTimestamps.containsKey(uid)) {
+                return Result.success(Unit)
+            }
             db.document(path).update(
                 mapOf(
-                    "viewedBy" to updated,
+                    "viewedBy" to FieldValue.arrayUnion(uid),
+                    "viewerTimestamps.$uid" to System.currentTimeMillis(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -817,6 +1177,46 @@ class MessagingRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleStatusReaction(status: StatusUpdate, emoji: String): Result<Unit> {
+        val path = "statuses/${status.id}"
+        return try {
+            val uid = requireUserId()
+            val cleanEmoji = emoji.trim().take(16)
+            require(cleanEmoji.isNotEmpty()) { "Emoji must not be empty" }
+            val value: Any = if (status.reactions[uid] == cleanEmoji) {
+                FieldValue.delete()
+            } else {
+                cleanEmoji
+            }
+            db.document(path).update(
+                mapOf(
+                    "reactions.$uid" to value,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteStatus(statusId: String): Result<Unit> {
+        val path = "statuses/$statusId"
+        return try {
+            requireUserId()
+            db.document(path).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -909,30 +1309,58 @@ class MessagingRepository(
         name: String,
         description: String,
         linkedGroupIds: List<String>,
-    ): Result<Unit> {
+        avatarUrl: String? = null,
+    ): Result<String> {
         val commId = "cm_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val path = "communities/$commId"
         return try {
             val uid = requireUserId()
             val cleanName = name.trim().take(100)
             require(cleanName.isNotEmpty()) { "Community name required" }
-            db.document(path).set(
-                mapOf(
-                    "ownerId" to uid,
-                    "name" to cleanName,
-                    "description" to description.trim().take(300),
-                    "memberUids" to listOf(uid),
-                    "linkedGroupIds" to linkedGroupIds.take(20),
-                    "announcementText" to "Welcome to $cleanName!",
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            ).await()
-            Result.success(Unit)
+            val payload = mapOf(
+                "ownerId" to uid,
+                "name" to cleanName,
+                "description" to description.trim().take(300),
+                "memberUids" to listOf(uid),
+                "linkedGroupIds" to linkedGroupIds.distinct().take(20),
+                "announcementText" to "Welcome to $cleanName!",
+                "avatarUrl" to avatarUrl?.take(245_000),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null }
+            db.document(path).set(payload).await()
+            Result.success(commId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCommunity(
+        communityId: String,
+        linkedGroupIds: List<String>? = null,
+        announcementText: String? = null,
+    ): Result<Unit> {
+        val path = "communities/$communityId"
+        return try {
+            requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (linkedGroupIds != null) {
+                updates["linkedGroupIds"] = linkedGroupIds.distinct().take(20)
+            }
+            if (announcementText != null) {
+                updates["announcementText"] = announcementText.trim().take(500)
+            }
+            db.document(path).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -953,7 +1381,7 @@ class MessagingRepository(
                 "userId" to uid,
                 "peerUid" to peerUid.ifBlank { uid }.take(128),
                 "peerName" to peerName.ifBlank { "Contact" }.take(80),
-                "peerPhotoUrl" to peerPhotoUrl?.take(1000),
+                "peerPhotoUrl" to peerPhotoUrl?.take(245_000),
                 "callType" to callType.name,
                 "direction" to direction.name,
                 "durationSeconds" to durationSeconds.coerceIn(0L, 86400L),
@@ -975,11 +1403,15 @@ class MessagingRepository(
         readReceipts: Boolean? = null,
         themeMode: String? = null,
         wallpaperId: String? = null,
+        photoUrl: String? = null,
+        clearPhoto: Boolean = false,
+        accentColorId: String? = null,
     ): Result<Unit> {
         return try {
             val uid = requireUserId()
             val updates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
             val publicUpdates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+            val selfChatUpdates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
 
             displayName?.trim()?.take(80)?.takeIf { it.isNotEmpty() }?.let {
                 updates["displayName"] = it
@@ -991,11 +1423,32 @@ class MessagingRepository(
             }
             readReceipts?.let { updates["readReceipts"] = it }
             themeMode?.let { updates["themeMode"] = it }
-            wallpaperId?.let { updates["wallpaperId"] = it }
+            wallpaperId?.trim()?.take(120)?.takeIf { it.isNotEmpty() }?.let { updates["wallpaperId"] = it }
+            accentColorId?.trim()?.take(40)?.takeIf { it.isNotEmpty() }?.let { updates["accentColorId"] = it }
+
+            if (clearPhoto) {
+                updates["photoUrl"] = FieldValue.delete()
+                publicUpdates["photoUrl"] = FieldValue.delete()
+                selfChatUpdates["avatarUrl"] = FieldValue.delete()
+            } else if (!photoUrl.isNullOrBlank()) {
+                val safePhoto = photoUrl.take(245_000)
+                updates["photoUrl"] = safePhoto
+                publicUpdates["photoUrl"] = safePhoto
+                selfChatUpdates["avatarUrl"] = safePhoto
+            }
 
             db.collection("users").document(uid).update(updates).await()
             if (publicUpdates.size > 1) {
                 db.collection("users_public").document(uid).update(publicUpdates).await()
+            }
+            if (selfChatUpdates.size > 1) {
+                try {
+                    val selfRef = db.collection("chats").document("self_$uid")
+                    if (selfRef.get().await().exists()) {
+                        selfRef.update(selfChatUpdates).await()
+                    }
+                } catch (_: Exception) {
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1081,10 +1534,10 @@ class MessagingRepository(
             val payload = mapOf(
                 "callerUid" to uid,
                 "callerName" to callerName.ifBlank { "VerdeChat User" }.take(80),
-                "callerPhotoUrl" to callerPhotoUrl?.take(1000),
+                "callerPhotoUrl" to callerPhotoUrl?.take(245_000),
                 "calleeUid" to calleeUid.take(128),
                 "calleeName" to calleeName.ifBlank { "Contact" }.take(80),
-                "calleePhotoUrl" to calleePhotoUrl?.take(1000),
+                "calleePhotoUrl" to calleePhotoUrl?.take(245_000),
                 "memberUids" to listOf(uid, calleeUid.take(128)),
                 "callType" to callType.name,
                 "status" to CallStatus.RINGING.name,

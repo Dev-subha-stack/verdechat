@@ -16,6 +16,7 @@ import com.example.data.ChatThread
 import com.example.data.ChatType
 import com.example.data.Community
 import com.example.data.IceCandidateRecord
+import com.example.data.MediaHelper
 import com.example.data.MessageType
 import com.example.data.MessagingRepository
 import com.example.data.NotificationHelper
@@ -39,6 +40,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -68,6 +71,9 @@ class MessagingViewModel(
 
     private val _incomingCall = MutableStateFlow<CallSession?>(null)
     val incomingCall: StateFlow<CallSession?> = _incomingCall.asStateFlow()
+
+    private val _downloadingProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val downloadingProgress: StateFlow<Map<String, Float>> = _downloadingProgress.asStateFlow()
 
     private val dismissedCallIds = mutableSetOf<String>()
     private var activeCallSessionId: String? = null
@@ -192,6 +198,7 @@ class MessagingViewModel(
                         shouldNotifyHere &&
                         chat.lastMessageSenderId.isNotBlank() &&
                         chat.lastMessageSenderId != currentUserId &&
+                        chat.lastMessageText != "This message was deleted" &&
                         currentUserId !in chat.mutedBy &&
                         (prev != null || updatedMs > System.currentTimeMillis() - 60_000L)
                     ) {
@@ -267,6 +274,18 @@ class MessagingViewModel(
         }
     }
 
+    fun allStarredMessages(chatIds: List<String>): Flow<List<ChatMessage>> {
+        if (chatIds.isEmpty()) return flowOf(emptyList())
+        val flows = chatIds.distinct().map { messagesForChat(it) }
+        return combine(flows) { states ->
+            states.flatMap { state ->
+                (state as? UiState.Success)?.data.orEmpty()
+            }
+                .filter { currentUserId in it.starredBy && !it.deletedForEveryone }
+                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+        }
+    }
+
     fun postsForChannel(channelId: String): StateFlow<UiState<List<ChannelPost>>> {
         return channelPostFlows.getOrPut(channelId) {
             repository.observeChannelPosts(channelId)
@@ -284,7 +303,11 @@ class MessagingViewModel(
 
     private fun currentDisplayName(): String {
         val state = userPrivate.value
-        return (state as? UiState.Success)?.data?.displayName?.takeIf { it.isNotBlank() } ?: "You"
+        val authUser = Firebase.auth.currentUser
+        return (state as? UiState.Success)?.data?.displayName?.takeIf { it.isNotBlank() }
+            ?: authUser?.displayName?.takeIf { it.isNotBlank() }
+            ?: authUser?.email?.substringBefore('@')?.takeIf { it.isNotBlank() }
+            ?: "You"
     }
 
     fun openDirectChat(peer: UserPublic, onOpened: (String) -> Unit) {
@@ -299,12 +322,123 @@ class MessagingViewModel(
         title: String,
         description: String,
         peers: List<UserPublic>,
+        avatarUrl: String? = null,
+        editSettingsAdminsOnly: Boolean = false,
+        sendMessagesAdminsOnly: Boolean = false,
+        addMembersAdminsOnly: Boolean = false,
+        approveNewMembers: Boolean = false,
         onCreated: (String) -> Unit,
     ) {
         viewModelScope.launch {
-            repository.createGroupChat(title, description, peers, currentDisplayName(), ChatType.GROUP)
+            repository.createGroupChat(
+                title = title,
+                description = description,
+                memberPeers = peers,
+                currentUserName = currentDisplayName(),
+                chatType = ChatType.GROUP,
+                avatarUrl = avatarUrl,
+                editSettingsAdminsOnly = editSettingsAdminsOnly,
+                sendMessagesAdminsOnly = sendMessagesAdminsOnly,
+                addMembersAdminsOnly = addMembersAdminsOnly,
+                approveNewMembers = approveNewMembers,
+            )
                 .onSuccess(onCreated)
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not create group") }
+        }
+    }
+
+    fun updateGroupPermissions(
+        chatId: String,
+        editSettingsAdminsOnly: Boolean,
+        sendMessagesAdminsOnly: Boolean,
+        addMembersAdminsOnly: Boolean,
+        approveNewMembers: Boolean,
+    ) {
+        viewModelScope.launch {
+            repository.updateGroupPermissions(
+                chatId = chatId,
+                editSettingsAdminsOnly = editSettingsAdminsOnly,
+                sendMessagesAdminsOnly = sendMessagesAdminsOnly,
+                addMembersAdminsOnly = addMembersAdminsOnly,
+                approveNewMembers = approveNewMembers,
+            ).onFailure { _events.tryEmit(it.localizedMessage ?: "Could not update permissions") }
+        }
+    }
+
+    fun updateGroupInfo(
+        chatId: String,
+        title: String,
+        description: String,
+        avatarUrl: String?,
+        avatarChanged: Boolean,
+    ) {
+        viewModelScope.launch {
+            repository.updateGroupInfo(
+                chatId = chatId,
+                title = title,
+                description = description,
+                avatarUrl = avatarUrl,
+                avatarChanged = avatarChanged,
+            )
+                .onSuccess { _events.tryEmit("Group info updated") }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not update group info") }
+        }
+    }
+
+    fun addGroupMembers(chat: ChatThread, newPeers: List<UserPublic>) {
+        if (newPeers.isEmpty()) return
+        viewModelScope.launch {
+            repository.addGroupMembers(chat.id, chat, newPeers, currentDisplayName())
+                .onSuccess {
+                    _events.tryEmit(
+                        if (newPeers.size == 1) "Added ${newPeers.first().displayName}"
+                        else "Added ${newPeers.size} participants"
+                    )
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not add participants") }
+        }
+    }
+
+    fun removeGroupMember(chat: ChatThread, targetUid: String, targetName: String) {
+        viewModelScope.launch {
+            repository.removeGroupMember(chat.id, chat, targetUid, targetName, currentDisplayName())
+                .onSuccess { _events.tryEmit("Removed $targetName") }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not remove participant") }
+        }
+    }
+
+    fun toggleGroupAdmin(chat: ChatThread, targetUid: String, targetName: String, makeAdmin: Boolean) {
+        viewModelScope.launch {
+            repository.toggleGroupAdmin(chat.id, chat, targetUid, makeAdmin)
+                .onSuccess {
+                    _events.tryEmit(
+                        if (makeAdmin) "$targetName is now an admin"
+                        else "Dismissed $targetName as admin"
+                    )
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not update admin role") }
+        }
+    }
+
+    fun exitGroup(chat: ChatThread, onExited: () -> Unit) {
+        viewModelScope.launch {
+            repository.exitGroup(chat.id, chat, currentDisplayName())
+                .onSuccess {
+                    _events.tryEmit("You left ${chat.title}")
+                    onExited()
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not exit group") }
+        }
+    }
+
+    fun deleteGroup(chatId: String, title: String, onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            repository.deleteGroup(chatId)
+                .onSuccess {
+                    _events.tryEmit("Deleted $title")
+                    onDeleted()
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not delete group") }
         }
     }
 
@@ -379,6 +513,7 @@ class MessagingViewModel(
 
     fun sendSplitBill(chat: ChatThread, title: String, totalAmount: Double) {
         if (title.isBlank() || totalAmount <= 0.0) return
+        typingStateByChat[chat.id] = false
         viewModelScope.launch {
             repository.sendMessage(
                 chat = chat,
@@ -405,6 +540,7 @@ class MessagingViewModel(
     }
 
     fun sendImage(chat: ChatThread, caption: String, dataUrl: String, replyTo: ChatMessage? = null) {
+        typingStateByChat[chat.id] = false
         viewModelScope.launch {
             repository.sendMessage(
                 chat = chat,
@@ -417,6 +553,61 @@ class MessagingViewModel(
         }
     }
 
+    fun sendGif(chat: ChatThread, caption: String, gifSource: String, replyTo: ChatMessage? = null) {
+        typingStateByChat[chat.id] = false
+        viewModelScope.launch {
+            repository.sendMessage(
+                chat = chat,
+                senderName = currentDisplayName(),
+                messageType = MessageType.GIF,
+                text = caption,
+                mediaData = gifSource,
+                replyTo = replyTo,
+            ).onFailure { _events.tryEmit(it.localizedMessage ?: "Failed to send GIF") }
+        }
+    }
+
+    fun sendVideo(
+        chat: ChatThread,
+        caption: String,
+        dataUrl: String,
+        durationSec: Long,
+        replyTo: ChatMessage? = null,
+    ) {
+        typingStateByChat[chat.id] = false
+        viewModelScope.launch {
+            repository.sendMessage(
+                chat = chat,
+                senderName = currentDisplayName(),
+                messageType = MessageType.VIDEO,
+                text = caption,
+                mediaData = dataUrl,
+                mediaDurationSec = durationSec,
+                replyTo = replyTo,
+            ).onFailure { _events.tryEmit(it.localizedMessage ?: "Failed to send video") }
+        }
+    }
+
+    fun downloadMedia(
+        context: Context,
+        message: ChatMessage,
+        onCompleted: (String) -> Unit,
+    ) {
+        if (_downloadingProgress.value.containsKey(message.id)) return
+        _downloadingProgress.value = _downloadingProgress.value + (message.id to 0.05f)
+        viewModelScope.launch {
+            val file = MediaHelper.downloadMediaToCache(context, message) { progress ->
+                _downloadingProgress.value = _downloadingProgress.value + (message.id to progress)
+            }
+            _downloadingProgress.value = _downloadingProgress.value - message.id
+            if (file != null) {
+                onCompleted(message.id)
+            } else {
+                _events.tryEmit("Unable to download media")
+            }
+        }
+    }
+
     fun sendVoiceNote(
         chat: ChatThread,
         dataUrl: String?,
@@ -424,6 +615,7 @@ class MessagingViewModel(
         waveform: List<Long>,
         replyTo: ChatMessage? = null,
     ) {
+        typingStateByChat[chat.id] = false
         viewModelScope.launch {
             repository.sendMessage(
                 chat = chat,
@@ -440,6 +632,7 @@ class MessagingViewModel(
 
     fun sendPoll(chat: ChatThread, question: String, options: List<String>) {
         if (question.isBlank() || options.size < 2) return
+        typingStateByChat[chat.id] = false
         viewModelScope.launch {
             repository.sendMessage(
                 chat = chat,
@@ -453,6 +646,7 @@ class MessagingViewModel(
     }
 
     fun sendLocation(chat: ChatThread, locationName: String, latitude: Double, longitude: Double) {
+        typingStateByChat[chat.id] = false
         viewModelScope.launch {
             repository.sendMessage(
                 chat = chat,
@@ -467,6 +661,7 @@ class MessagingViewModel(
     }
 
     fun sendDocument(chat: ChatThread, docTitle: String) {
+        typingStateByChat[chat.id] = false
         viewModelScope.launch {
             repository.sendMessage(
                 chat = chat,
@@ -478,25 +673,41 @@ class MessagingViewModel(
     }
 
     fun forwardMessage(targetChat: ChatThread, original: ChatMessage) {
+        forwardMessages(listOf(targetChat), listOf(original))
+    }
+
+    fun forwardMessages(targetChats: List<ChatThread>, originals: List<ChatMessage>) {
+        if (targetChats.isEmpty() || originals.isEmpty()) return
         viewModelScope.launch {
-            repository.sendMessage(
-                chat = targetChat,
-                senderName = currentDisplayName(),
-                messageType = MessageType.fromRaw(original.messageType),
-                text = original.text,
-                mediaData = original.mediaData,
-                mediaDurationSec = original.mediaDurationSec,
-                waveform = original.waveform,
-                pollQuestion = original.pollQuestion,
-                pollOptions = original.pollOptions,
-                locationName = original.locationName,
-                latitude = original.latitude,
-                longitude = original.longitude,
-                forwarded = true,
-            ).onSuccess {
-                _events.tryEmit("Message forwarded")
-            }.onFailure {
-                _events.tryEmit(it.localizedMessage ?: "Forward failed")
+            var successCount = 0
+            var failMessage: String? = null
+            for (targetChat in targetChats) {
+                for (original in originals) {
+                    val res = repository.sendMessage(
+                        chat = targetChat,
+                        senderName = currentDisplayName(),
+                        messageType = MessageType.fromRaw(original.messageType),
+                        text = original.text,
+                        mediaData = original.mediaData,
+                        mediaDurationSec = original.mediaDurationSec,
+                        waveform = original.waveform,
+                        pollQuestion = original.pollQuestion,
+                        pollOptions = original.pollOptions,
+                        locationName = original.locationName,
+                        latitude = original.latitude,
+                        longitude = original.longitude,
+                        forwarded = true,
+                    )
+                    res.onSuccess { successCount += 1 }
+                        .onFailure { failMessage = it.localizedMessage ?: "Forward failed" }
+                }
+            }
+            if (successCount > 0) {
+                val msgLabel = if (originals.size == 1) "Message" else "${originals.size} messages"
+                val chatLabel = if (targetChats.size == 1) targetChats.first().resolveDisplayName(currentUserId) else "${targetChats.size} chats"
+                _events.tryEmit("$msgLabel forwarded to $chatLabel")
+            } else if (failMessage != null) {
+                _events.tryEmit(failMessage)
             }
         }
     }
@@ -569,16 +780,26 @@ class MessagingViewModel(
         }
     }
 
-    fun postStatus(statusType: StatusType, text: String, bgHex: Long, mediaData: String? = null) {
+    fun postStatus(
+        statusType: StatusType,
+        text: String,
+        bgHex: Long,
+        mediaData: String? = null,
+        song: MediaHelper.AudioTrackInfo? = null,
+    ) {
         viewModelScope.launch {
             val profile = (userPrivate.value as? UiState.Success)?.data
             repository.postStatus(
-                authorName = profile?.displayName ?: "You",
+                authorName = currentDisplayName(),
                 authorPhotoUrl = profile?.photoUrl,
                 statusType = statusType,
                 text = text,
                 backgroundColorHex = bgHex,
                 mediaData = mediaData,
+                songData = song?.dataUrl,
+                songTitle = song?.title,
+                songArtist = song?.artist,
+                songDurationSec = song?.durationSec,
             ).onSuccess {
                 _events.tryEmit("Status posted")
             }.onFailure {
@@ -587,9 +808,88 @@ class MessagingViewModel(
         }
     }
 
+    fun replyToStatus(status: StatusUpdate, replyText: String) {
+        val cleanReply = replyText.trim()
+        if (cleanReply.isEmpty() || status.authorId == currentUserId) return
+        viewModelScope.launch {
+            val users = (publicUsers.value as? UiState.Success)?.data.orEmpty()
+            val peer = users.firstOrNull { it.userId == status.authorId }
+                ?: UserPublic(
+                    userId = status.authorId,
+                    displayName = status.authorName.ifBlank { "VerdeChat User" },
+                    photoUrl = status.authorPhotoUrl,
+                )
+            val myName = currentDisplayName()
+            val chatId = repository.openOrCreateDirectChat(peer, myName)
+                .getOrElse { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Could not send reply")
+                    return@launch
+                }
+            val existingChat = (chats.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+            val targetChat = existingChat ?: ChatThread(
+                id = chatId,
+                chatType = ChatType.DIRECT.name,
+                title = peer.displayName,
+                memberUids = listOf(currentUserId, peer.userId),
+                adminUids = listOf(currentUserId, peer.userId),
+                memberNames = mapOf(
+                    currentUserId to myName,
+                    peer.userId to peer.displayName,
+                ),
+            )
+            val statusPreview = buildString {
+                val stType = StatusType.fromRaw(status.statusType)
+                val hasCaption = status.text.isNotBlank() && status.text != "Photo update" && status.text != "GIF update"
+                val hasSong = !status.songTitle.isNullOrBlank()
+                when (stType) {
+                    StatusType.IMAGE -> append(if (hasCaption) "Photo: ${status.text}" else "Photo status")
+                    StatusType.GIF -> append(if (hasCaption) "GIF: ${status.text}" else "GIF status")
+                    else -> append(status.text.ifBlank { "Status update" })
+                }
+                if (hasSong) {
+                    append(" • ♫ ${status.songTitle}")
+                }
+            }.take(180)
+            val statusQuote = ChatMessage(
+                id = "status_${status.id}",
+                chatId = chatId,
+                senderId = status.authorId,
+                senderName = "${peer.displayName} • Status".take(80),
+                messageType = MessageType.TEXT.name,
+                text = statusPreview,
+            )
+            repository.sendMessage(
+                chat = targetChat,
+                senderName = myName,
+                messageType = MessageType.TEXT,
+                text = cleanReply,
+                replyTo = statusQuote,
+            ).onSuccess {
+                _events.tryEmit("Reply sent to ${peer.displayName}")
+            }.onFailure { err ->
+                _events.tryEmit(err.localizedMessage ?: "Could not send reply")
+            }
+        }
+    }
+
     fun markStatusViewed(status: StatusUpdate) {
         viewModelScope.launch {
             repository.markStatusViewed(status)
+        }
+    }
+
+    fun toggleStatusReaction(status: StatusUpdate, emoji: String) {
+        viewModelScope.launch {
+            repository.toggleStatusReaction(status, emoji)
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not save reaction") }
+        }
+    }
+
+    fun deleteStatus(statusId: String) {
+        viewModelScope.launch {
+            repository.deleteStatus(statusId)
+                .onSuccess { _events.tryEmit("Status deleted") }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not delete status") }
         }
     }
 
@@ -614,11 +914,31 @@ class MessagingViewModel(
         }
     }
 
-    fun createCommunity(name: String, description: String, linkedGroupIds: List<String>) {
+    fun createCommunity(
+        name: String,
+        description: String,
+        linkedGroupIds: List<String>,
+        avatarUrl: String? = null,
+    ) {
         viewModelScope.launch {
-            repository.createCommunity(name, description, linkedGroupIds)
+            repository.createCommunity(name, description, linkedGroupIds, avatarUrl)
                 .onSuccess { _events.tryEmit("Community created") }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not create community") }
+        }
+    }
+
+    fun updateCommunity(
+        communityId: String,
+        linkedGroupIds: List<String>? = null,
+        announcementText: String? = null,
+    ) {
+        viewModelScope.launch {
+            repository.updateCommunity(communityId, linkedGroupIds, announcementText)
+                .onSuccess {
+                    if (announcementText != null) _events.tryEmit("Announcement updated")
+                    else _events.tryEmit("Community updated")
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not update community") }
         }
     }
 
@@ -711,11 +1031,43 @@ class MessagingViewModel(
         readReceipts: Boolean? = null,
         themeMode: String? = null,
         wallpaperId: String? = null,
+        photoUrl: String? = null,
+        clearPhoto: Boolean = false,
+        accentColorId: String? = null,
     ) {
         viewModelScope.launch {
-            repository.updateProfileAndSettings(displayName, about, readReceipts, themeMode, wallpaperId)
+            repository.updateProfileAndSettings(
+                displayName = displayName,
+                about = about,
+                readReceipts = readReceipts,
+                themeMode = themeMode,
+                wallpaperId = wallpaperId,
+                photoUrl = photoUrl,
+                clearPhoto = clearPhoto,
+                accentColorId = accentColorId,
+            )
                 .onSuccess { _events.tryEmit("Settings saved") }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "Update failed") }
+        }
+    }
+
+    fun updateCustomAvatar(photoDataUrl: String?, resetToGoogle: Boolean = false) {
+        viewModelScope.launch {
+            val targetPhoto = if (resetToGoogle) {
+                Firebase.auth.currentUser?.photoUrl?.toString()?.take(1000)
+            } else {
+                photoDataUrl
+            }
+            repository.updateProfileAndSettings(
+                photoUrl = targetPhoto,
+                clearPhoto = targetPhoto.isNullOrBlank(),
+            )
+                .onSuccess {
+                    _events.tryEmit(
+                        if (resetToGoogle) "Profile photo reset" else "Profile photo updated"
+                    )
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not update profile photo") }
         }
     }
 

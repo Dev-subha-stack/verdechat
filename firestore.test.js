@@ -574,3 +574,104 @@ test("Chat lastMessageReadBy, high-res media limits, and WebRTC call signaling r
   );
 });
 
+test("Custom PFP base64 updates, theme accentColorId, and VIDEO messages pass rules", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const past = new Date(Date.now() - 4000);
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      about: "Hey there!",
+      readReceipts: true,
+      themeMode: "DARK",
+      wallpaperId: "doodle",
+      accentColorId: "emerald",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users_public").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      about: "Hey there!",
+      discoverable: true,
+      online: true,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  const customPfp = "data:image/jpeg;base64," + "x".repeat(45000);
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      photoUrl: customPfp,
+      wallpaperId: "color:FF123456",
+      accentColorId: "ocean",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users_public").doc(ALICE_UID).update({
+      photoUrl: customPfp,
+      updatedAt: now,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users_public").doc(ALICE_UID).update({
+      photoUrl: "x".repeat(260000),
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_vid").set({
+      chatType: "DIRECT",
+      title: "",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      adminUids: [ALICE_UID, BOB_UID],
+      lastMessageText: "Video",
+      lastMessageType: "VIDEO",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageSenderName: "Alice",
+      lastMessageReadBy: [ALICE_UID],
+      archivedBy: [],
+      pinnedBy: [],
+      mutedBy: [],
+      favoritedBy: [],
+      typingUids: [],
+      disappearingSeconds: 0,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_vid").collection("messages").doc("vid_1").set({
+      chatId: "chat_vid",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "VIDEO",
+      text: "Check this clip!",
+      mediaData: "data:video/mp4;base64," + "v".repeat(120000),
+      mediaDurationSec: 6,
+      reactions: {},
+      starredBy: [],
+      readBy: [ALICE_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      deletedForUids: [],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+});
+
+

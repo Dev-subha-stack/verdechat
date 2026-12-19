@@ -1,11 +1,16 @@
 package com.example.ui.components
 
 import android.Manifest
+import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,10 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.composed
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DoneAll
@@ -39,24 +40,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.MediaHelper
-import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.OnlineGreen
 import com.example.ui.theme.ReadReceiptBlue
 import com.google.firebase.Timestamp
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -82,6 +89,7 @@ fun UserAvatar(
     size: Dp = 48.dp,
     modifier: Modifier = Modifier,
 ) {
+    val verde = LocalVerdeColors.current
     val bgColor = remember(name) {
         avatarPalette[name.hashCode().absoluteValue % avatarPalette.size]
     }
@@ -95,9 +103,26 @@ fun UserAvatar(
     }
 
     var imageLoadFailed by remember(photoUrl) { mutableStateOf(false) }
+    val decodedBase64: ImageBitmap? = remember(photoUrl) {
+        if (photoUrl != null && photoUrl.startsWith("data:")) {
+            val bytes = MediaHelper.decodeBase64Bytes(photoUrl)
+            bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+        } else {
+            null
+        }
+    }
 
     Box(modifier = modifier.size(size)) {
-        if (!photoUrl.isNullOrBlank() && !photoUrl.startsWith("data:") && !imageLoadFailed) {
+        if (decodedBase64 != null) {
+            Image(
+                bitmap = decodedBase64,
+                contentDescription = "$name profile picture",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape),
+            )
+        } else if (!photoUrl.isNullOrBlank() && !photoUrl.startsWith("data:") && !imageLoadFailed) {
             AsyncImage(
                 model = photoUrl,
                 contentDescription = "$name profile picture",
@@ -112,14 +137,14 @@ fun UserAvatar(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(CircleShape)
-                    .background(if (isGroup) EmeraldPrimary.copy(alpha = 0.2f) else bgColor),
+                    .background(if (isGroup) verde.accent.copy(alpha = 0.2f) else bgColor),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isGroup) {
                     Icon(
                         imageVector = Icons.Filled.Group,
                         contentDescription = "$name group icon",
-                        tint = EmeraldPrimary,
+                        tint = verde.accent,
                         modifier = Modifier.size(size * 0.55f),
                     )
                 } else if (name.isBlank()) {
@@ -208,21 +233,130 @@ fun Base64Image(
 @Composable
 fun ChatWallpaperBackground(
     wallpaperId: String,
+    customWallpaperPath: String? = null,
+    dimAlpha: Float = 0.12f,
     modifier: Modifier = Modifier,
 ) {
     val verde = LocalVerdeColors.current
-    when (wallpaperId) {
-        "mint" -> Box(modifier.background(if (verde.isDark) Color(0xFF0A221E) else Color(0xFFE3F5EC)))
-        "ocean" -> Box(modifier.background(if (verde.isDark) Color(0xFF0C1B2A) else Color(0xFFE3EEF8)))
-        "sand" -> Box(modifier.background(if (verde.isDark) Color(0xFF1F1A14) else Color(0xFFF3ECE0)))
-        "midnight" -> Box(modifier.background(Color(0xFF090F14)))
-        else -> {
-            val resId = if (verde.isDark) R.drawable.img_chat_wallpaper_dark else R.drawable.img_chat_wallpaper
-            Image(
-                painter = painterResource(id = resId),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = modifier,
+    val customBitmap: ImageBitmap? = remember(wallpaperId, customWallpaperPath) {
+        if (wallpaperId == "custom_photo" && !customWallpaperPath.isNullOrBlank()) {
+            val f = File(customWallpaperPath)
+            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
+        } else {
+            null
+        }
+    }
+
+    Box(modifier = modifier) {
+        when {
+            customBitmap != null -> {
+                Image(
+                    bitmap = customBitmap,
+                    contentDescription = "Custom chat wallpaper",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            wallpaperId.startsWith("color:") -> {
+                val parsed = wallpaperId.removePrefix("color:").toLongOrNull(16)?.let { Color(it) }
+                    ?: if (verde.isDark) Color(0xFF0E1D24) else Color(0xFFE7F3EE)
+                Box(modifier = Modifier.fillMaxSize().background(parsed))
+                val patternRes = if (verde.isDark) R.drawable.img_chat_wallpaper_dark else R.drawable.img_chat_wallpaper
+                Image(
+                    painter = painterResource(id = patternRes),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(0.14f),
+                )
+            }
+            wallpaperId == "mint" -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            if (verde.isDark) listOf(Color(0xFF071E1A), Color(0xFF0C2E27))
+                            else listOf(Color(0xFFDFF6EB), Color(0xFFCDEEE0)),
+                        ),
+                    ),
+            )
+            wallpaperId == "ocean" -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            if (verde.isDark) listOf(Color(0xFF081726), Color(0xFF0F2740))
+                            else listOf(Color(0xFFDEF0FA), Color(0xFFCCE3F6)),
+                        ),
+                    ),
+            )
+            wallpaperId == "sunset" -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            if (verde.isDark) listOf(Color(0xFF23131A), Color(0xFF331B16))
+                            else listOf(Color(0xFFFFEDE4), Color(0xFFFEDBD0)),
+                        ),
+                    ),
+            )
+            wallpaperId == "aurora" -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            if (verde.isDark) listOf(Color(0xFF091B24), Color(0xFF102A2E), Color(0xFF1A1E36))
+                            else listOf(Color(0xFFDDF7F3), Color(0xFFE3ECFD)),
+                        ),
+                    ),
+            )
+            wallpaperId == "lavender" -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            if (verde.isDark) listOf(Color(0xFF18112B), Color(0xFF24193F))
+                            else listOf(Color(0xFFF0E8FF), Color(0xFFE4D8FC)),
+                        ),
+                    ),
+            )
+            wallpaperId == "sand" -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            if (verde.isDark) listOf(Color(0xFF1E1913), Color(0xFF2A221A))
+                            else listOf(Color(0xFFF6EFE4), Color(0xFFEDE2D1)),
+                        ),
+                    ),
+            )
+            wallpaperId == "midnight" -> Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color(0xFF060B10), Color(0xFF0E161E)))),
+            )
+            else -> {
+                val resId = if (verde.isDark) R.drawable.img_chat_wallpaper_dark else R.drawable.img_chat_wallpaper
+                Image(
+                    painter = painterResource(id = resId),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        val effectiveScrim = when {
+            customBitmap != null -> dimAlpha.coerceIn(0f, 0.78f)
+            verde.isDark -> (dimAlpha * 0.4f).coerceIn(0f, 0.45f)
+            else -> (dimAlpha * 0.25f).coerceIn(0f, 0.3f)
+        }
+        if (effectiveScrim > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = effectiveScrim)),
             )
         }
     }
@@ -338,6 +472,81 @@ fun rememberCameraCaptureLauncher(
             ) == PackageManager.PERMISSION_GRANTED
             if (granted) {
                 launchCameraIntent()
+            } else {
+                permissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
+    }
+}
+
+private class CompactCaptureVideoContract : ActivityResultContract<Uri, Boolean>() {
+    override fun createIntent(context: Context, input: Uri): Intent {
+        return Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, input)
+            putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 0)
+            putExtra(MediaStore.EXTRA_DURATION_LIMIT, 12)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Boolean {
+        return resultCode == Activity.RESULT_OK
+    }
+}
+
+@Composable
+fun rememberVideoCaptureLauncher(
+    onVideoCaptured: (Uri) -> Unit,
+    onError: (String) -> Unit,
+): () -> Unit {
+    val context = LocalContext.current
+    var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
+
+    val recordVideoLauncher = rememberLauncherForActivityResult(
+        CompactCaptureVideoContract()
+    ) { success ->
+        val uri = pendingVideoUri
+        pendingVideoUri = null
+        if (success && uri != null) {
+            onVideoCaptured(uri)
+        }
+    }
+
+    val launchVideoIntent: () -> Unit = {
+        try {
+            val uri = MediaHelper.createCameraVideoUri(context)
+            pendingVideoUri = uri
+            recordVideoLauncher.launch(uri)
+        } catch (_: ActivityNotFoundException) {
+            pendingVideoUri = null
+            onError("No video recorder app is available on this device.")
+        } catch (t: Throwable) {
+            pendingVideoUri = null
+            onError(t.localizedMessage ?: "Unable to open video camera.")
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchVideoIntent()
+        } else {
+            onError("Camera permission is required to record videos.")
+        }
+    }
+
+    return {
+        val hasHardware = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+        if (!hasHardware) {
+            onError("No camera hardware detected on this device.")
+        } else {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                launchVideoIntent()
             } else {
                 permissionLauncher.launch(Manifest.permission.CAMERA)
             }

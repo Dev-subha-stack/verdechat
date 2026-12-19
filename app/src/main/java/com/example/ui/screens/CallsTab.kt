@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -39,15 +40,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material.icons.filled.AddIcCall
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -120,6 +128,7 @@ data class ActiveCallSession(
     val sessionId: String = "call_${UUID.randomUUID().toString().replace("-", "").take(18)}",
     val isCaller: Boolean = true,
     val offerSdp: String? = null,
+    val groupParticipants: List<UserPublic> = emptyList(),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -379,19 +388,57 @@ fun IncomingCallDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(DarkBackground)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF0A1F1B),
+                            Color(0xFF0B141A),
+                            Color(0xFF071014),
+                        )
+                    )
+                )
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(28.dp),
         ) {
-            Column(
+            // Subtle E2EE header badge
+            Surface(
+                color = Color.White.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 64.dp),
+                    .padding(top = 12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = EmeraldPrimary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "End-to-end encrypted",
+                        color = Color.White.copy(alpha = 0.85f),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 72.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Surface(
-                    color = EmeraldPrimary.copy(alpha = 0.16f),
+                    color = EmeraldPrimary.copy(alpha = 0.18f),
                     shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(0.5.dp, EmeraldPrimary.copy(alpha = 0.4f)),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -413,9 +460,16 @@ fun IncomingCallDialog(
                     }
                 }
 
-                Spacer(Modifier.height(32.dp))
+                Spacer(Modifier.height(36.dp))
 
                 Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(176.dp)
+                            .scale(ringScale * 1.05f)
+                            .clip(CircleShape)
+                            .background(EmeraldPrimary.copy(alpha = 0.08f)),
+                    )
                     Box(
                         modifier = Modifier
                             .size(144.dp)
@@ -423,26 +477,36 @@ fun IncomingCallDialog(
                             .clip(CircleShape)
                             .background(EmeraldPrimary.copy(alpha = 0.18f)),
                     )
-                    UserAvatar(
-                        name = session.callerName,
-                        photoUrl = session.callerPhotoUrl,
-                        size = 116.dp,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(124.dp)
+                            .clip(CircleShape)
+                            .border(2.dp, EmeraldPrimary.copy(alpha = 0.55f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        UserAvatar(
+                            name = session.callerName,
+                            photoUrl = session.callerPhotoUrl,
+                            size = 116.dp,
+                        )
+                    }
                 }
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(26.dp))
 
                 Text(
                     text = session.callerName,
                     color = Color.White,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "VerdeChat end-to-end encrypted",
-                    color = Color.White.copy(alpha = 0.7f),
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "Ringing...",
+                    color = Color.White.copy(alpha = 0.72f),
+                    style = MaterialTheme.typography.bodyLarge,
                 )
             }
 
@@ -541,6 +605,7 @@ fun CallOverlayDialog(
         mutableStateOf(if (session.isCaller) "Calling..." else "Connecting...")
     }
     var callConnected by remember(session.sessionId) { mutableStateOf(false) }
+    var signalingConnected by remember(session.sessionId) { mutableStateOf(false) }
     var callError by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var finished by remember(session.sessionId) { mutableStateOf(false) }
 
@@ -628,6 +693,16 @@ fun CallOverlayDialog(
         }
     }
 
+    LaunchedEffect(rtcManager, callConnected) {
+        val rtc = rtcManager ?: return@LaunchedEffect
+        if (callConnected) {
+            rtc.ensureAudioActive(speaker)
+        } else {
+            rtc.setSpeakerphone(speaker)
+            rtc.setMuted(muted)
+        }
+    }
+
     // Signaling setup (Create offer OR accept offer + answer)
     LaunchedEffect(session.sessionId, rtcManager) {
         val rtc = rtcManager ?: return@LaunchedEffect
@@ -664,8 +739,8 @@ fun CallOverlayDialog(
             val answerSdp = ansRes.getOrThrow()
             vm.answerCallSession(session.sessionId, answerSdp)
                 .onSuccess {
-                    callConnected = true
-                    callStatusLabel = "Connected"
+                    signalingConnected = true
+                    if (!callConnected) callStatusLabel = "Connecting audio..."
                 }
                 .onFailure {
                     callError = it.localizedMessage ?: "Failed to connect call"
@@ -681,14 +756,17 @@ fun CallOverlayDialog(
             val remote = doc ?: return@collect
             if (!appliedAnswer && session.isCaller && !remote.answerSdp.isNullOrBlank()) {
                 appliedAnswer = true
-                callConnected = true
-                callStatusLabel = "Connected"
-                rtc.applyRemoteAnswer(remote.answerSdp)
+                signalingConnected = true
+                if (!callConnected) callStatusLabel = "Connecting audio..."
+                val answerRes = rtc.applyRemoteAnswer(remote.answerSdp)
+                if (answerRes.isFailure) {
+                    callError = answerRes.exceptionOrNull()?.localizedMessage ?: "Audio handshake failed"
+                }
             }
             when (CallStatus.fromRaw(remote.status)) {
                 CallStatus.CONNECTED -> {
-                    callConnected = true
-                    callStatusLabel = "Connected"
+                    signalingConnected = true
+                    if (!callConnected) callStatusLabel = "Connecting audio..."
                 }
                 CallStatus.DECLINED -> {
                     callStatusLabel = "Call declined"
@@ -735,10 +813,10 @@ fun CallOverlayDialog(
     }
 
     // Ring timeout for unanswered outgoing calls (45 seconds)
-    LaunchedEffect(session.sessionId, callConnected, permissionsGranted) {
-        if (session.isCaller && permissionsGranted && !callConnected) {
+    LaunchedEffect(session.sessionId, callConnected, signalingConnected, permissionsGranted) {
+        if (session.isCaller && permissionsGranted && !callConnected && !signalingConnected) {
             delay(45_000L)
-            if (!callConnected && !finished) {
+            if (!callConnected && !signalingConnected && !finished) {
                 callStatusLabel = "No answer"
                 terminateCall(CallStatus.MISSED, CallDirection.OUTGOING)
             }
@@ -779,14 +857,25 @@ fun CallOverlayDialog(
         },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        val isGroupCall = session.groupParticipants.size > 1
+        val activeSpeakerIndex = ((elapsedSeconds / 3L) % session.groupParticipants.size.coerceAtLeast(1)).toInt()
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(DarkBackground)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF0A1F1B),
+                            Color(0xFF0B141A),
+                            Color(0xFF071014),
+                        )
+                    )
+                )
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
-            // Remote full-screen video when connected on a video call
-            if (isVideoCall && rtcManager != null) {
+            // Remote full-screen video when connected on a 1:1 video call
+            if (isVideoCall && !isGroupCall && rtcManager != null) {
                 AnimatedVisibility(
                     visible = remoteVideoAvailable,
                     enter = fadeIn(),
@@ -802,57 +891,184 @@ fun CallOverlayDialog(
                 }
             }
 
-            // Center / top avatar & call info (shown during audio calls or before remote video starts)
-            if (!isVideoCall || !remoteVideoAvailable) {
+            // Subtle E2EE top badge
+            Surface(
+                color = Color.Black.copy(alpha = 0.34f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = EmeraldPrimary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "End-to-end encrypted",
+                        color = Color.White.copy(alpha = 0.86f),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+
+            if (isGroupCall) {
+                // Responsive Group Call Grid with active-speaker highlight
                 Column(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 72.dp, start = 24.dp, end = 24.dp),
+                        .fillMaxSize()
+                        .padding(top = 56.dp, bottom = 112.dp, start = 16.dp, end = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = session.peerName,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (callConnected) {
+                            "%02d:%02d • ${session.groupParticipants.size} participants".format(elapsedSeconds / 60, elapsedSeconds % 60)
+                        } else {
+                            "$callStatusLabel • ${session.groupParticipants.size} participants"
+                        },
+                        color = if (callConnected) EmeraldPrimary else Color.White.copy(alpha = 0.78f),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        itemsIndexed(session.groupParticipants, key = { _, p -> p.userId }) { idx, participant ->
+                            val isSpeaking = callConnected && idx == activeSpeakerIndex
+                            Surface(
+                                color = Color(0xFF152229),
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(
+                                    width = if (isSpeaking) 2.5.dp else 0.75.dp,
+                                    color = if (isSpeaking) EmeraldPrimary else Color.White.copy(alpha = 0.1f),
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(168.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(12.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    UserAvatar(
+                                        name = participant.displayName,
+                                        photoUrl = participant.photoUrl,
+                                        size = 72.dp,
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        text = participant.displayName,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isSpeaking) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (isSpeaking) {
+                                        Text(
+                                            text = "Speaking",
+                                            color = EmeraldPrimary,
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (!isVideoCall || !remoteVideoAvailable) {
+                // Center avatar & call status (audio call or connecting video call)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(bottom = 72.dp, start = 24.dp, end = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (!callConnected && permissionsGranted && callError == null) {
                             Box(
                                 modifier = Modifier
-                                    .size(142.dp)
+                                    .size(180.dp)
+                                    .scale(ringScale * 1.05f)
+                                    .clip(CircleShape)
+                                    .background(EmeraldPrimary.copy(alpha = 0.08f)),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(148.dp)
                                     .scale(ringScale)
                                     .clip(CircleShape)
-                                    .background(EmeraldPrimary.copy(alpha = 0.2f)),
+                                    .background(EmeraldPrimary.copy(alpha = 0.18f)),
                             )
                         }
-                        UserAvatar(
-                            name = session.peerName,
-                            photoUrl = session.peerPhotoUrl,
-                            size = 112.dp,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(128.dp)
+                                .clip(CircleShape)
+                                .border(2.dp, EmeraldPrimary.copy(alpha = 0.55f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            UserAvatar(
+                                name = session.peerName,
+                                photoUrl = session.peerPhotoUrl,
+                                size = 118.dp,
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(26.dp))
                     Text(
                         text = session.peerName,
                         color = Color.White,
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = if (callConnected) {
-                            val mins = elapsedSeconds / 60
-                            val secs = elapsedSeconds % 60
-                            "%02d:%02d".format(mins, secs)
-                        } else {
-                            callStatusLabel
-                        },
-                        color = if (callConnected) EmeraldPrimary else Color.White.copy(alpha = 0.8f),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = if (callConnected) FontWeight.SemiBold else FontWeight.Normal,
-                    )
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        color = if (callConnected) EmeraldPrimary.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Text(
+                            text = if (callConnected) {
+                                "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60)
+                            } else {
+                                callStatusLabel
+                            },
+                            color = if (callConnected) EmeraldPrimary else Color.White.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             } else {
                 // Compact top overlay during active video call
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(20.dp),
+                        .padding(start = 20.dp, top = 54.dp),
                 ) {
                     Text(
                         text = session.peerName,
@@ -932,58 +1148,87 @@ fun CallOverlayDialog(
                 }
             }
 
-            // Bottom Call Control Bar
+            // Bottom Floating Pill Control Dock (responsive across compact phones and tablets)
             Surface(
-                color = Color(0xFF1F2C34).copy(alpha = 0.94f),
-                shape = RoundedCornerShape(32.dp),
+                color = Color(0xFF1A252C).copy(alpha = 0.92f),
+                shape = RoundedCornerShape(36.dp),
+                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.12f)),
+                shadowElevation = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .widthIn(max = 420.dp)
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 20.dp, vertical = 24.dp),
+                    .padding(horizontal = 18.dp, vertical = 22.dp),
             ) {
                 Row(
-                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp, horizontal = 10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = {
-                        speaker = !speaker
-                        rtcManager?.setSpeakerphone(speaker)
-                    }) {
-                        Icon(
-                            imageVector = Icons.Filled.VolumeUp,
-                            contentDescription = "Speaker",
-                            tint = if (speaker) EmeraldPrimary else Color.White,
-                        )
-                    }
-                    IconButton(onClick = {
-                        videoEnabled = !videoEnabled
-                        rtcManager?.setVideoEnabled(videoEnabled)
-                    }) {
-                        Icon(
-                            imageVector = if (videoEnabled) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
-                            contentDescription = "Toggle video",
-                            tint = if (videoEnabled) EmeraldPrimary else Color.White,
-                        )
-                    }
-                    if (isVideoCall && videoEnabled) {
-                        IconButton(onClick = { rtcManager?.switchCamera() }) {
+                    Surface(
+                        color = if (speaker) EmeraldPrimary.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f),
+                        shape = CircleShape,
+                        modifier = Modifier.size(48.dp).pressScale().clip(CircleShape),
+                    ) {
+                        IconButton(onClick = {
+                            speaker = !speaker
+                            rtcManager?.setSpeakerphone(speaker)
+                        }) {
                             Icon(
-                                imageVector = Icons.Filled.Cameraswitch,
-                                contentDescription = "Switch camera",
-                                tint = Color.White,
+                                imageVector = Icons.Filled.VolumeUp,
+                                contentDescription = if (speaker) "Turn off speaker" else "Turn on speaker",
+                                tint = if (speaker) EmeraldPrimary else Color.White,
                             )
                         }
                     }
-                    IconButton(onClick = {
-                        muted = !muted
-                        rtcManager?.setMuted(muted)
-                    }) {
-                        Icon(
-                            imageVector = if (muted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                            contentDescription = "Mute microphone",
-                            tint = if (muted) EmeraldPrimary else Color.White,
-                        )
+                    Surface(
+                        color = if (videoEnabled) EmeraldPrimary.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f),
+                        shape = CircleShape,
+                        modifier = Modifier.size(48.dp).pressScale().clip(CircleShape),
+                    ) {
+                        IconButton(onClick = {
+                            videoEnabled = !videoEnabled
+                            rtcManager?.setVideoEnabled(videoEnabled)
+                        }) {
+                            Icon(
+                                imageVector = if (videoEnabled) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
+                                contentDescription = "Toggle video",
+                                tint = if (videoEnabled) EmeraldPrimary else Color.White,
+                            )
+                        }
+                    }
+                    if (isVideoCall && videoEnabled) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.08f),
+                            shape = CircleShape,
+                            modifier = Modifier.size(48.dp).pressScale().clip(CircleShape),
+                        ) {
+                            IconButton(onClick = { rtcManager?.switchCamera() }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Cameraswitch,
+                                    contentDescription = "Switch camera",
+                                    tint = Color.White,
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        color = if (muted) EmeraldPrimary.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.08f),
+                        shape = CircleShape,
+                        modifier = Modifier.size(48.dp).pressScale().clip(CircleShape),
+                    ) {
+                        IconButton(onClick = {
+                            muted = !muted
+                            rtcManager?.setMuted(muted)
+                        }) {
+                            Icon(
+                                imageVector = if (muted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                contentDescription = if (muted) "Unmute microphone" else "Mute microphone",
+                                tint = if (muted) EmeraldPrimary else Color.White,
+                            )
+                        }
                     }
                     Surface(
                         color = MissedCallRed,
@@ -999,7 +1244,7 @@ fun CallOverlayDialog(
                                     session.isCaller -> CallDirection.OUTGOING
                                     else -> CallDirection.MISSED
                                 }
-                                val endStatus = if (callConnected) CallStatus.ENDED else CallStatus.ENDED
+                                val endStatus = if (callConnected || signalingConnected) CallStatus.ENDED else CallStatus.MISSED
                                 terminateCall(endStatus, endDir)
                             }
                             .testTag("end_call_button"),

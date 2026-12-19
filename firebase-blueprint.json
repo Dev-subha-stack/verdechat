@@ -13,6 +13,7 @@
         "readReceipts": { "type": "boolean" },
         "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK"] },
         "wallpaperId": { "type": "string" },
+        "accentColorId": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
       },
@@ -90,7 +91,7 @@
         "senderId": { "type": "string" },
         "senderName": { "type": "string" },
         "memberUids": { "type": "array" },
-        "messageType": { "type": "string", "enum": ["TEXT", "IMAGE", "AUDIO", "POLL", "LOCATION", "DOCUMENT", "SPLIT_BILL", "SYSTEM"] },
+        "messageType": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO", "AUDIO", "POLL", "LOCATION", "DOCUMENT", "SPLIT_BILL", "SYSTEM"] },
         "text": { "type": "string" },
         "mediaData": { "type": "string" },
         "mediaDurationSec": { "type": "integer" },

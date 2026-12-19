@@ -36,10 +36,11 @@ service cloud.firestore {
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
              (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
              data.about is string && data.about.size() <= 200 &&
-             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 1000)) &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 250000)) &&
              data.readReceipts is bool &&
              data.themeMode in ['SYSTEM', 'LIGHT', 'DARK'] &&
-             data.wallpaperId is string && data.wallpaperId.size() >= 1 && data.wallpaperId.size() <= 40 &&
+             data.wallpaperId is string && data.wallpaperId.size() >= 1 && data.wallpaperId.size() <= 120 &&
+             (!('accentColorId' in data) || (data.accentColorId is string && data.accentColorId.size() >= 1 && data.accentColorId.size() <= 40)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -48,7 +49,7 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
              data.about is string && data.about.size() <= 200 &&
-             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 1000)) &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 250000)) &&
              data.discoverable is bool &&
              data.online is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -59,7 +60,7 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.peerUid is string && data.peerUid.size() >= 1 && data.peerUid.size() <= 128 &&
              data.peerName is string && data.peerName.size() >= 1 && data.peerName.size() <= 80 &&
-             (!('peerPhotoUrl' in data) || (data.peerPhotoUrl is string && data.peerPhotoUrl.size() <= 1000)) &&
+             (!('peerPhotoUrl' in data) || (data.peerPhotoUrl is string && data.peerPhotoUrl.size() <= 250000)) &&
              data.callType in ['VOICE', 'VIDEO'] &&
              data.direction in ['INCOMING', 'OUTGOING', 'MISSED'] &&
              data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
@@ -70,7 +71,7 @@ service cloud.firestore {
       return data.chatType in ['DIRECT', 'GROUP', 'COMMUNITY'] &&
              data.title is string && data.title.size() <= 100 &&
              (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
-             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 1000)) &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 250000)) &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
              isBoundedStringList(data.memberUids, 50) && data.memberUids.size() >= 1 &&
              isBoundedStringList(data.adminUids, 20) && data.adminUids.size() >= 1 &&
@@ -88,6 +89,11 @@ service cloud.firestore {
              data.disappearingSeconds is int && data.disappearingSeconds >= 0 && data.disappearingSeconds <= 7776000 &&
              (!('pinnedMessageId' in data) || (data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128)) &&
              (!('pinnedMessagePreview' in data) || (data.pinnedMessagePreview is string && data.pinnedMessagePreview.size() <= 200)) &&
+             (!('editSettingsAdminsOnly' in data) || data.editSettingsAdminsOnly is bool) &&
+             (!('sendMessagesAdminsOnly' in data) || data.sendMessagesAdminsOnly is bool) &&
+             (!('addMembersAdminsOnly' in data) || data.addMembersAdminsOnly is bool) &&
+             (!('approveNewMembers' in data) || data.approveNewMembers is bool) &&
+             (!('communityId' in data) || (data.communityId is string && data.communityId.size() <= 128)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -97,7 +103,7 @@ service cloud.firestore {
              data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
              isBoundedStringList(data.memberUids, 50) && data.memberUids.size() >= 1 &&
-             data.messageType in ['TEXT', 'IMAGE', 'AUDIO', 'POLL', 'LOCATION', 'DOCUMENT', 'SPLIT_BILL', 'SYSTEM'] &&
+             data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'GIF', 'POLL', 'LOCATION', 'DOCUMENT', 'SPLIT_BILL', 'SYSTEM'] &&
              data.text is string && data.text.size() <= 4000 &&
              (!('mediaData' in data) || (data.mediaData is string && data.mediaData.size() <= 900000)) &&
              (!('mediaDurationSec' in data) || (data.mediaDurationSec is int && data.mediaDurationSec >= 0 && data.mediaDurationSec <= 3600)) &&
@@ -129,13 +135,19 @@ service cloud.firestore {
     function isValidStatusUpdate(data) {
       return data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
              data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
-             (!('authorPhotoUrl' in data) || (data.authorPhotoUrl is string && data.authorPhotoUrl.size() <= 1000)) &&
-             data.statusType in ['TEXT', 'IMAGE'] &&
+             (!('authorPhotoUrl' in data) || (data.authorPhotoUrl is string && data.authorPhotoUrl.size() <= 250000)) &&
+             data.statusType in ['TEXT', 'IMAGE', 'GIF'] &&
              data.text is string && data.text.size() <= 500 &&
              data.backgroundColorHex is int &&
              (!('mediaData' in data) || (data.mediaData is string && data.mediaData.size() <= 900000)) &&
+             (!('songData' in data) || (data.songData is string && data.songData.size() <= 700000)) &&
+             (!('songTitle' in data) || (data.songTitle is string && data.songTitle.size() <= 100)) &&
+             (!('songArtist' in data) || (data.songArtist is string && data.songArtist.size() <= 80)) &&
+             (!('songDurationSec' in data) || (data.songDurationSec is int && data.songDurationSec >= 0 && data.songDurationSec <= 600)) &&
              data.visibility == 'PUBLIC' &&
              isBoundedStringList(data.viewedBy, 200) &&
+             (!('viewerTimestamps' in data) || (data.viewerTimestamps is map && data.viewerTimestamps.size() <= 200)) &&
+             (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 200)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -169,6 +181,7 @@ service cloud.firestore {
              isBoundedStringList(data.memberUids, 100) && data.memberUids.size() >= 1 &&
              isBoundedStringList(data.linkedGroupIds, 20) &&
              data.announcementText is string && data.announcementText.size() <= 500 &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 250000)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -176,10 +189,10 @@ service cloud.firestore {
     function isValidCallSession(data) {
       return data.callerUid is string && data.callerUid.size() >= 1 && data.callerUid.size() <= 128 &&
              data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 80 &&
-             (!('callerPhotoUrl' in data) || (data.callerPhotoUrl is string && data.callerPhotoUrl.size() <= 1000)) &&
+             (!('callerPhotoUrl' in data) || (data.callerPhotoUrl is string && data.callerPhotoUrl.size() <= 250000)) &&
              data.calleeUid is string && data.calleeUid.size() >= 1 && data.calleeUid.size() <= 128 &&
              data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 80 &&
-             (!('calleePhotoUrl' in data) || (data.calleePhotoUrl is string && data.calleePhotoUrl.size() <= 1000)) &&
+             (!('calleePhotoUrl' in data) || (data.calleePhotoUrl is string && data.calleePhotoUrl.size() <= 250000)) &&
              isBoundedStringList(data.memberUids, 2) && data.memberUids.size() == 2 &&
              data.callType in ['VOICE', 'VIDEO'] &&
              data.status in ['RINGING', 'CONNECTED', 'ENDED', 'DECLINED', 'MISSED'] &&
@@ -206,13 +219,13 @@ service cloud.firestore {
       allow create: if isOwner(userId) && isValidId(userId) &&
                        incoming().userId == userId &&
                        incoming().keys().hasAll(['userId', 'displayName', 'about', 'readReceipts', 'themeMode', 'wallpaperId', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'about', 'photoUrl', 'readReceipts', 'themeMode', 'wallpaperId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'about', 'photoUrl', 'readReceipts', 'themeMode', 'wallpaperId', 'accentColorId', 'createdAt', 'updatedAt']) &&
                        isValidUserPrivate(incoming());
       allow update: if isOwner(userId) && isValidId(userId) &&
                        isValidUserPrivate(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'about', 'photoUrl', 'readReceipts', 'themeMode', 'wallpaperId', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'about', 'photoUrl', 'readReceipts', 'themeMode', 'wallpaperId', 'accentColorId', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
 
       // Call history subcollection strictly owned by userId
@@ -258,7 +271,7 @@ service cloud.firestore {
                        (request.auth.uid in incoming().memberUids) &&
                        (request.auth.uid in incoming().adminUids) &&
                        incoming().keys().hasAll(['chatType', 'title', 'createdBy', 'memberUids', 'adminUids', 'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageSenderName', 'archivedBy', 'pinnedBy', 'mutedBy', 'favoritedBy', 'typingUids', 'disappearingSeconds', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['chatType', 'title', 'description', 'avatarUrl', 'createdBy', 'memberUids', 'adminUids', 'memberNames', 'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageSenderName', 'lastMessageReadBy', 'archivedBy', 'pinnedBy', 'mutedBy', 'favoritedBy', 'typingUids', 'disappearingSeconds', 'pinnedMessageId', 'pinnedMessagePreview', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['chatType', 'title', 'description', 'avatarUrl', 'createdBy', 'memberUids', 'adminUids', 'memberNames', 'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageSenderName', 'lastMessageReadBy', 'archivedBy', 'pinnedBy', 'mutedBy', 'favoritedBy', 'typingUids', 'disappearingSeconds', 'pinnedMessageId', 'pinnedMessagePreview', 'editSettingsAdminsOnly', 'sendMessagesAdminsOnly', 'addMembersAdminsOnly', 'approveNewMembers', 'communityId', 'createdAt', 'updatedAt']) &&
                        isValidChatThread(incoming());
       allow update: if isSignedIn() && isValidId(chatId) &&
                        (request.auth.uid in existing().memberUids) &&
@@ -268,9 +281,24 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        (
                          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageSenderName', 'lastMessageReadBy', 'archivedBy', 'pinnedBy', 'mutedBy', 'favoritedBy', 'typingUids', 'pinnedMessageId', 'pinnedMessagePreview', 'updatedAt']) ||
-                         ((request.auth.uid in existing().adminUids) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'avatarUrl', 'memberUids', 'adminUids', 'memberNames', 'disappearingSeconds', 'updatedAt']))
+                         ((request.auth.uid in existing().adminUids) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'avatarUrl', 'memberUids', 'adminUids', 'memberNames', 'disappearingSeconds', 'editSettingsAdminsOnly', 'sendMessagesAdminsOnly', 'addMembersAdminsOnly', 'approveNewMembers', 'communityId', 'updatedAt'])) ||
+                         (existing().chatType != 'DIRECT' &&
+                           (!('editSettingsAdminsOnly' in existing()) || existing().editSettingsAdminsOnly == false) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'avatarUrl', 'updatedAt'])) ||
+                         (existing().chatType != 'DIRECT' &&
+                           (!('addMembersAdminsOnly' in existing()) || existing().addMembersAdminsOnly == false) &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'updatedAt'])) ||
+                         (existing().chatType != 'DIRECT' &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'adminUids', 'memberNames', 'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageSenderName', 'updatedAt']))
                        );
-      allow delete: if isSignedIn() && isValidId(chatId) && (request.auth.uid in existing().adminUids);
+      allow delete: if isSignedIn() && isValidId(chatId) && (
+                       (request.auth.uid in existing().adminUids) ||
+                       (existing().chatType != 'DIRECT' && existing().memberUids.size() == 1 && (request.auth.uid in existing().memberUids))
+                     );
 
       // Messages subcollection (memberUids denormalized for flat rule evaluation)
       match /messages/{messageId} {
@@ -292,9 +320,19 @@ service cloud.firestore {
                          incoming().senderId == existing().senderId &&
                          incoming().createdAt == existing().createdAt &&
                          (
-                           ((request.auth.uid == existing().senderId) && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'deletedForEveryone', 'messageType', 'updatedAt'])) ||
+                           ((request.auth.uid == existing().senderId) && incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'updatedAt']) && incoming().deletedForEveryone == existing().deletedForEveryone) ||
+                           ((request.auth.uid == existing().senderId) &&
+                             incoming().deletedForEveryone == true &&
+                             incoming().text == 'This message was deleted' &&
+                             incoming().messageType == 'TEXT' &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'deletedForEveryone', 'messageType', 'mediaData', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'locationName', 'latitude', 'longitude', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'updatedAt'])) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'starredBy', 'readBy', 'pollVotes', 'splitPaidUids', 'deletedForUids', 'updatedAt']) ||
-                           (('burnAfterRead' in existing()) && existing().burnAfterRead == true && incoming().deletedForEveryone == true && incoming().text == 'This message was deleted' && incoming().messageType == 'TEXT' && incoming().diff(existing()).affectedKeys().hasOnly(['deletedForEveryone', 'text', 'messageType', 'updatedAt']))
+                           (('burnAfterRead' in existing()) &&
+                             existing().burnAfterRead == true &&
+                             incoming().deletedForEveryone == true &&
+                             incoming().text == 'This message was deleted' &&
+                             incoming().messageType == 'TEXT' &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['deletedForEveryone', 'text', 'edited', 'messageType', 'mediaData', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'locationName', 'latitude', 'longitude', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'updatedAt']))
                          );
         allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && (request.auth.uid == existing().senderId);
       }
@@ -307,14 +345,14 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(statusId) &&
                        incoming().authorId == request.auth.uid &&
                        incoming().keys().hasAll(['authorId', 'authorName', 'statusType', 'text', 'backgroundColorHex', 'visibility', 'viewedBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'statusType', 'text', 'backgroundColorHex', 'mediaData', 'visibility', 'viewedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'statusType', 'text', 'backgroundColorHex', 'mediaData', 'songData', 'songTitle', 'songArtist', 'songDurationSec', 'visibility', 'viewedBy', 'viewerTimestamps', 'reactions', 'createdAt', 'updatedAt']) &&
                        isValidStatusUpdate(incoming());
       allow update: if isSignedIn() && isValidId(statusId) &&
                        existing().visibility == 'PUBLIC' &&
                        isValidStatusUpdate(incoming()) &&
                        incoming().authorId == existing().authorId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['viewedBy', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['viewedBy', 'viewerTimestamps', 'reactions', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(statusId) && existing().authorId == request.auth.uid;
     }
 
@@ -368,14 +406,14 @@ service cloud.firestore {
                        incoming().ownerId == request.auth.uid &&
                        (request.auth.uid in incoming().memberUids) &&
                        incoming().keys().hasAll(['ownerId', 'name', 'description', 'memberUids', 'linkedGroupIds', 'announcementText', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['ownerId', 'name', 'description', 'memberUids', 'linkedGroupIds', 'announcementText', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'name', 'description', 'memberUids', 'linkedGroupIds', 'announcementText', 'avatarUrl', 'createdAt', 'updatedAt']) &&
                        isValidCommunity(incoming());
       allow update: if isSignedIn() && isValidId(communityId) &&
                        existing().ownerId == request.auth.uid &&
                        isValidCommunity(incoming()) &&
                        incoming().ownerId == existing().ownerId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'memberUids', 'linkedGroupIds', 'announcementText', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'memberUids', 'linkedGroupIds', 'announcementText', 'avatarUrl', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(communityId) && existing().ownerId == request.auth.uid;
     }
 

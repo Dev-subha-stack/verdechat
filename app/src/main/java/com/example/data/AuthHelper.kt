@@ -15,9 +15,12 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +31,14 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Holds a newly registered user's chosen display name so Firestore initialization
+ * avoids the race where AuthStateListener fires before updateProfile() completes.
+ */
+@Volatile
+var pendingSignUpDisplayName: String? = null
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -41,6 +52,39 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     }
     addAuthStateListener(listener)
     awaitClose { removeAuthStateListener(listener) }
+}
+
+fun isEmailProviderDisabledError(error: Throwable): Boolean {
+    if (error is FirebaseAuthException && error.errorCode == "ERROR_OPERATION_NOT_ALLOWED") {
+        return true
+    }
+    val msg = error.message.orEmpty()
+    return msg.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ||
+        msg.contains("operation is not allowed", ignoreCase = true) ||
+        msg.contains("sign-in provider is disabled", ignoreCase = true)
+}
+
+private fun mapAuthException(error: Throwable): String {
+    if (error is FirebaseNetworkException) {
+        return "Network error. Check your internet connection and try again."
+    }
+    if (isEmailProviderDisabledError(error)) {
+        return "Email/Password sign-in is disabled for this Firebase project. Enable it in Firebase Console or continue with Google below."
+    }
+    if (error is FirebaseAuthException) {
+        return when (error.errorCode) {
+            "ERROR_INVALID_EMAIL" -> "Please enter a valid email address."
+            "ERROR_WRONG_PASSWORD" -> "Incorrect password. Please try again."
+            "ERROR_INVALID_CREDENTIAL" -> "Incorrect email or password. Please check your details and try again."
+            "ERROR_USER_NOT_FOUND" -> "No account found with this email. Switch to Sign Up to create one."
+            "ERROR_USER_DISABLED" -> "This account has been disabled."
+            "ERROR_EMAIL_ALREADY_IN_USE" -> "An account with this email already exists. Try signing in instead."
+            "ERROR_WEAK_PASSWORD" -> "Password is too weak. Use at least 6 characters."
+            "ERROR_TOO_MANY_REQUESTS" -> "Too many attempts. Please wait a moment and try again."
+            else -> error.localizedMessage ?: "Authentication failed. Please try again."
+        }
+    }
+    return error.localizedMessage ?: "Authentication failed. Please try again."
 }
 
 fun attemptAutoSignIn(
@@ -74,7 +118,10 @@ fun attemptAutoSignIn(
         .build()
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
+            val response = withTimeoutOrNull(4500L) {
+                credentialManager.getCredential(activity, request)
+            }
+            val cred = response?.credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -129,7 +176,83 @@ fun onGoogleSignInClicked(
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            onAuthError(mapAuthException(e))
+        }
+    }
+}
+
+fun signInWithEmail(
+    email: String,
+    password: String,
+    scope: CoroutineScope,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+) {
+    scope.launch {
+        try {
+            Firebase.auth.signInWithEmailAndPassword(email.trim(), password).await()
+            onAuthSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Auth", "Email sign-in failed", e)
+            onAuthError(mapAuthException(e))
+        }
+    }
+}
+
+fun signUpWithEmail(
+    displayName: String,
+    email: String,
+    password: String,
+    scope: CoroutineScope,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+) {
+    val cleanName = displayName.trim().take(80)
+    scope.launch {
+        try {
+            pendingSignUpDisplayName = cleanName.ifBlank { null }
+            val result = Firebase.auth.createUserWithEmailAndPassword(email.trim(), password).await()
+            val user = result.user
+            if (user != null && cleanName.isNotBlank()) {
+                try {
+                    val profileUpdates = UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanName)
+                        .build()
+                    user.updateProfile(profileUpdates).await()
+                    user.reload().await()
+                } catch (profileErr: Exception) {
+                    Log.w("Auth", "Failed to update display name after sign-up", profileErr)
+                }
+            }
+            onAuthSuccess()
+        } catch (e: CancellationException) {
+            pendingSignUpDisplayName = null
+            throw e
+        } catch (e: Exception) {
+            pendingSignUpDisplayName = null
+            Log.w("Auth", "Email sign-up failed", e)
+            onAuthError(mapAuthException(e))
+        }
+    }
+}
+
+fun sendPasswordReset(
+    email: String,
+    scope: CoroutineScope,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit,
+) {
+    scope.launch {
+        try {
+            Firebase.auth.sendPasswordResetEmail(email.trim()).await()
+            onSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Auth", "Password reset failed", e)
+            onError(mapAuthException(e))
         }
     }
 }
@@ -139,6 +262,7 @@ fun signOut(
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit = {},
 ) {
+    pendingSignUpDisplayName = null
     scope.launch {
         withContext(NonCancellable) {
             try {

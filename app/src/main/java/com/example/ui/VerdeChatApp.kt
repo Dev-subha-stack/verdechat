@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
@@ -99,11 +100,13 @@ import com.example.data.MessagingRepository
 import com.example.data.NotificationHelper
 import com.example.data.PreferencesManager
 import com.example.data.UiState
+import com.example.data.VirtualBoxDetector
 import com.example.data.authStateFlow
 import com.example.data.signOut
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.rememberCameraCaptureLauncher
 import com.example.ui.screens.ActiveCallSession
+import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CallOverlayDialog
 import com.example.ui.screens.CallsTab
@@ -115,6 +118,7 @@ import com.example.ui.screens.MediaPreviewDialog
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StarredMessagesScreen
 import com.example.ui.screens.UpdatesTab
+import com.example.ui.screens.VirtualBoxSandboxApp
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.ThemePreference
@@ -145,24 +149,141 @@ fun VerdeChatRoot(
     val context = LocalContext.current
     val prefs = remember(context) { PreferencesManager(context) }
     val localTheme by prefs.themePreference.collectAsStateWithLifecycle(initialValue = ThemePreference.SYSTEM)
+    val localAccentId by prefs.accentColorId.collectAsStateWithLifecycle(initialValue = "emerald")
     val localWallpaper by prefs.wallpaperId.collectAsStateWithLifecycle(initialValue = "doodle")
+    val localCustomWallpaperPath by prefs.customWallpaperPath.collectAsStateWithLifecycle(initialValue = null)
+    val localWallpaperDimAlpha by prefs.wallpaperDimAlpha.collectAsStateWithLifecycle(initialValue = 0.12f)
     val localReadReceipts by prefs.readReceipts.collectAsStateWithLifecycle(initialValue = true)
+    val appLockEnabled by prefs.appLockEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val appLockPinHash by prefs.appLockPinHash.collectAsStateWithLifecycle(initialValue = null)
+    val appLockUseBiometric by prefs.appLockUseBiometric.collectAsStateWithLifecycle(initialValue = false)
+    val downloadedMediaIds by prefs.downloadedMediaIds.collectAsStateWithLifecycle(initialValue = emptySet())
+    val chatWallpapers by prefs.chatWallpapers.collectAsStateWithLifecycle(initialValue = emptyMap())
 
     val auth = remember { Firebase.auth }
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val scope = rememberCoroutineScope()
+    val allowTestAccount = remember { VirtualBoxDetector.isVirtualBoxDebugBuild() }
+    var useVirtualBoxTestAccount by remember { mutableStateOf(false) }
 
-    VerdeChatTheme(themePreference = localTheme) {
+    var isAppLocked by remember { mutableStateOf(false) }
+    var coldStartLockChecked by remember { mutableStateOf(false) }
+    var lastBackgroundedAtMs by remember { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(appLockEnabled, appLockPinHash) {
+        if (!coldStartLockChecked && appLockEnabled && !appLockPinHash.isNullOrBlank()) {
+            coldStartLockChecked = true
+            isAppLocked = true
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, appLockEnabled, appLockPinHash) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    lastBackgroundedAtMs = System.currentTimeMillis()
+                }
+                Lifecycle.Event.ON_START -> {
+                    val stoppedAt = lastBackgroundedAtMs
+                    if (appLockEnabled && !appLockPinHash.isNullOrBlank() && stoppedAt != null) {
+                        if (System.currentTimeMillis() - stoppedAt > 5_000L) {
+                            isAppLocked = true
+                        }
+                    }
+                    lastBackgroundedAtMs = null
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    VerdeChatTheme(themePreference = localTheme, accentColorId = localAccentId) {
+        val showLockGate = isAppLocked && appLockEnabled && !appLockPinHash.isNullOrBlank()
+        if (showLockGate) {
+            AppLockScreen(
+                storedPinHash = appLockPinHash,
+                biometricEnabled = appLockUseBiometric,
+                onUnlocked = { isAppLocked = false },
+            )
+            return@VerdeChatTheme
+        }
+
         val user = currentUser
-        if (user == null) {
-            AuthScreen(onAuthSuccess = {})
+        if (user == null && useVirtualBoxTestAccount && allowTestAccount) {
+            VirtualBoxSandboxApp(
+                themePreference = localTheme,
+                accentColorId = localAccentId,
+                wallpaperId = localWallpaper,
+                customWallpaperPath = localCustomWallpaperPath,
+                wallpaperDimAlpha = localWallpaperDimAlpha,
+                readReceipts = localReadReceipts,
+                appLockEnabled = appLockEnabled,
+                appLockPinHash = appLockPinHash,
+                appLockUseBiometric = appLockUseBiometric,
+                onUpdateThemePrefs = { theme, accent, wp, customPath, dim ->
+                    scope.launch {
+                        prefs.setThemePreference(theme)
+                        prefs.setAccentColorId(accent)
+                        prefs.setWallpaperId(wp)
+                        prefs.setCustomWallpaperPath(customPath)
+                        prefs.setWallpaperDimAlpha(dim)
+                    }
+                },
+                onReadReceiptsChanged = { enabled ->
+                    scope.launch { prefs.setReadReceipts(enabled) }
+                },
+                onSetAppLockPin = { pin ->
+                    coldStartLockChecked = true
+                    scope.launch { prefs.setAppLockPin(pin) }
+                },
+                onDisableAppLock = {
+                    isAppLocked = false
+                    scope.launch { prefs.clearAppLock() }
+                },
+                onAppLockBiometricChanged = { enabled ->
+                    scope.launch { prefs.setAppLockUseBiometric(enabled) }
+                },
+                onExitSandbox = { useVirtualBoxTestAccount = false },
+            )
+        } else if (user == null) {
+            AuthScreen(
+                onAuthSuccess = { useVirtualBoxTestAccount = false },
+                onEnterTestAccount = if (allowTestAccount) {
+                    { useVirtualBoxTestAccount = true }
+                } else {
+                    null
+                },
+            )
         } else {
             key(user.uid) {
                 AuthenticatedApp(
                     user = user,
                     prefs = prefs,
                     localTheme = localTheme,
+                    localAccentId = localAccentId,
                     localWallpaper = localWallpaper,
+                    localCustomWallpaperPath = localCustomWallpaperPath,
+                    localWallpaperDimAlpha = localWallpaperDimAlpha,
                     localReadReceipts = localReadReceipts,
+                    appLockEnabled = appLockEnabled,
+                    appLockPinHash = appLockPinHash,
+                    appLockUseBiometric = appLockUseBiometric,
+                    onSetAppLockPin = { pin ->
+                        coldStartLockChecked = true
+                        scope.launch { prefs.setAppLockPin(pin) }
+                    },
+                    onDisableAppLock = {
+                        isAppLocked = false
+                        scope.launch { prefs.clearAppLock() }
+                    },
+                    onAppLockBiometricChanged = { enabled ->
+                        scope.launch { prefs.setAppLockUseBiometric(enabled) }
+                    },
+                    downloadedMediaIds = downloadedMediaIds,
+                    chatWallpapers = chatWallpapers,
                     launchChatId = launchChatId,
                     onConsumeLaunchChatId = onConsumeLaunchChatId,
                 )
@@ -177,8 +298,19 @@ private fun AuthenticatedApp(
     user: FirebaseUser,
     prefs: PreferencesManager,
     localTheme: ThemePreference,
+    localAccentId: String,
     localWallpaper: String,
+    localCustomWallpaperPath: String?,
+    localWallpaperDimAlpha: Float,
     localReadReceipts: Boolean,
+    appLockEnabled: Boolean,
+    appLockPinHash: String?,
+    appLockUseBiometric: Boolean,
+    onSetAppLockPin: (String) -> Unit,
+    onDisableAppLock: () -> Unit,
+    onAppLockBiometricChanged: (Boolean) -> Unit,
+    downloadedMediaIds: Set<String>,
+    chatWallpapers: Map<String, String>,
     launchChatId: String?,
     onConsumeLaunchChatId: () -> Unit,
 ) {
@@ -220,15 +352,22 @@ private fun AuthenticatedApp(
     val callsState by vm.callLogs.collectAsStateWithLifecycle()
     val optimisticReadFingerprints by vm.optimisticReadFingerprints.collectAsStateWithLifecycle()
     val incomingCall by vm.incomingCall.collectAsStateWithLifecycle()
+    val downloadingProgress by vm.downloadingProgress.collectAsStateWithLifecycle()
 
     val userPrivate = (userPrivateState as? UiState.Success)?.data
     val allChats = (chatsState as? UiState.Success)?.data ?: emptyList()
     val publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList()
 
-    // Sync Firestore user settings to local DataStore theme/wallpaper
-    LaunchedEffect(userPrivate?.themeMode, userPrivate?.wallpaperId, userPrivate?.readReceipts) {
+    // Sync Firestore user settings to local DataStore theme/wallpaper/accent
+    LaunchedEffect(
+        userPrivate?.themeMode,
+        userPrivate?.accentColorId,
+        userPrivate?.wallpaperId,
+        userPrivate?.readReceipts,
+    ) {
         userPrivate?.let {
             prefs.setThemePreference(ThemePreference.fromRaw(it.themeMode))
+            prefs.setAccentColorId(it.accentColorId)
             prefs.setWallpaperId(it.wallpaperId)
             prefs.setReadReceipts(it.readReceipts)
         }
@@ -302,6 +441,7 @@ private fun AuthenticatedApp(
     }
 
     val effectiveWallpaper = userPrivate?.wallpaperId ?: localWallpaper
+    val effectiveAccentId = userPrivate?.accentColorId ?: localAccentId
     val effectiveReadReceipts = userPrivate?.readReceipts ?: localReadReceipts
     val effectiveTheme = userPrivate?.themeMode?.let { ThemePreference.fromRaw(it) } ?: localTheme
 
@@ -339,13 +479,25 @@ private fun AuthenticatedApp(
                 val forward = targetState !is SubRoute.Home
                 if (forward) {
                     (slideInHorizontally(
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        initialOffsetX = { fullWidth -> (fullWidth * 0.24f).toInt() },
-                    ) + fadeIn(tween(180))) togetherWith (fadeOut(tween(140)))
+                        animationSpec = spring(
+                            dampingRatio = 0.86f,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        initialOffsetX = { fullWidth -> (fullWidth * 0.28f).toInt() },
+                    ) + fadeIn(tween(170))) togetherWith (slideOutHorizontally(
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        targetOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
+                    ) + fadeOut(tween(140)))
                 } else {
-                    (fadeIn(tween(180))) togetherWith (slideOutHorizontally(
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        targetOffsetX = { fullWidth -> (fullWidth * 0.24f).toInt() },
+                    (slideInHorizontally(
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        initialOffsetX = { fullWidth -> -(fullWidth * 0.08f).toInt() },
+                    ) + fadeIn(tween(170))) togetherWith (slideOutHorizontally(
+                        animationSpec = spring(
+                            dampingRatio = 0.9f,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        targetOffsetX = { fullWidth -> (fullWidth * 0.28f).toInt() },
                     ) + fadeOut(tween(140)))
                 }
             },
@@ -356,22 +508,38 @@ private fun AuthenticatedApp(
             SettingsScreen(
                 userPrivate = userPrivate,
                 themePreference = effectiveTheme,
+                accentColorId = effectiveAccentId,
                 wallpaperId = effectiveWallpaper,
+                customWallpaperPath = localCustomWallpaperPath,
+                wallpaperDimAlpha = localWallpaperDimAlpha,
                 readReceipts = effectiveReadReceipts,
+                appLockEnabled = appLockEnabled,
+                appLockPinHash = appLockPinHash,
+                appLockUseBiometric = appLockUseBiometric,
                 onBack = { subRoute = SubRoute.Home },
                 onUpdateProfile = { name, about -> vm.updateProfile(displayName = name, about = about) },
-                onThemeChanged = { theme ->
-                    scope.launch { prefs.setThemePreference(theme) }
-                    vm.updateProfile(themeMode = theme.name)
-                },
-                onWallpaperChanged = { wp ->
-                    scope.launch { prefs.setWallpaperId(wp) }
-                    vm.updateProfile(wallpaperId = wp)
+                onUpdateCustomAvatar = { dataUrl, reset -> vm.updateCustomAvatar(dataUrl, reset) },
+                onApplyThemeAndWallpaper = { theme, accentId, wpId, customPath, dimAlpha ->
+                    scope.launch {
+                        prefs.setThemePreference(theme)
+                        prefs.setAccentColorId(accentId)
+                        prefs.setWallpaperId(wpId)
+                        prefs.setCustomWallpaperPath(customPath)
+                        prefs.setWallpaperDimAlpha(dimAlpha)
+                    }
+                    vm.updateProfile(
+                        themeMode = theme.name,
+                        accentColorId = accentId,
+                        wallpaperId = wpId,
+                    )
                 },
                 onReadReceiptsChanged = { enabled ->
                     scope.launch { prefs.setReadReceipts(enabled) }
                     vm.updateProfile(readReceipts = enabled)
                 },
+                onSetAppLockPin = onSetAppLockPin,
+                onDisableAppLock = onDisableAppLock,
+                onAppLockBiometricChanged = onAppLockBiometricChanged,
                 onTestNotification = {
                     val targetChat = allChats.firstOrNull()
                     if (targetChat != null) {
@@ -392,17 +560,21 @@ private fun AuthenticatedApp(
             )
         } else if (route is SubRoute.Starred) {
             BackHandler { subRoute = SubRoute.Home }
-            val activeMessages = selectedChatId?.let {
-                (vm.messagesForChat(it).collectAsStateWithLifecycle().value as? UiState.Success)?.data
-            }.orEmpty().filter { user.uid in it.starredBy }
+            val chatIds = remember(allChats) { allChats.map { it.id } }
+            val allStarred by remember(chatIds) {
+                vm.allStarredMessages(chatIds)
+            }.collectAsStateWithLifecycle(initialValue = emptyList())
 
             StarredMessagesScreen(
-                starredMessages = activeMessages,
+                starredMessages = allStarred,
+                chats = allChats,
+                currentUserId = user.uid,
                 onBack = { subRoute = SubRoute.Home },
                 onOpenChat = { cid ->
                     allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
                     subRoute = SubRoute.Chat(cid)
                 },
+                onUnstarMessage = { cid, msg -> vm.toggleStar(cid, msg) },
             )
         } else if (!isExpanded && route is SubRoute.Chat) {
             val chatId = route.chatId
@@ -413,9 +585,17 @@ private fun AuthenticatedApp(
                     chat = chat,
                     allChats = allChats,
                     vm = vm,
+                    prefs = prefs,
                     publicUsers = publicUsers,
                     selfPhotoUrl = selfPhotoUrl,
-                    wallpaperId = effectiveWallpaper,
+                    themePreference = effectiveTheme,
+                    accentColorId = effectiveAccentId,
+                    defaultWallpaperId = effectiveWallpaper,
+                    chatWallpaperOverride = chatWallpapers[chat.id],
+                    customWallpaperPath = localCustomWallpaperPath,
+                    wallpaperDimAlpha = localWallpaperDimAlpha,
+                    downloadedMediaIds = downloadedMediaIds,
+                    downloadingProgress = downloadingProgress,
                     readReceipts = effectiveReadReceipts,
                     showBackButton = true,
                     onBack = { subRoute = SubRoute.Home },
@@ -424,15 +604,23 @@ private fun AuthenticatedApp(
                         if (peerUid == null) {
                             vm.emitNotice("Cannot place a call to yourself. Pick another contact to call.")
                         } else {
+                            val groupMembers = if (ChatType.fromRaw(chat.chatType) != ChatType.DIRECT) {
+                                chat.memberUids.mapNotNull { uid ->
+                                    publicUsers.firstOrNull { it.userId == uid }
+                                        ?: chat.memberNames[uid]?.let { name -> com.example.data.UserPublic(userId = uid, displayName = name) }
+                                }
+                            } else emptyList()
                             activeCall = ActiveCallSession(
                                 peerUid = peerUid,
                                 peerName = chat.resolveDisplayName(user.uid),
                                 peerPhotoUrl = chat.resolveAvatarUrl(user.uid, publicUsers, selfPhotoUrl),
                                 callType = type,
+                                groupParticipants = groupMembers,
                             )
                         }
                     },
                     onOpenWallpaperSettings = { subRoute = SubRoute.Settings },
+                    onOpenStarredMessages = { subRoute = SubRoute.Starred },
                 )
             } else {
                 LaunchedEffect(Unit) { subRoute = SubRoute.Home }
@@ -441,60 +629,65 @@ private fun AuthenticatedApp(
             // Main tabbed layout (with NavigationRail on Expanded screens, NavigationBar on Compact/Medium)
             val verde = LocalVerdeColors.current
             Scaffold(
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
                     if (!isExpanded) {
-                        NavigationBar(
-                            containerColor = verde.navBarContainer,
-                            windowInsets = WindowInsets.navigationBars,
-                        ) {
-                            HomeTab.entries.forEach { tab ->
-                                val selected = activeTab == tab
-                                val label = when (tab) {
-                                    HomeTab.CHATS -> stringResource(R.string.tab_chats)
-                                    HomeTab.UPDATES -> stringResource(R.string.tab_updates)
-                                    HomeTab.COMMUNITIES -> stringResource(R.string.tab_communities)
-                                    HomeTab.CALLS -> stringResource(R.string.tab_calls)
-                                }
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { activeTab = tab },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        indicatorColor = verde.chipSelectedBg,
-                                        selectedIconColor = verde.chipSelectedText,
-                                        selectedTextColor = verde.textPrimary,
-                                        unselectedIconColor = verde.textSecondary,
-                                        unselectedTextColor = verde.textSecondary,
-                                    ),
-                                    icon = {
-                                        val icon = when (tab) {
-                                            HomeTab.CHATS -> if (selected) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Outlined.Chat
-                                            HomeTab.UPDATES -> if (selected) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge
-                                            HomeTab.COMMUNITIES -> if (selected) Icons.Filled.Groups else Icons.Outlined.Groups
-                                            HomeTab.CALLS -> if (selected) Icons.Filled.Call else Icons.Outlined.Call
-                                        }
-                                        if (tab == HomeTab.CHATS && unreadChatCount > 0) {
-                                            BadgedBox(
-                                                badge = {
-                                                    Badge(containerColor = UnreadBadgeGreen, contentColor = Color.White) {
-                                                        Text(unreadChatCount.toString())
-                                                    }
-                                                },
-                                            ) {
+                        Column {
+                            HorizontalDivider(color = verde.divider.copy(alpha = 0.7f), thickness = 0.5.dp)
+                            NavigationBar(
+                                containerColor = verde.navBarContainer,
+                                tonalElevation = 0.dp,
+                                windowInsets = WindowInsets.navigationBars,
+                            ) {
+                                HomeTab.entries.forEach { tab ->
+                                    val selected = activeTab == tab
+                                    val label = when (tab) {
+                                        HomeTab.CHATS -> stringResource(R.string.tab_chats)
+                                        HomeTab.UPDATES -> stringResource(R.string.tab_updates)
+                                        HomeTab.COMMUNITIES -> stringResource(R.string.tab_communities)
+                                        HomeTab.CALLS -> stringResource(R.string.tab_calls)
+                                    }
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { activeTab = tab },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            indicatorColor = verde.chipSelectedBg,
+                                            selectedIconColor = verde.chipSelectedText,
+                                            selectedTextColor = verde.textPrimary,
+                                            unselectedIconColor = verde.textSecondary,
+                                            unselectedTextColor = verde.textSecondary,
+                                        ),
+                                        icon = {
+                                            val icon = when (tab) {
+                                                HomeTab.CHATS -> if (selected) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Outlined.Chat
+                                                HomeTab.UPDATES -> if (selected) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge
+                                                HomeTab.COMMUNITIES -> if (selected) Icons.Filled.Groups else Icons.Outlined.Groups
+                                                HomeTab.CALLS -> if (selected) Icons.Filled.Call else Icons.Outlined.Call
+                                            }
+                                            if (tab == HomeTab.CHATS && unreadChatCount > 0) {
+                                                BadgedBox(
+                                                    badge = {
+                                                        Badge(containerColor = UnreadBadgeGreen, contentColor = Color.White) {
+                                                            Text(unreadChatCount.toString())
+                                                        }
+                                                    },
+                                                ) {
+                                                    Icon(icon, contentDescription = label)
+                                                }
+                                            } else {
                                                 Icon(icon, contentDescription = label)
                                             }
-                                        } else {
-                                            Icon(icon, contentDescription = label)
-                                        }
-                                    },
-                                    label = {
-                                        Text(
-                                            text = label,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        )
-                                    },
-                                    modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
-                                )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -568,6 +761,11 @@ private fun AuthenticatedApp(
                                                 onCreateGroup = { title, desc, peers ->
                                                     vm.createGroup(title, desc, peers) { cid -> subRoute = SubRoute.Chat(cid) }
                                                 },
+                                                onCreateGroupDetailed = { title, desc, peers, avatarUrl, editOnly, sendOnly, addOnly, approveNew ->
+                                                    vm.createGroup(title, desc, peers, avatarUrl, editOnly, sendOnly, addOnly, approveNew) { cid ->
+                                                        subRoute = SubRoute.Chat(cid)
+                                                    }
+                                                },
                                                 onToggleChatFlag = { chat, field -> vm.toggleChatFlag(chat, field) },
                                                 onOpenStarredMessages = { subRoute = SubRoute.Starred },
                                                 onOpenSettings = { subRoute = SubRoute.Settings },
@@ -583,9 +781,17 @@ private fun AuthenticatedApp(
                                                     chat = detailChat,
                                                     allChats = allChats,
                                                     vm = vm,
+                                                    prefs = prefs,
                                                     publicUsers = publicUsers,
                                                     selfPhotoUrl = selfPhotoUrl,
-                                                    wallpaperId = effectiveWallpaper,
+                                                    themePreference = effectiveTheme,
+                                                    accentColorId = effectiveAccentId,
+                                                    defaultWallpaperId = effectiveWallpaper,
+                                                    chatWallpaperOverride = chatWallpapers[detailChat.id],
+                                                    customWallpaperPath = localCustomWallpaperPath,
+                                                    wallpaperDimAlpha = localWallpaperDimAlpha,
+                                                    downloadedMediaIds = downloadedMediaIds,
+                                                    downloadingProgress = downloadingProgress,
                                                     readReceipts = effectiveReadReceipts,
                                                     showBackButton = false,
                                                     onBack = {},
@@ -594,15 +800,23 @@ private fun AuthenticatedApp(
                                                         if (peerUid == null) {
                                                             vm.emitNotice("Cannot place a call to yourself. Pick another contact to call.")
                                                         } else {
+                                                            val groupMembers = if (ChatType.fromRaw(detailChat.chatType) != ChatType.DIRECT) {
+                                                                detailChat.memberUids.mapNotNull { uid ->
+                                                                    publicUsers.firstOrNull { it.userId == uid }
+                                                                        ?: detailChat.memberNames[uid]?.let { name -> com.example.data.UserPublic(userId = uid, displayName = name) }
+                                                                }
+                                                            } else emptyList()
                                                             activeCall = ActiveCallSession(
                                                                 peerUid = peerUid,
                                                                 peerName = detailChat.resolveDisplayName(user.uid),
                                                                 peerPhotoUrl = detailChat.resolveAvatarUrl(user.uid, publicUsers, selfPhotoUrl),
                                                                 callType = type,
+                                                                groupParticipants = groupMembers,
                                                             )
                                                         }
                                                     },
                                                     onOpenWallpaperSettings = { subRoute = SubRoute.Settings },
+                                                    onOpenStarredMessages = { subRoute = SubRoute.Starred },
                                                 )
                                             } else {
                                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -628,6 +842,11 @@ private fun AuthenticatedApp(
                                         onCreateGroup = { title, desc, peers ->
                                             vm.createGroup(title, desc, peers) { cid -> subRoute = SubRoute.Chat(cid) }
                                         },
+                                        onCreateGroupDetailed = { title, desc, peers, avatarUrl, editOnly, sendOnly, addOnly, approveNew ->
+                                            vm.createGroup(title, desc, peers, avatarUrl, editOnly, sendOnly, addOnly, approveNew) { cid ->
+                                                subRoute = SubRoute.Chat(cid)
+                                            }
+                                        },
                                         onToggleChatFlag = { chat, field -> vm.toggleChatFlag(chat, field) },
                                         onOpenStarredMessages = { subRoute = SubRoute.Starred },
                                         onOpenSettings = { subRoute = SubRoute.Settings },
@@ -641,10 +860,16 @@ private fun AuthenticatedApp(
                                 UpdatesTab(
                                     currentUserId = user.uid,
                                     userPrivate = userPrivate,
+                                    publicUsers = publicUsers,
                                     statusesState = statusesState,
                                     channelsState = channelsState,
-                                    onPostStatus = { type, text, bg, media -> vm.postStatus(type, text, bg, media) },
+                                    onPostStatus = { type, text, bg, media, song ->
+                                        vm.postStatus(type, text, bg, media, song)
+                                    },
                                     onMarkStatusViewed = { st -> vm.markStatusViewed(st) },
+                                    onReactToStatus = { st, emoji -> vm.toggleStatusReaction(st, emoji) },
+                                    onReplyToStatus = { st, replyText -> vm.replyToStatus(st, replyText) },
+                                    onDeleteStatus = { st -> vm.deleteStatus(st.id) },
                                     onCreateChannel = { name, desc -> vm.createChannel(name, desc) },
                                     onToggleFollowChannel = { ch -> vm.toggleFollowChannel(ch) },
                                     onOpenChannelPosts = { channelId ->
@@ -657,10 +882,21 @@ private fun AuthenticatedApp(
 
                             HomeTab.COMMUNITIES -> {
                                 CommunitiesTab(
+                                    currentUserId = user.uid,
                                     communitiesState = communitiesState,
                                     chats = allChats,
                                     onCreateCommunity = { name, desc, linked ->
                                         vm.createCommunity(name, desc, linked)
+                                    },
+                                    onCreateCommunityWithAvatar = { name, desc, linked, avatarUrl ->
+                                        vm.createCommunity(name, desc, linked, avatarUrl)
+                                    },
+                                    onUpdateCommunity = { commId, linked, announcement ->
+                                        vm.updateCommunity(commId, linked, announcement)
+                                    },
+                                    onOpenGroupChat = { cid ->
+                                        allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                                        subRoute = SubRoute.Chat(cid)
                                     },
                                 )
                             }
@@ -796,16 +1032,26 @@ private fun ChatDetailHost(
     chat: ChatThread,
     allChats: List<ChatThread>,
     vm: MessagingViewModel,
+    prefs: PreferencesManager,
     publicUsers: List<com.example.data.UserPublic>,
     selfPhotoUrl: String?,
-    wallpaperId: String,
+    themePreference: ThemePreference,
+    accentColorId: String,
+    defaultWallpaperId: String,
+    chatWallpaperOverride: String?,
+    customWallpaperPath: String?,
+    wallpaperDimAlpha: Float,
+    downloadedMediaIds: Set<String>,
+    downloadingProgress: Map<String, Float>,
     readReceipts: Boolean,
     showBackButton: Boolean,
     onBack: () -> Unit,
     onStartCall: (CallType) -> Unit,
     onOpenWallpaperSettings: () -> Unit,
+    onOpenStarredMessages: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val messagesState by vm.messagesForChat(chat.id).collectAsStateWithLifecycle()
     val scheduledMessages by vm.scheduledMessages.collectAsStateWithLifecycle()
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -831,7 +1077,14 @@ private fun ChatDetailHost(
         publicUsers = publicUsers,
         selfPhotoUrl = selfPhotoUrl,
         scheduledMessages = scheduledMessages,
-        wallpaperId = wallpaperId,
+        themePreference = themePreference,
+        accentColorId = accentColorId,
+        wallpaperId = chatWallpaperOverride ?: defaultWallpaperId,
+        customWallpaperPath = customWallpaperPath,
+        wallpaperDimAlpha = wallpaperDimAlpha,
+        hasChatWallpaperOverride = !chatWallpaperOverride.isNullOrBlank(),
+        downloadedMediaIds = downloadedMediaIds,
+        downloadingProgress = downloadingProgress,
         readReceiptsEnabled = readReceipts,
         showBackButton = showBackButton,
         onBack = onBack,
@@ -844,7 +1097,14 @@ private fun ChatDetailHost(
         onSendScheduledNow = { item -> vm.sendScheduledNow(chat, item) },
         onCancelScheduled = { id -> vm.cancelScheduledMessage(id) },
         onSendImage = { caption, data, reply -> vm.sendImage(chat, caption, data, reply) },
+        onSendGif = { caption, gifSource, reply -> vm.sendGif(chat, caption, gifSource, reply) },
+        onSendVideo = { caption, data, dur, reply -> vm.sendVideo(chat, caption, data, dur, reply) },
         onSendVoiceNote = { data, dur, wave, reply -> vm.sendVoiceNote(chat, data, dur, wave, reply) },
+        onDownloadMedia = { mediaMsg ->
+            vm.downloadMedia(context, mediaMsg) { downloadedId ->
+                scope.launch { prefs.markMediaDownloaded(downloadedId) }
+            }
+        },
         onSendPoll = { q, opts -> vm.sendPoll(chat, q, opts) },
         onSendLocation = { name, lat, lng -> vm.sendLocation(chat, name, lat, lng) },
         onSendDocument = { docName -> vm.sendDocument(chat, docName) },
@@ -852,6 +1112,7 @@ private fun ChatDetailHost(
         onToggleSplitPaid = { msg -> vm.toggleSplitBillPaid(chat.id, msg) },
         onPinMessage = { msg -> vm.pinMessageToChat(chat.id, msg) },
         onForwardMessage = { target, msg -> vm.forwardMessage(target, msg) },
+        onForwardMessages = { targets, msgs -> vm.forwardMessages(targets, msgs) },
         onToggleReaction = { msg, emoji -> vm.toggleReaction(chat.id, msg, emoji) },
         onToggleStar = { msg -> vm.toggleStar(chat.id, msg) },
         onVotePoll = { msg, idx -> vm.votePoll(chat.id, msg, idx) },
@@ -860,9 +1121,50 @@ private fun ChatDetailHost(
         onDeleteForEveryone = { msgId -> vm.deleteForEveryone(chat.id, msgId) },
         onDeleteForMe = { msg -> vm.deleteForMe(chat.id, msg) },
         onSetDisappearingTimer = { secs -> vm.setDisappearingTimer(chat.id, secs) },
+        onUpdateGroupPermissions = { editOnly, sendOnly, addOnly, approveNew ->
+            vm.updateGroupPermissions(chat.id, editOnly, sendOnly, addOnly, approveNew)
+        },
+        onUpdateGroupInfo = { title, desc, avatar, avatarChanged ->
+            vm.updateGroupInfo(chat.id, title, desc, avatar, avatarChanged)
+        },
+        onAddGroupMembers = { peers -> vm.addGroupMembers(chat, peers) },
+        onRemoveGroupMember = { targetUid, targetName ->
+            vm.removeGroupMember(chat, targetUid, targetName)
+        },
+        onToggleGroupAdmin = { targetUid, targetName, makeAdmin ->
+            vm.toggleGroupAdmin(chat, targetUid, targetName, makeAdmin)
+        },
+        onExitGroup = { vm.exitGroup(chat) { onBack() } },
+        onDeleteGroup = { vm.deleteGroup(chat.id, chat.title) { onBack() } },
         onTypingChanged = { typing -> vm.setTyping(chat.id, typing) },
         onStartCall = onStartCall,
         onOpenWallpaperSettings = onOpenWallpaperSettings,
+        onApplyThemeAndWallpaper = { theme, accentId, wpId, customPath, dimAlpha, perChatOnly ->
+            scope.launch {
+                prefs.setThemePreference(theme)
+                prefs.setAccentColorId(accentId)
+                prefs.setCustomWallpaperPath(customPath)
+                prefs.setWallpaperDimAlpha(dimAlpha)
+                if (perChatOnly) {
+                    prefs.setChatWallpaper(chat.id, wpId)
+                } else {
+                    prefs.setChatWallpaper(chat.id, null)
+                    prefs.setWallpaperId(wpId)
+                }
+            }
+            vm.updateProfile(
+                themeMode = theme.name,
+                accentColorId = accentId,
+                wallpaperId = if (perChatOnly) null else wpId,
+            )
+        },
+        onResetChatWallpaper = {
+            scope.launch { prefs.setChatWallpaper(chat.id, null) }
+            vm.emitNotice("Reset chat background to default")
+        },
+        onToggleMute = { vm.toggleChatFlag(chat, "mutedBy") },
+        onToggleArchive = { vm.toggleChatFlag(chat, "archivedBy") },
+        onOpenStarredMessages = onOpenStarredMessages,
         onPreviewNotification = {
             if (NotificationHelper.hasNotificationPermission(context)) {
                 NotificationHelper.showIncomingMessageNotification(

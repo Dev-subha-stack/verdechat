@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -15,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,12 +32,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GroupAdd
@@ -47,6 +57,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,10 +74,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -76,12 +90,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.data.MediaHelper
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -90,6 +127,7 @@ import com.example.data.ChatType
 import com.example.data.MessageType
 import com.example.data.UiState
 import com.example.data.UserPublic
+import com.example.ui.components.Base64Image
 import com.example.ui.components.MessageStatusTicks
 import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.UserAvatar
@@ -117,6 +155,16 @@ fun ChatsTab(
     onOpenChat: (String) -> Unit,
     onOpenDirectChat: (UserPublic) -> Unit,
     onCreateGroup: (String, String, List<UserPublic>) -> Unit,
+    onCreateGroupDetailed: ((
+        title: String,
+        description: String,
+        peers: List<UserPublic>,
+        avatarUrl: String?,
+        editSettingsAdminsOnly: Boolean,
+        sendMessagesAdminsOnly: Boolean,
+        addMembersAdminsOnly: Boolean,
+        approveNewMembers: Boolean,
+    ) -> Unit)? = null,
     onToggleChatFlag: (ChatThread, String) -> Unit,
     onOpenStarredMessages: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -131,9 +179,19 @@ fun ChatsTab(
     var showNewChatSheet by remember { mutableStateOf(false) }
     var showNewGroupDialog by remember { mutableStateOf(false) }
     var contextChat by remember { mutableStateOf<ChatThread?>(null) }
+    var archivedExpanded by remember { mutableStateOf(false) }
 
     val allChats = (chatsState as? UiState.Success)?.data ?: emptyList()
     val publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList()
+    val archivedChats = remember(allChats, currentUserId, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        allChats.filter { chat ->
+            currentUserId in chat.archivedBy &&
+                (q.isEmpty() ||
+                    chat.resolveDisplayName(currentUserId).lowercase().contains(q) ||
+                    chat.lastMessageText.lowercase().contains(q))
+        }
+    }
     val archivedCount = allChats.count { currentUserId in it.archivedBy }
 
     val filteredChats = remember(allChats, activeFilter, searchQuery, currentUserId, isChatUnread) {
@@ -156,6 +214,7 @@ fun ChatsTab(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -163,21 +222,50 @@ fun ChatsTab(
                 ),
                 title = {
                     if (searchOpen) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text(stringResource(id = R.string.search_chats_hint)) },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("search_chats_input"),
-                        )
+                        Surface(
+                            color = verde.chipUnselectedBg,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Search,
+                                    contentDescription = null,
+                                    tint = verde.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = stringResource(id = R.string.search_chats_hint),
+                                            color = verde.textSecondary,
+                                            fontSize = 15.sp,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = verde.textPrimary, fontSize = 15.sp),
+                                        cursorBrush = SolidColor(verde.accent),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("search_chats_input"),
+                                    )
+                                }
+                            }
+                        }
                     } else {
                         Text(
                             text = stringResource(id = R.string.app_name),
-                            color = if (verde.isDark) Color.White else EmeraldPrimary,
+                            color = if (verde.isDark) Color.White else verde.accent,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 22.sp,
+                            fontSize = 23.sp,
+                            letterSpacing = (-0.3).sp,
                         )
                     }
                 },
@@ -246,7 +334,7 @@ fun ChatsTab(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { showNewChatSheet = true },
-                containerColor = EmeraldPrimary,
+                containerColor = verde.accent,
                 contentColor = Color.White,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
@@ -262,37 +350,44 @@ fun ChatsTab(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            // WhatsApp Filter Chips Row
+            // Sleek WhatsApp Filter Chips Row (34dp visual pill inside 48dp min touch target)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 ChatFilter.entries.forEach { filter ->
                     if (filter == ChatFilter.ARCHIVED && archivedCount == 0) return@forEach
                     val selected = activeFilter == filter
-                    Surface(
-                        color = if (selected) verde.chipSelectedBg else verde.chipUnselectedBg,
-                        shape = RoundedCornerShape(20.dp),
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .pressScale(0.96f)
-                            .clip(RoundedCornerShape(20.dp))
+                            .minimumInteractiveComponentSize()
+                            .pressScale(0.95f)
+                            .clip(RoundedCornerShape(18.dp))
                             .clickable { activeFilter = filter }
+                            .padding(vertical = 7.dp)
                             .testTag("filter_chip_${filter.name.lowercase()}"),
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        Surface(
+                            color = if (selected) verde.chipSelectedBg else verde.chipUnselectedBg,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.height(34.dp),
                         ) {
-                            Text(
-                                text = if (filter == ChatFilter.ARCHIVED) "${filter.label} ($archivedCount)" else filter.label,
-                                color = if (selected) verde.chipSelectedText else verde.textSecondary,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            ) {
+                                Text(
+                                    text = if (filter == ChatFilter.ARCHIVED) "${filter.label} ($archivedCount)" else filter.label,
+                                    color = if (selected) verde.chipSelectedText else verde.textSecondary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            }
                         }
                     }
                 }
@@ -301,7 +396,7 @@ fun ChatsTab(
             when (chatsState) {
                 is UiState.Loading -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = EmeraldPrimary)
+                        CircularProgressIndicator(color = verde.accent)
                     }
                 }
                 is UiState.Error -> {
@@ -314,20 +409,29 @@ fun ChatsTab(
                     }
                 }
                 is UiState.Success -> {
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (archivedExpanded) 180f else 0f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        label = "archivedChevron",
+                    )
+
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         if (activeFilter == ChatFilter.ALL && archivedCount > 0) {
-                            item(key = "archived_banner") {
+                            item(key = "archived_folder_header") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { activeFilter = ChatFilter.ARCHIVED }
-                                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                                        .heightIn(min = 52.dp)
+                                        .pressScale(0.985f)
+                                        .clickable { archivedExpanded = !archivedExpanded }
+                                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                                        .testTag("archived_folder_toggle"),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Archive,
-                                        contentDescription = "Archived",
-                                        tint = EmeraldPrimary,
+                                        contentDescription = "Archived chats",
+                                        tint = verde.accent,
                                         modifier = Modifier.size(22.dp),
                                     )
                                     Spacer(Modifier.width(20.dp))
@@ -337,18 +441,62 @@ fun ChatsTab(
                                         color = verde.textPrimary,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    Text(
-                                        text = archivedCount.toString(),
-                                        color = EmeraldPrimary,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
+                                    Surface(
+                                        color = verde.accent.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Text(
+                                            text = archivedCount.toString(),
+                                            color = verde.accent,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.ExpandMore,
+                                        contentDescription = if (archivedExpanded) "Collapse archived" else "Expand archived",
+                                        tint = verde.textSecondary,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .rotate(chevronRotation),
                                     )
                                 }
                                 HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
                             }
+
+                            if (archivedExpanded) {
+                                items(archivedChats, key = { "arch_${it.id}" }) { chat ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(verde.chipUnselectedBg.copy(alpha = 0.35f))
+                                            .animateItem(),
+                                    ) {
+                                        androidx.compose.runtime.key(chat.id, true) {
+                                            SwipeableChatItem(
+                                                chat = chat,
+                                                currentUserId = currentUserId,
+                                                selfPhotoUrl = selfPhotoUrl,
+                                                publicUsers = publicUsers,
+                                                isSelected = selectedChatId == chat.id,
+                                                isArchived = true,
+                                                isUnread = isChatUnread(chat),
+                                                onOpenChat = { onOpenChat(chat.id) },
+                                                onLongClick = { contextChat = chat },
+                                                onSwipeToggleArchive = { onToggleChatFlag(chat, "archivedBy") },
+                                            )
+                                        }
+                                    }
+                                }
+                                item(key = "archived_folder_divider") {
+                                    HorizontalDivider(color = verde.divider, thickness = 1.dp)
+                                }
+                            }
                         }
 
-                        if (filteredChats.isEmpty()) {
+                        if (filteredChats.isEmpty() && !(activeFilter == ChatFilter.ALL && archivedExpanded && archivedChats.isNotEmpty())) {
                             item(key = "empty_chats") {
                                 Column(
                                     modifier = Modifier
@@ -357,20 +505,28 @@ fun ChatsTab(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                                        imageVector = if (activeFilter == ChatFilter.ARCHIVED) Icons.Filled.Archive else Icons.AutoMirrored.Filled.Chat,
                                         contentDescription = null,
-                                        tint = EmeraldPrimary.copy(alpha = 0.6f),
+                                        tint = verde.accent.copy(alpha = 0.6f),
                                         modifier = Modifier.size(56.dp),
                                     )
                                     Spacer(Modifier.height(12.dp))
                                     Text(
-                                        text = if (searchQuery.isNotBlank()) "No matching chats" else "Start a conversation",
+                                        text = when {
+                                            searchQuery.isNotBlank() -> "No matching chats"
+                                            activeFilter == ChatFilter.ARCHIVED -> "No archived chats"
+                                            else -> "Start a conversation"
+                                        },
                                         style = MaterialTheme.typography.titleMedium,
                                         color = verde.textPrimary,
                                     )
                                     Spacer(Modifier.height(6.dp))
                                     Text(
-                                        text = "Tap the green message button below to start a chat or create a group.",
+                                        text = if (activeFilter == ChatFilter.ARCHIVED) {
+                                            "Swipe left on any chat to archive it cleanly out of your inbox."
+                                        } else {
+                                            "Tap the message button below to start a chat or create a group."
+                                        },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = verde.textSecondary,
                                     )
@@ -379,156 +535,21 @@ fun ChatsTab(
                         }
 
                         items(filteredChats, key = { it.id }) { chat ->
-                            val isSelected = selectedChatId == chat.id
-                            val isPinned = currentUserId in chat.pinnedBy
-                            val isMuted = currentUserId in chat.mutedBy
-                            val isUnread = isChatUnread(chat)
-                            val isGroup = ChatType.fromRaw(chat.chatType) != ChatType.DIRECT
-                            val displayName = chat.resolveDisplayName(currentUserId)
-                            val peerUid = chat.memberUids.firstOrNull { it != currentUserId }
-                            val peerOnline = peerUid != null && publicUsers.any { it.userId == peerUid && it.online }
-                            val someoneTyping = chat.typingUids.any { it != currentUserId }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        if (isSelected) EmeraldPrimary.copy(alpha = 0.1f)
-                                        else Color.Transparent
-                                    )
-                                    .combinedClickable(
-                                        onClick = { onOpenChat(chat.id) },
+                            val isArchived = currentUserId in chat.archivedBy
+                            Box(modifier = Modifier.animateItem()) {
+                                androidx.compose.runtime.key(chat.id, isArchived) {
+                                    SwipeableChatItem(
+                                        chat = chat,
+                                        currentUserId = currentUserId,
+                                        selfPhotoUrl = selfPhotoUrl,
+                                        publicUsers = publicUsers,
+                                        isSelected = selectedChatId == chat.id,
+                                        isArchived = isArchived,
+                                        isUnread = isChatUnread(chat),
+                                        onOpenChat = { onOpenChat(chat.id) },
                                         onLongClick = { contextChat = chat },
+                                        onSwipeToggleArchive = { onToggleChatFlag(chat, "archivedBy") },
                                     )
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                                    .testTag("chat_item_${chat.id}"),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                UserAvatar(
-                                    name = displayName,
-                                    photoUrl = chat.resolveAvatarUrl(currentUserId, publicUsers, selfPhotoUrl),
-                                    isGroup = isGroup,
-                                    isOnline = peerOnline,
-                                    size = 52.dp,
-                                )
-
-                                Spacer(Modifier.width(14.dp))
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = displayName,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Medium,
-                                            color = verde.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = TimestampFormatter.formatChatListTime(chat.updatedAt ?: chat.createdAt),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (isUnread) UnreadBadgeGreen else verde.textSecondary,
-                                        )
-                                    }
-
-                                    Spacer(Modifier.height(4.dp))
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        if (someoneTyping) {
-                                            Text(
-                                                text = "typing...",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = EmeraldPrimary,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        } else {
-                                            if (chat.lastMessageSenderId == currentUserId &&
-                                                MessageType.fromRaw(chat.lastMessageType) != MessageType.SYSTEM
-                                            ) {
-                                                MessageStatusTicks(
-                                                    isSentByMe = true,
-                                                    isReadByPeer = true,
-                                                    modifier = Modifier.padding(end = 4.dp),
-                                                )
-                                            }
-                                            val previewIcon = when (MessageType.fromRaw(chat.lastMessageType)) {
-                                                MessageType.IMAGE -> Icons.Filled.Image
-                                                MessageType.AUDIO -> Icons.Filled.Mic
-                                                MessageType.POLL -> Icons.Filled.Poll
-                                                MessageType.LOCATION -> Icons.Filled.LocationOn
-                                                else -> null
-                                            }
-                                            if (previewIcon != null) {
-                                                Icon(
-                                                    imageVector = previewIcon,
-                                                    contentDescription = null,
-                                                    tint = verde.textSecondary,
-                                                    modifier = Modifier
-                                                        .size(16.dp)
-                                                        .padding(end = 4.dp),
-                                                )
-                                            }
-                                            val prefix = if (isGroup && chat.lastMessageSenderName.isNotBlank() &&
-                                                MessageType.fromRaw(chat.lastMessageType) != MessageType.SYSTEM
-                                            ) {
-                                                val sName = if (chat.lastMessageSenderId == currentUserId) "You" else chat.lastMessageSenderName
-                                                "$sName: "
-                                            } else ""
-                                            Text(
-                                                text = "$prefix${chat.lastMessageText}",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = verde.textSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                        }
-
-                                        if (isMuted) {
-                                            Spacer(Modifier.width(6.dp))
-                                            Icon(
-                                                imageVector = Icons.Filled.NotificationsOff,
-                                                contentDescription = "Muted",
-                                                tint = verde.textSecondary,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                        if (isPinned) {
-                                            Spacer(Modifier.width(6.dp))
-                                            Icon(
-                                                imageVector = Icons.Filled.PushPin,
-                                                contentDescription = "Pinned",
-                                                tint = verde.textSecondary,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                        AnimatedVisibility(
-                                            visible = isUnread,
-                                            enter = scaleIn() + fadeIn(),
-                                            exit = scaleOut() + fadeOut(),
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Spacer(Modifier.width(6.dp))
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(10.dp)
-                                                        .clip(CircleShape)
-                                                        .background(UnreadBadgeGreen)
-                                                        .testTag("unread_dot_${chat.id}"),
-                                                )
-                                            }
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -618,7 +639,7 @@ fun ChatsTab(
                             modifier = Modifier
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .background(EmeraldPrimary),
+                                .background(verde.accent),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Filled.GroupAdd, contentDescription = null, tint = Color.White)
@@ -676,97 +697,724 @@ fun ChatsTab(
         NewGroupDialog(
             availableUsers = publicUsers.filter { it.userId != currentUserId },
             onDismiss = { showNewGroupDialog = false },
-            onCreate = { title, desc, selected ->
+            onCreate = { title, desc, selected, avatarUrl, editOnly, sendOnly, addOnly, approveNew ->
                 showNewGroupDialog = false
-                onCreateGroup(title, desc, selected)
+                if (onCreateGroupDetailed != null) {
+                    onCreateGroupDetailed(title, desc, selected, avatarUrl, editOnly, sendOnly, addOnly, approveNew)
+                } else {
+                    onCreateGroup(title, desc, selected)
+                }
             },
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun NewGroupDialog(
-    availableUsers: List<UserPublic>,
-    onDismiss: () -> Unit,
-    onCreate: (String, String, List<UserPublic>) -> Unit,
+private fun SwipeableChatItem(
+    chat: ChatThread,
+    currentUserId: String,
+    selfPhotoUrl: String?,
+    publicUsers: List<UserPublic>,
+    isSelected: Boolean,
+    isArchived: Boolean,
+    isUnread: Boolean,
+    onOpenChat: () -> Unit,
+    onLongClick: () -> Unit,
+    onSwipeToggleArchive: () -> Unit,
 ) {
-    var groupName by remember { mutableStateOf("") }
-    var groupDesc by remember { mutableStateOf("") }
-    val selectedIds = remember { mutableStateListOf<String>() }
+    val verde = LocalVerdeColors.current
+    val isPinned = currentUserId in chat.pinnedBy
+    val isMuted = currentUserId in chat.mutedBy
+    val isGroup = ChatType.fromRaw(chat.chatType) != ChatType.DIRECT
+    val displayName = chat.resolveDisplayName(currentUserId)
+    val peerUid = chat.memberUids.firstOrNull { it != currentUserId }
+    val peerOnline = peerUid != null && publicUsers.any { it.userId == peerUid && it.online }
+    val someoneTyping = chat.typingUids.any { it != currentUserId }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("New group") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = groupName,
-                    onValueChange = { groupName = it },
-                    label = { Text("Group subject") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("group_name_input"),
-                )
-                OutlinedTextField(
-                    value = groupDesc,
-                    onValueChange = { groupDesc = it },
-                    label = { Text("Description (optional)") },
-                    maxLines = 2,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (availableUsers.isNotEmpty()) {
-                    Text(
-                        text = "Add participants",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
-                        items(availableUsers, key = { it.userId }) { user ->
-                            val checked = user.userId in selectedIds
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        if (checked) selectedIds.remove(user.userId)
-                                        else selectedIds.add(user.userId)
-                                    }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = {
-                                        if (it) selectedIds.add(user.userId)
-                                        else selectedIds.remove(user.userId)
-                                    },
-                                )
-                                UserAvatar(name = user.displayName, photoUrl = user.photoUrl, size = 34.dp)
-                                Spacer(Modifier.width(10.dp))
-                                Text(user.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.EndToStart) {
+                onSwipeToggleArchive()
+                true
+            } else {
+                false
+            }
+        },
+        positionalThreshold = { totalDistance -> totalDistance * 0.28f },
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = false,
+        enableDismissFromEndToStart = true,
+        backgroundContent = {
+            val bgColor by animateColorAsState(
+                targetValue = if (dismissState.targetValue == SwipeToDismissBoxValue.EndToStart) {
+                    if (isArchived) Color(0xFF0284C7) else verde.accent
                 } else {
+                    verde.accent.copy(alpha = 0.25f)
+                },
+                label = "swipeArchiveBg",
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bgColor)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
-                        text = "Create a group now — invite others when they sign in to VerdeChat.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LocalVerdeColors.current.textSecondary,
+                        text = if (isArchived) "Unarchive" else "Archive",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Icon(
+                        imageVector = if (isArchived) Icons.Filled.Unarchive else Icons.Filled.Archive,
+                        contentDescription = if (isArchived) "Unarchive chat" else "Archive chat",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
                     )
                 }
             }
         },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val peers = availableUsers.filter { it.userId in selectedIds }
-                    onCreate(groupName, groupDesc, peers)
-                },
-                enabled = groupName.trim().isNotEmpty(),
-                modifier = Modifier.testTag("create_group_confirm"),
-            ) {
-                Text("Create")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    if (isSelected) verde.accent.copy(alpha = 0.1f)
+                    else MaterialTheme.colorScheme.background
+                )
+                .combinedClickable(
+                    onClick = onOpenChat,
+                    onLongClick = onLongClick,
+                )
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("chat_item_${chat.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            UserAvatar(
+                name = displayName,
+                photoUrl = chat.resolveAvatarUrl(currentUserId, publicUsers, selfPhotoUrl),
+                isGroup = isGroup,
+                isOnline = peerOnline,
+                size = 52.dp,
+            )
+
+            Spacer(Modifier.width(14.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Medium,
+                        color = verde.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = TimestampFormatter.formatChatListTime(chat.updatedAt ?: chat.createdAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isUnread) UnreadBadgeGreen else verde.textSecondary,
+                    )
+                }
+
+                Spacer(Modifier.height(4.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (someoneTyping) {
+                        Text(
+                            text = "typing...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = verde.accent,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        if (chat.lastMessageSenderId == currentUserId &&
+                            MessageType.fromRaw(chat.lastMessageType) != MessageType.SYSTEM
+                        ) {
+                            val readByPeer = chat.lastMessageReadBy.any { it != currentUserId } || chat.memberUids.size <= 1
+                            MessageStatusTicks(
+                                isSentByMe = true,
+                                isReadByPeer = readByPeer,
+                                modifier = Modifier.padding(end = 4.dp),
+                            )
+                        }
+                        val isDeletedPreview = chat.lastMessageText == "This message was deleted"
+                        val previewIcon = when {
+                            isDeletedPreview -> Icons.Filled.Block
+                            MessageType.fromRaw(chat.lastMessageType) == MessageType.IMAGE -> Icons.Filled.Image
+                            MessageType.fromRaw(chat.lastMessageType) == MessageType.VIDEO -> Icons.Filled.Videocam
+                            MessageType.fromRaw(chat.lastMessageType) == MessageType.AUDIO -> Icons.Filled.Mic
+                            MessageType.fromRaw(chat.lastMessageType) == MessageType.POLL -> Icons.Filled.Poll
+                            MessageType.fromRaw(chat.lastMessageType) == MessageType.LOCATION -> Icons.Filled.LocationOn
+                            else -> null
+                        }
+                        if (previewIcon != null) {
+                            Icon(
+                                imageVector = previewIcon,
+                                contentDescription = null,
+                                tint = verde.textSecondary,
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .size(15.dp),
+                            )
+                        }
+                        val prefix = if (isGroup && chat.lastMessageSenderName.isNotBlank() &&
+                            MessageType.fromRaw(chat.lastMessageType) != MessageType.SYSTEM
+                        ) {
+                            val sName = if (chat.lastMessageSenderId == currentUserId) "You" else chat.lastMessageSenderName
+                            "$sName: "
+                        } else ""
+                        Text(
+                            text = "$prefix${chat.lastMessageText}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontStyle = if (isDeletedPreview) FontStyle.Italic else FontStyle.Normal,
+                            color = verde.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    if (isMuted) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsOff,
+                            contentDescription = "Muted",
+                            tint = verde.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    if (isPinned) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Filled.PushPin,
+                            contentDescription = "Pinned",
+                            tint = verde.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = isUnread,
+                        enter = scaleIn() + fadeIn(),
+                        exit = scaleOut() + fadeOut(),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(UnreadBadgeGreen)
+                                    .testTag("unread_dot_${chat.id}"),
+                            )
+                        }
+                    }
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NewGroupDialog(
+    availableUsers: List<UserPublic>,
+    onDismiss: () -> Unit,
+    onCreate: (
+        title: String,
+        description: String,
+        peers: List<UserPublic>,
+        avatarUrl: String?,
+        editSettingsAdminsOnly: Boolean,
+        sendMessagesAdminsOnly: Boolean,
+        addMembersAdminsOnly: Boolean,
+        approveNewMembers: Boolean,
+    ) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val verde = LocalVerdeColors.current
+
+    var step by remember { mutableStateOf(0) } // 0 = participants, 1 = details & permissions
+    var searchQuery by remember { mutableStateOf("") }
+    var groupName by remember { mutableStateOf("") }
+    var groupDesc by remember { mutableStateOf("") }
+    var avatarDataUrl by remember { mutableStateOf<String?>(null) }
+    var showPermissions by remember { mutableStateOf(false) }
+    var editSettingsOnly by remember { mutableStateOf(false) }
+    var sendMessagesOnly by remember { mutableStateOf(false) }
+    var addMembersOnly by remember { mutableStateOf(false) }
+    var approveNew by remember { mutableStateOf(false) }
+    val selectedIds = remember { mutableStateListOf<String>() }
+
+    val iconPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                avatarDataUrl = MediaHelper.encodeAvatarToDataUrl(context, uri)
+            }
+        }
+    }
+
+    val filteredUsers = remember(availableUsers, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) availableUsers
+        else availableUsers.filter {
+            it.displayName.lowercase().contains(q) || it.about.lowercase().contains(q)
+        }
+    }
+    val selectedUsers = remember(availableUsers, selectedIds.toList()) {
+        availableUsers.filter { it.userId in selectedIds }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
+                    navigationIcon = {
+                        IconButton(onClick = { if (step == 0) onDismiss() else step = 0 }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    title = {
+                        Column {
+                            Text(
+                                text = "New group",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (step == 0) {
+                                    if (selectedIds.isEmpty()) "Add participants" else "${selectedIds.size} selected"
+                                } else {
+                                    "Add group details"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = verde.textSecondary,
+                            )
+                        }
+                    },
+                )
+            },
+            floatingActionButton = {
+                if (step == 0) {
+                    FloatingActionButton(
+                        onClick = { step = 1 },
+                        containerColor = verde.accent,
+                        contentColor = Color.White,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.testTag("new_group_next_fab"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Next step")
+                    }
+                } else {
+                    FloatingActionButton(
+                        onClick = {
+                            if (groupName.trim().isNotEmpty()) {
+                                onCreate(
+                                    groupName,
+                                    groupDesc,
+                                    selectedUsers,
+                                    avatarDataUrl,
+                                    editSettingsOnly,
+                                    sendMessagesOnly,
+                                    addMembersOnly,
+                                    approveNew,
+                                )
+                            }
+                        },
+                        containerColor = if (groupName.trim().isNotEmpty()) verde.accent else verde.chipUnselectedBg,
+                        contentColor = if (groupName.trim().isNotEmpty()) Color.White else verde.textSecondary,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.testTag("create_group_confirm"),
+                    ) {
+                        Icon(Icons.Filled.Check, contentDescription = "Create group")
+                    }
+                }
+            },
+        ) { innerPadding ->
+            if (step == 0) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    // Search bar
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search participants...") },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Search, contentDescription = null, tint = verde.textSecondary)
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("group_participant_search"),
+                    )
+
+                    // Horizontal selected member chips
+                    AnimatedVisibility(visible = selectedUsers.isNotEmpty()) {
+                        Column {
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                items(selectedUsers, key = { "chip_${it.userId}" }) { user ->
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier
+                                            .width(60.dp)
+                                            .clickable { selectedIds.remove(user.userId) },
+                                    ) {
+                                        Box {
+                                            UserAvatar(
+                                                name = user.displayName,
+                                                photoUrl = user.photoUrl,
+                                                size = 46.dp,
+                                            )
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .align(Alignment.BottomEnd)
+                                                    .clip(CircleShape)
+                                                    .background(verde.textSecondary)
+                                                    .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Close,
+                                                    contentDescription = "Remove ${user.displayName}",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(11.dp),
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = user.displayName.substringBefore(" "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                        }
+                    }
+
+                    if (filteredUsers.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (availableUsers.isEmpty()) {
+                                    "You can tap Next to create the group now and invite others later."
+                                } else {
+                                    "No matching contacts found."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = verde.textSecondary,
+                            )
+                        }
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            items(filteredUsers, key = { it.userId }) { user ->
+                                val checked = user.userId in selectedIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (checked) verde.accent.copy(alpha = 0.08f) else Color.Transparent)
+                                        .clickable {
+                                            if (checked) selectedIds.remove(user.userId)
+                                            else selectedIds.add(user.userId)
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box {
+                                        UserAvatar(name = user.displayName, photoUrl = user.photoUrl, size = 46.dp)
+                                        if (checked) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .align(Alignment.BottomEnd)
+                                                    .clip(CircleShape)
+                                                    .background(verde.accent)
+                                                    .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = user.displayName,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (user.about.isNotBlank()) {
+                                            Text(
+                                                text = user.about,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = verde.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    // Icon Upload + Subject Row
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(verde.accent.copy(alpha = 0.16f))
+                                .border(1.dp, verde.accent.copy(alpha = 0.4f), CircleShape)
+                                .clickable {
+                                    iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                }
+                                .testTag("group_icon_picker"),
+                        ) {
+                            if (!avatarDataUrl.isNullOrBlank()) {
+                                Base64Image(
+                                    dataUrl = avatarDataUrl!!,
+                                    contentDescription = "Group icon",
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.AddAPhoto,
+                                    contentDescription = "Upload group icon",
+                                    tint = verde.accent,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = groupName,
+                            onValueChange = { groupName = it },
+                            label = { Text("Group name") },
+                            placeholder = { Text("Type group subject here...") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("group_name_input"),
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = groupDesc,
+                        onValueChange = { groupDesc = it },
+                        label = { Text("Group description (optional)") },
+                        maxLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("group_desc_input"),
+                    )
+
+                    // Collapsible Group Permissions Card
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = androidx.compose.foundation.BorderStroke(0.5.dp, verde.divider),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showPermissions = !showPermissions }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .testTag("group_permissions_toggle"),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AdminPanelSettings,
+                                    contentDescription = null,
+                                    tint = verde.accent,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Group permissions",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Manage who can edit, send, add & join",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = verde.textSecondary,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (showPermissions) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                    contentDescription = null,
+                                    tint = verde.textSecondary,
+                                )
+                            }
+
+                            AnimatedVisibility(visible = showPermissions) {
+                                Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                                    HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                                    NewGroupPermissionRow(
+                                        title = "Edit group settings",
+                                        subtitle = if (editSettingsOnly) "Only admins" else "All participants",
+                                        checked = editSettingsOnly,
+                                        onCheckedChange = { editSettingsOnly = it },
+                                    )
+                                    NewGroupPermissionRow(
+                                        title = "Send messages",
+                                        subtitle = if (sendMessagesOnly) "Only admins" else "All participants",
+                                        checked = sendMessagesOnly,
+                                        onCheckedChange = { sendMessagesOnly = it },
+                                    )
+                                    NewGroupPermissionRow(
+                                        title = "Add other participants",
+                                        subtitle = if (addMembersOnly) "Only admins" else "All participants",
+                                        checked = addMembersOnly,
+                                        onCheckedChange = { addMembersOnly = it },
+                                    )
+                                    NewGroupPermissionRow(
+                                        title = "Approve new participants",
+                                        subtitle = if (approveNew) "On" else "Off",
+                                        checked = approveNew,
+                                        onCheckedChange = { approveNew = it },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Selected Members Preview
+                    if (selectedUsers.isNotEmpty()) {
+                        Text(
+                            text = "Members: ${selectedUsers.size}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = verde.textSecondary,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(selectedUsers, key = { "preview_${it.userId}" }) { user ->
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.width(56.dp),
+                                ) {
+                                    UserAvatar(name = user.displayName, photoUrl = user.photoUrl, size = 44.dp)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = user.displayName.substringBefore(" "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(64.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NewGroupPermissionRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (checked) verde.accent else verde.textSecondary,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = verde.accent,
+            ),
+        )
+    }
 }

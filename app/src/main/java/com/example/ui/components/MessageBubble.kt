@@ -1,20 +1,39 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -27,20 +46,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -59,10 +85,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,10 +104,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.ChatMessage
+import com.example.data.MediaHelper
 import com.example.data.MessageType
 import com.example.ui.theme.AttachAudioColor
 import com.example.ui.theme.AttachLocationColor
-import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.MissedCallRed
 import kotlinx.coroutines.delay
@@ -89,20 +123,33 @@ fun WhatsAppMessageBubble(
     isPlayingAudio: Boolean,
     audioSpeed: Float,
     audioProgress: Float,
+    isMediaDownloaded: Boolean = true,
+    downloadProgress: Float? = null,
     onTapMessage: () -> Unit,
     onLongPressMessage: () -> Unit,
     onSwipeReply: () -> Unit,
     onTapQuote: (String) -> Unit,
-    onTapImage: (String) -> Unit,
+    onTapImage: (String) -> Unit = {},
+    onOpenMediaPlayer: () -> Unit = {},
+    onDownloadMedia: () -> Unit = {},
     onToggleAudioPlay: () -> Unit,
+    onSeekAudio: (Float) -> Unit = {},
     onCycleAudioSpeed: () -> Unit,
     onVotePoll: (Int) -> Unit,
     onTapReactionPill: (String) -> Unit,
     onToggleSplitPaid: () -> Unit = {},
     onTriggerBurnDelete: () -> Unit = {},
     onReplayEffect: (String) -> Unit = {},
+    quickReactionEmojis: List<String> = listOf("👍", "❤️", "😂", "😮", "😢", "🙏"),
+    showReactionBar: Boolean = isSelected,
+    onQuickReact: (String) -> Unit = onTapReactionPill,
+    onOpenMoreReactions: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val verde = LocalVerdeColors.current
+    val accent = verde.accent
     val isMine = message.senderId == currentUserId
     val msgType = MessageType.fromRaw(message.messageType)
 
@@ -128,7 +175,10 @@ fun WhatsAppMessageBubble(
         return
     }
 
+    val swipeThresholdPx = with(density) { 56.dp.toPx() }
+    val swipeMaxPx = with(density) { 88.dp.toPx() }
     var dragOffsetX by remember(message.id) { mutableFloatStateOf(0f) }
+    var swipeThresholdReached by remember(message.id) { mutableStateOf(false) }
     val animatedOffset by animateFloatAsState(
         targetValue = dragOffsetX,
         animationSpec = spring(
@@ -142,8 +192,8 @@ fun WhatsAppMessageBubble(
         enterAnim.animateTo(
             targetValue = 1f,
             animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMediumLow,
+                dampingRatio = 0.72f,
+                stiffness = Spring.StiffnessMedium,
             ),
         )
     }
@@ -163,55 +213,108 @@ fun WhatsAppMessageBubble(
     }
 
     val bubbleShape = if (isMine) {
-        RoundedCornerShape(topStart = 12.dp, topEnd = 2.dp, bottomStart = 12.dp, bottomEnd = 12.dp)
+        RoundedCornerShape(topStart = 14.dp, topEnd = 4.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
     } else {
-        RoundedCornerShape(topStart = 2.dp, topEnd = 12.dp, bottomStart = 12.dp, bottomEnd = 12.dp)
+        RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
     }
 
     val bubbleColor = if (isMine) verde.outgoingBubble else verde.incomingBubble
+    val bubbleBorder = if (verde.isDark) {
+        BorderStroke(0.5.dp, Color.White.copy(alpha = if (isMine) 0.08f else 0.06f))
+    } else {
+        BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.04f))
+    }
     val isReadByOthers = message.readBy.any { it != currentUserId } || message.memberUids.size <= 1
+    val requiresDownload = !isMine &&
+        !isMediaDownloaded &&
+        (msgType == MessageType.IMAGE ||
+            msgType == MessageType.VIDEO ||
+            msgType == MessageType.AUDIO ||
+            msgType == MessageType.DOCUMENT)
+    val useInlineTextFooter = msgType == MessageType.TEXT &&
+        !message.deletedForEveryone &&
+        !message.burnAfterRead &&
+        message.replyToMessageId.isNullOrBlank() &&
+        !message.forwarded &&
+        !(isGroup && !isMine) &&
+        message.text.length <= 26 &&
+        '\n' !in message.text &&
+        message.effect.isNullOrBlank()
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (isSelected) EmeraldPrimary.copy(alpha = 0.22f) else Color.Transparent)
-            .pointerInput(message.id) {
+            .pointerInput(message.id, message.deletedForEveryone, swipeThresholdPx, swipeMaxPx) {
+                if (message.deletedForEveryone) return@pointerInput
                 detectHorizontalDragGestures(
+                    onDragStart = { swipeThresholdReached = false },
                     onDragEnd = {
-                        if (dragOffsetX > 72f) onSwipeReply()
+                        if (dragOffsetX >= swipeThresholdPx) {
+                            onSwipeReply()
+                        }
                         dragOffsetX = 0f
+                        swipeThresholdReached = false
                     },
-                    onDragCancel = { dragOffsetX = 0f },
-                    onHorizontalDrag = { _, dragAmount ->
-                        val next = (dragOffsetX + dragAmount).coerceIn(0f, 120f)
-                        dragOffsetX = next
+                    onDragCancel = {
+                        dragOffsetX = 0f
+                        swipeThresholdReached = false
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        val nextRaw = dragOffsetX + dragAmount
+                        if (nextRaw > 0f || dragOffsetX > 0f) {
+                            change.consume()
+                            val damped = if (nextRaw > swipeThresholdPx) {
+                                swipeThresholdPx + (nextRaw - swipeThresholdPx) * 0.35f
+                            } else {
+                                nextRaw
+                            }
+                            val clamped = damped.coerceIn(0f, swipeMaxPx)
+                            if (clamped >= swipeThresholdPx && !swipeThresholdReached) {
+                                swipeThresholdReached = true
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            } else if (clamped < swipeThresholdPx && swipeThresholdReached) {
+                                swipeThresholdReached = false
+                            }
+                            dragOffsetX = clamped
+                        }
                     },
                 )
             }
-            .padding(horizontal = 10.dp, vertical = 3.dp),
+            .padding(vertical = 2.dp),
         contentAlignment = if (isMine) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         if (animatedOffset > 6f) {
-            val replyProgress = (animatedOffset / 72f).coerceIn(0f, 1f)
+            val replyProgress = (animatedOffset / swipeThresholdPx).coerceIn(0f, 1f)
+            val armed = animatedOffset >= swipeThresholdPx
+            val badgeScale by animateFloatAsState(
+                targetValue = if (armed) 1.18f else 0.6f + 0.4f * replyProgress,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                label = "replyBadgeScale",
+            )
+            val badgeBg by animateColorAsState(
+                targetValue = if (armed) accent else accent.copy(alpha = 0.2f),
+                animationSpec = tween(140),
+                label = "replyBadgeBg",
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 6.dp)
-                    .size(30.dp)
+                    .size(34.dp)
                     .graphicsLayer {
-                        scaleX = 0.6f + 0.4f * replyProgress
-                        scaleY = 0.6f + 0.4f * replyProgress
+                        scaleX = badgeScale
+                        scaleY = badgeScale
                         alpha = replyProgress
                     }
                     .clip(CircleShape)
-                    .background(EmeraldPrimary.copy(alpha = 0.18f)),
+                    .background(badgeBg),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.Reply,
                     contentDescription = "Swipe to reply",
-                    tint = EmeraldPrimary,
-                    modifier = Modifier.size(18.dp),
+                    tint = if (armed) Color.White else accent,
+                    modifier = Modifier.size(19.dp),
                 )
             }
         }
@@ -228,26 +331,138 @@ fun WhatsAppMessageBubble(
                     alpha = 0.35f + 0.65f * progress
                 },
         ) {
-            Surface(
-                color = bubbleColor,
-                shape = bubbleShape,
-                tonalElevation = 1.dp,
-                shadowElevation = 0.8.dp,
-                modifier = Modifier
-                    .widthIn(min = 96.dp, max = 308.dp)
-                    .clip(bubbleShape)
-                    .combinedClickable(
-                        onClick = onTapMessage,
-                        onLongClick = onLongPressMessage,
+            // WhatsApp-style floating quick-reaction bar right above the long-pressed message
+            AnimatedVisibility(
+                visible = showReactionBar && !message.deletedForEveryone,
+                enter = scaleIn(
+                    initialScale = 0.72f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium,
                     ),
+                ) + fadeIn(tween(140)),
+                exit = scaleOut(targetScale = 0.78f, animationSpec = tween(110)) + fadeOut(tween(110)),
+                modifier = Modifier.padding(horizontal = 10.dp),
             ) {
-                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                val myEmoji = message.reactions[currentUserId]
+                val pillColor = if (verde.isDark) Color(0xFF1F2C34) else MaterialTheme.colorScheme.surface
+                val pillBorder = if (verde.isDark) {
+                    BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f))
+                } else {
+                    BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.08f))
+                }
+                Surface(
+                    color = pillColor,
+                    shape = RoundedCornerShape(30.dp),
+                    shadowElevation = 10.dp,
+                    border = pillBorder,
+                    modifier = Modifier
+                        .padding(bottom = 6.dp)
+                        .testTag("message_reaction_bar_${message.id}"),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    ) {
+                        quickReactionEmojis.forEach { emoji ->
+                            val picked = myEmoji == emoji
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(if (picked) accent.copy(alpha = 0.2f) else Color.Transparent)
+                                    .pressScale(0.82f)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onQuickReact(emoji)
+                                    },
+                            ) {
+                                Text(text = emoji, fontSize = 22.sp)
+                            }
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (verde.isDark) Color.White.copy(alpha = 0.10f)
+                                    else verde.chipUnselectedBg
+                                )
+                                .pressScale(0.86f)
+                                .clickable { onOpenMoreReactions() }
+                                .testTag("message_reaction_more_${message.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "More reactions",
+                                tint = verde.textSecondary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (isSelected) accent.copy(alpha = 0.15f) else Color.Transparent)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                if (!isMine) {
+                    Canvas(modifier = Modifier.size(width = 7.dp, height = 10.dp)) {
+                        val path = Path().apply {
+                            moveTo(size.width, 0f)
+                            lineTo(0f, 0f)
+                            quadraticTo(size.width * 0.65f, size.height * 0.35f, size.width, size.height)
+                            close()
+                        }
+                        drawPath(path, color = bubbleColor)
+                    }
+                }
+                Surface(
+                    color = bubbleColor,
+                    shape = bubbleShape,
+                    border = bubbleBorder,
+                    tonalElevation = 0.dp,
+                    shadowElevation = if (verde.isDark) 0.5.dp else 1.dp,
+                    modifier = Modifier
+                        .widthIn(min = 68.dp, max = 304.dp)
+                        .clip(bubbleShape)
+                        .combinedClickable(
+                            onClick = onTapMessage,
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onLongPressMessage()
+                            },
+                        ),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .animateContentSize(
+                                animationSpec = spring(
+                                    dampingRatio = 0.78f,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                )
+                            )
+                            .padding(
+                                start = 10.dp,
+                                end = 9.dp,
+                                top = 6.dp,
+                                bottom = 6.dp,
+                            ),
+                    ) {
                     if (isGroup && !isMine && !message.deletedForEveryone) {
                         Text(
                             text = message.senderName,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = EmeraldPrimary,
+                            color = accent,
                         )
                         Spacer(Modifier.height(2.dp))
                     }
@@ -294,7 +509,7 @@ fun WhatsAppMessageBubble(
                                     text = message.replyToSenderName ?: "Reply",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = EmeraldPrimary,
+                                    color = accent,
                                     maxLines = 1,
                                 )
                                 Text(
@@ -389,378 +604,630 @@ fun WhatsAppMessageBubble(
                             Spacer(Modifier.height(4.dp))
                         }
 
-                        when (msgType) {
-                            MessageType.IMAGE -> {
-                                if (!message.mediaData.isNullOrBlank()) {
-                                    Base64Image(
-                                        dataUrl = message.mediaData,
-                                        contentDescription = "Shared photo",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(200.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { onTapImage(message.mediaData) },
-                                    )
-                                }
-                                if (message.text.isNotBlank()) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = message.text,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = verde.textPrimary,
-                                    )
-                                }
-                            }
-
-                            MessageType.AUDIO -> {
-                                val bars = message.waveform ?: listOf(22L, 48L, 76L, 35L, 84L, 60L, 40L, 72L, 52L, 30L, 66L, 44L)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    IconButton(
-                                        onClick = onToggleAudioPlay,
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                            contentDescription = if (isPlayingAudio) "Pause voice note" else "Play voice note",
-                                            tint = EmeraldPrimary,
-                                            modifier = Modifier.size(28.dp),
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(26.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                        ) {
-                                            bars.take(24).forEachIndexed { idx, amp ->
-                                                val fraction = idx.toFloat() / bars.take(24).size.coerceAtLeast(1)
-                                                val active = isPlayingAudio && fraction <= audioProgress
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .height((amp.coerceIn(15L, 100L) * 0.24f).dp)
-                                                        .clip(RoundedCornerShape(2.dp))
-                                                        .background(
-                                                            if (active) EmeraldPrimary
-                                                            else verde.textSecondary.copy(alpha = 0.45f)
-                                                        ),
-                                                )
-                                            }
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            val secs = message.mediaDurationSec ?: 0L
-                                            Text(
-                                                text = "0:${secs.toString().padStart(2, '0')}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = verde.textSecondary,
-                                            )
-                                            if (isPlayingAudio) {
-                                                Text(
-                                                    text = "${audioSpeed}x",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = EmeraldPrimary,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .clickable { onCycleAudioSpeed() }
-                                                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.width(4.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(EmeraldPrimary.copy(alpha = 0.16f)),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Mic,
-                                            contentDescription = null,
-                                            tint = EmeraldPrimary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                }
-                            }
-
-                            MessageType.POLL -> {
-                                val options = message.pollOptions.orEmpty()
-                                val votes = message.pollVotes.orEmpty()
-                                val totalVotes = votes.size.coerceAtLeast(1)
-                                val myVote = votes[currentUserId]?.toIntOrNull()
-                                Text(
-                                    text = message.pollQuestion ?: message.text,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = verde.textPrimary,
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                options.forEachIndexed { idx, opt ->
-                                    val count = votes.values.count { it == idx.toString() }
-                                    val selectedOption = myVote == idx
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { onVotePoll(idx) }
-                                            .padding(vertical = 5.dp),
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                imageVector = if (selectedOption) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
-                                                contentDescription = null,
-                                                tint = if (selectedOption) EmeraldPrimary else verde.textSecondary,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                text = opt,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = verde.textPrimary,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            Text(
-                                                text = count.toString(),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = verde.textSecondary,
-                                            )
-                                        }
-                                        Spacer(Modifier.height(4.dp))
-                                        LinearProgressIndicator(
-                                            progress = { if (votes.isEmpty()) 0f else count.toFloat() / totalVotes.toFloat() },
-                                            color = EmeraldPrimary,
-                                            trackColor = verde.textSecondary.copy(alpha = 0.2f),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(6.dp)
-                                                .clip(RoundedCornerShape(3.dp)),
-                                        )
-                                    }
-                                }
-                            }
-
-                            MessageType.LOCATION -> {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(verde.quotedBg)
-                                        .padding(10.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .clip(CircleShape)
-                                            .background(AttachLocationColor),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.LocationOn,
-                                            contentDescription = "Location pin",
-                                            tint = Color.White,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(10.dp))
-                                    Column {
-                                        Text(
-                                            text = message.locationName ?: "Shared location",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = verde.textPrimary,
-                                        )
-                                        if (message.latitude != null && message.longitude != null) {
-                                            Text(
-                                                text = "%.4f, %.4f".format(message.latitude, message.longitude),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = verde.textSecondary,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            MessageType.DOCUMENT -> {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(verde.quotedBg)
-                                        .padding(10.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Description,
-                                        contentDescription = "Document",
-                                        tint = EmeraldPrimary,
-                                        modifier = Modifier.size(30.dp),
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column {
-                                        Text(
-                                            text = message.text.ifBlank { "Document.pdf" },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = verde.textPrimary,
-                                        )
-                                        Text(
-                                            text = "Shared document",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = verde.textSecondary,
-                                        )
-                                    }
-                                }
-                            }
-
-                            MessageType.SPLIT_BILL -> {
-                                val total = message.splitTotal ?: 0.0
-                                val count = message.memberUids.size.coerceAtLeast(1)
-                                val perPerson = total / count
-                                val paidCount = message.splitPaidUids.size
-                                val iPaid = currentUserId in message.splitPaidUids
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(verde.quotedBg)
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Filled.ReceiptLong,
-                                            contentDescription = "Split bill",
-                                            tint = EmeraldPrimary,
-                                            modifier = Modifier.size(22.dp),
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = message.text.ifBlank { "Split Bill" },
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = verde.textPrimary,
-                                            )
-                                            Text(
-                                                text = "Total $${"%.2f".format(total)} • $${"%.2f".format(perPerson)} each",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = EmeraldPrimary,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        }
-                                    }
-                                    LinearProgressIndicator(
-                                        progress = { (paidCount.toFloat() / count.toFloat()).coerceIn(0f, 1f) },
-                                        color = EmeraldPrimary,
-                                        trackColor = verde.textSecondary.copy(alpha = 0.2f),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(6.dp)
-                                            .clip(RoundedCornerShape(3.dp)),
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "$paidCount of $count settled",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = verde.textSecondary,
-                                        )
-                                        OutlinedButton(
-                                            onClick = onToggleSplitPaid,
-                                            colors = ButtonDefaults.outlinedButtonColors(
-                                                containerColor = if (iPaid) EmeraldPrimary.copy(alpha = 0.14f) else Color.Transparent,
-                                                contentColor = EmeraldPrimary,
-                                            ),
-                                        ) {
-                                            Text(
-                                                text = if (iPaid) "Paid ✓" else "Mark Paid",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            else -> {
+                        if (requiresDownload) {
+                            WhatsAppDownloadGateCard(
+                                message = message,
+                                msgType = msgType,
+                                downloadProgress = downloadProgress,
+                                accent = accent,
+                                onDownloadClick = onDownloadMedia,
+                            )
+                            if (message.text.isNotBlank() && (msgType == MessageType.IMAGE || msgType == MessageType.VIDEO)) {
+                                Spacer(Modifier.height(6.dp))
                                 Text(
                                     text = message.text,
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = verde.textPrimary,
                                 )
                             }
+                        } else {
+                            when (msgType) {
+                                MessageType.IMAGE -> {
+                                    if (!message.mediaData.isNullOrBlank()) {
+                                        Base64Image(
+                                            dataUrl = message.mediaData,
+                                            contentDescription = "Shared photo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(200.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    onOpenMediaPlayer()
+                                                    onTapImage(message.mediaData)
+                                                }
+                                                .testTag("downloaded_image_${message.id}"),
+                                        )
+                                    }
+                                    if (message.text.isNotBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = message.text,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = verde.textPrimary,
+                                        )
+                                    }
+                                }
+
+                                MessageType.GIF -> {
+                                    val isSticker = message.mediaData?.startsWith("data:image/webp") == true ||
+                                        message.mediaData?.startsWith("data:image/png") == true
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(if (isSticker) 172.dp else 190.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isSticker) Color.Transparent else Color(0xFF0E181F))
+                                            .testTag(if (isSticker) "sticker_bubble_${message.id}" else "gif_bubble_${message.id}"),
+                                    ) {
+                                        AnimatedGifImage(
+                                            source = message.mediaData,
+                                            contentDescription = if (isSticker) "Shared sticker" else "Shared GIF",
+                                            contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        if (!isSticker) {
+                                            Surface(
+                                                color = Color.Black.copy(alpha = 0.62f),
+                                                shape = RoundedCornerShape(6.dp),
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = "GIF",
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (message.text.isNotBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = message.text,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = verde.textPrimary,
+                                        )
+                                    }
+                                }
+
+                                MessageType.VIDEO -> {
+                                    var videoThumb by remember(message.id, message.mediaData) {
+                                        mutableStateOf<Bitmap?>(null)
+                                    }
+                                    LaunchedEffect(message.id, message.mediaData) {
+                                        videoThumb = MediaHelper.extractVideoThumbnailFromDataUrl(
+                                            context = context,
+                                            messageId = message.id,
+                                            dataUrl = message.mediaData,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(190.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF0E181F))
+                                            .clickable { onOpenMediaPlayer() }
+                                            .testTag("video_bubble_${message.id}"),
+                                    ) {
+                                        if (videoThumb != null) {
+                                            Image(
+                                                bitmap = videoThumb!!.asImageBitmap(),
+                                                contentDescription = "Video thumbnail",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color.Black.copy(alpha = 0.28f)),
+                                        )
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.62f),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .align(Alignment.Center)
+                                                .size(54.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PlayArrow,
+                                                    contentDescription = "Play video",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(34.dp),
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.6f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(8.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Videocam,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(13.dp),
+                                                )
+                                                Text(
+                                                    text = "0:${(message.mediaDurationSec ?: 0L).toString().padStart(2, '0')}",
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (message.text.isNotBlank()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = message.text,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = verde.textPrimary,
+                                        )
+                                    }
+                                }
+
+                                MessageType.AUDIO -> {
+                                    val rawBars = message.waveform?.takeIf { it.isNotEmpty() }
+                                        ?: listOf(22L, 48L, 76L, 35L, 84L, 60L, 40L, 72L, 52L, 30L, 66L, 44L, 58L, 82L, 36L, 64L)
+                                    val targetCount = 28
+                                    val bars = remember(rawBars) {
+                                        List(targetCount) { idx ->
+                                            val srcIdx = ((idx.toFloat() / targetCount) * rawBars.size)
+                                                .toInt()
+                                                .coerceIn(0, rawBars.lastIndex)
+                                            rawBars[srcIdx].coerceIn(14L, 100L)
+                                        }
+                                    }
+                                    val totalSecs = (message.mediaDurationSec ?: 0L).coerceAtLeast(0L)
+                                    val shownSecs = if (isPlayingAudio) {
+                                        (totalSecs * audioProgress).toLong().coerceIn(0L, totalSecs)
+                                    } else {
+                                        totalSecs
+                                    }
+                                    val timeText = "${shownSecs / 60L}:${(shownSecs % 60L).toString().padStart(2, '0')}"
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp),
+                                    ) {
+                                        Surface(
+                                            color = accent.copy(alpha = 0.14f),
+                                            shape = CircleShape,
+                                            modifier = Modifier.size(44.dp),
+                                        ) {
+                                            IconButton(
+                                                onClick = onToggleAudioPlay,
+                                                modifier = Modifier.testTag("audio_play_toggle_${message.id}"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                    contentDescription = if (isPlayingAudio) "Pause voice note" else "Play voice note",
+                                                    tint = accent,
+                                                    modifier = Modifier.size(26.dp),
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(30.dp)
+                                                    .pointerInput(message.id, isPlayingAudio) {
+                                                        detectTapGestures { offset ->
+                                                            if (size.width > 0) {
+                                                                val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                                onSeekAudio(frac)
+                                                            }
+                                                        }
+                                                    }
+                                                    .testTag("audio_waveform_${message.id}"),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    bars.forEachIndexed { idx, amp ->
+                                                        val fraction = idx.toFloat() / bars.size.coerceAtLeast(1)
+                                                        val active = isPlayingAudio && fraction <= audioProgress
+                                                        val barHeight = (4f + (amp / 100f) * 22f).dp
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .height(barHeight)
+                                                                .clip(RoundedCornerShape(3.dp))
+                                                                .background(
+                                                                    if (active) accent
+                                                                    else verde.textSecondary.copy(alpha = 0.42f)
+                                                                ),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = timeText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isPlayingAudio) accent else verde.textSecondary,
+                                                    fontWeight = if (isPlayingAudio) FontWeight.SemiBold else FontWeight.Normal,
+                                                )
+                                                Text(
+                                                    text = "${audioSpeed}x",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isPlayingAudio) Color.White else accent,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(
+                                                            if (isPlayingAudio) accent else accent.copy(alpha = 0.14f)
+                                                        )
+                                                        .clickable { onCycleAudioSpeed() }
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = onOpenMediaPlayer,
+                                            modifier = Modifier.testTag("audio_expand_player_${message.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.OpenInFull,
+                                                contentDescription = "Open full audio player",
+                                                tint = accent,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                MessageType.POLL -> {
+                                    val options = message.pollOptions.orEmpty()
+                                    val votes = message.pollVotes.orEmpty()
+                                    val totalVotes = votes.size.coerceAtLeast(1)
+                                    val myVote = votes[currentUserId]?.toIntOrNull()
+                                    Text(
+                                        text = message.pollQuestion ?: message.text,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = verde.textPrimary,
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    options.forEachIndexed { idx, opt ->
+                                        val count = votes.values.count { it == idx.toString() }
+                                        val selectedOption = myVote == idx
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { onVotePoll(idx) }
+                                                .padding(vertical = 5.dp),
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = if (selectedOption) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                                                    contentDescription = null,
+                                                    tint = if (selectedOption) accent else verde.textSecondary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = opt,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = verde.textPrimary,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Text(
+                                                    text = count.toString(),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = verde.textSecondary,
+                                                )
+                                            }
+                                            Spacer(Modifier.height(4.dp))
+                                            LinearProgressIndicator(
+                                                progress = { if (votes.isEmpty()) 0f else count.toFloat() / totalVotes.toFloat() },
+                                                color = accent,
+                                                trackColor = verde.textSecondary.copy(alpha = 0.2f),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(6.dp)
+                                                    .clip(RoundedCornerShape(3.dp)),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                MessageType.LOCATION -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(verde.quotedBg)
+                                            .padding(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(CircleShape)
+                                                .background(AttachLocationColor),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.LocationOn,
+                                                contentDescription = "Location pin",
+                                                tint = Color.White,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column {
+                                            Text(
+                                                text = message.locationName ?: "Shared location",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = verde.textPrimary,
+                                            )
+                                            if (message.latitude != null && message.longitude != null) {
+                                                Text(
+                                                    text = "%.4f, %.4f".format(message.latitude, message.longitude),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = verde.textSecondary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                MessageType.DOCUMENT -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(verde.quotedBg)
+                                            .padding(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Description,
+                                            contentDescription = "Document",
+                                            tint = accent,
+                                            modifier = Modifier.size(30.dp),
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = message.text.ifBlank { "Document.pdf" },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = verde.textPrimary,
+                                            )
+                                            Text(
+                                                text = "${MediaHelper.estimateMediaSizeLabel(message)} • Ready",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = verde.textSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                MessageType.SPLIT_BILL -> {
+                                    val total = message.splitTotal ?: 0.0
+                                    val count = message.memberUids.size.coerceAtLeast(1)
+                                    val perPerson = total / count
+                                    val paidCount = message.splitPaidUids.size
+                                    val iPaid = currentUserId in message.splitPaidUids
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(verde.quotedBg)
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ReceiptLong,
+                                                contentDescription = "Split bill",
+                                                tint = accent,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = message.text.ifBlank { "Split Bill" },
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = verde.textPrimary,
+                                                )
+                                                Text(
+                                                    text = "Total $${"%.2f".format(total)} • $${"%.2f".format(perPerson)} each",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = accent,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { (paidCount.toFloat() / count.toFloat()).coerceIn(0f, 1f) },
+                                            color = accent,
+                                            trackColor = verde.textSecondary.copy(alpha = 0.2f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(3.dp)),
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "$paidCount of $count settled",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = verde.textSecondary,
+                                            )
+                                            OutlinedButton(
+                                                onClick = onToggleSplitPaid,
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    containerColor = if (iPaid) accent.copy(alpha = 0.14f) else Color.Transparent,
+                                                    contentColor = accent,
+                                                ),
+                                            ) {
+                                                Text(
+                                                    text = if (iPaid) "Paid ✓" else "Mark Paid",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                else -> {
+                                    if (useInlineTextFooter) {
+                                        Row(
+                                            verticalAlignment = Alignment.Bottom,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Text(
+                                                text = message.text,
+                                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 20.sp),
+                                                color = verde.textPrimary,
+                                                modifier = Modifier.padding(bottom = 1.dp),
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                if (currentUserId in message.starredBy) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Star,
+                                                        contentDescription = "Starred",
+                                                        tint = verde.textSecondary,
+                                                        modifier = Modifier.size(11.dp),
+                                                    )
+                                                }
+                                                if (message.edited) {
+                                                    Text(
+                                                        text = "Edited",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontSize = 10.sp,
+                                                        color = verde.textSecondary,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = TimestampFormatter.formatMessageTime(message.createdAt),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 11.sp,
+                                                    color = verde.textSecondary.copy(alpha = 0.85f),
+                                                )
+                                                MessageStatusTicks(
+                                                    isSentByMe = isMine,
+                                                    isReadByPeer = isReadByOthers,
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Text(
+                                            text = message.text,
+                                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 21.sp),
+                                            color = verde.textPrimary,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    Spacer(Modifier.height(3.dp))
+                    if (!useInlineTextFooter) {
+                        Spacer(Modifier.height(3.dp))
 
-                    // Footer: Effect Badge + Star + Edited + Time + Ticks
-                    Row(
-                        modifier = Modifier.align(Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (!message.effect.isNullOrBlank() && !message.deletedForEveryone) {
-                            val label = when (message.effect) {
-                                "CONFETTI" -> "🎉"
-                                "HEARTS" -> "❤️"
-                                "SPARKLES" -> "✨"
-                                else -> "✨"
+                        // Footer: Effect Badge + Star + Edited + Time + Ticks
+                        Row(
+                            modifier = Modifier.align(Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (!message.effect.isNullOrBlank() && !message.deletedForEveryone) {
+                                val label = when (message.effect) {
+                                    "CONFETTI" -> "🎉"
+                                    "HEARTS" -> "❤️"
+                                    "SPARKLES" -> "✨"
+                                    else -> "✨"
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(accent.copy(alpha = 0.14f))
+                                        .clickable { onReplayEffect(message.effect) }
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoAwesome,
+                                        contentDescription = "Replay message effect",
+                                        tint = accent,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Spacer(Modifier.width(2.dp))
+                                    Text(text = label, fontSize = 11.sp)
+                                }
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(EmeraldPrimary.copy(alpha = 0.14f))
-                                    .clickable { onReplayEffect(message.effect) }
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                            ) {
+                            if (currentUserId in message.starredBy) {
                                 Icon(
-                                    imageVector = Icons.Filled.AutoAwesome,
-                                    contentDescription = "Replay message effect",
-                                    tint = EmeraldPrimary,
-                                    modifier = Modifier.size(11.dp),
+                                    imageVector = Icons.Filled.Star,
+                                    contentDescription = "Starred",
+                                    tint = verde.textSecondary,
+                                    modifier = Modifier.size(12.dp),
                                 )
-                                Spacer(Modifier.width(2.dp))
-                                Text(text = label, fontSize = 11.sp)
                             }
-                        }
-                        if (currentUserId in message.starredBy) {
-                            Icon(
-                                imageVector = Icons.Filled.Star,
-                                contentDescription = "Starred",
-                                tint = verde.textSecondary,
-                                modifier = Modifier.size(12.dp),
-                            )
-                        }
-                        if (message.edited && !message.deletedForEveryone) {
+                            if (message.edited && !message.deletedForEveryone) {
+                                Text(
+                                    text = "Edited",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = verde.textSecondary,
+                                )
+                            }
                             Text(
-                                text = "Edited",
+                                text = TimestampFormatter.formatMessageTime(message.createdAt),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = verde.textSecondary,
+                                fontSize = 11.sp,
+                                color = verde.textSecondary.copy(alpha = 0.85f),
+                            )
+                            MessageStatusTicks(
+                                isSentByMe = isMine && !message.deletedForEveryone,
+                                isReadByPeer = isReadByOthers,
                             )
                         }
-                        Text(
-                            text = TimestampFormatter.formatMessageTime(message.createdAt),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = verde.textSecondary,
-                        )
-                        MessageStatusTicks(
-                            isSentByMe = isMine && !message.deletedForEveryone,
-                            isReadByPeer = isReadByOthers,
-                        )
+                    }
+                }
+                }
+                if (isMine) {
+                    Canvas(modifier = Modifier.size(width = 7.dp, height = 10.dp)) {
+                        val path = Path().apply {
+                            moveTo(0f, 0f)
+                            lineTo(size.width, 0f)
+                            quadraticTo(size.width * 0.35f, size.height * 0.35f, 0f, size.height)
+                            close()
+                        }
+                        drawPath(path, color = bubbleColor)
                     }
                 }
             }
@@ -789,6 +1256,222 @@ fun WhatsAppMessageBubble(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WhatsAppDownloadGateCard(
+    message: ChatMessage,
+    msgType: MessageType,
+    downloadProgress: Float?,
+    accent: Color,
+    onDownloadClick: () -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    val sizeLabel = remember(message.id, message.mediaData, message.text) {
+        MediaHelper.estimateMediaSizeLabel(message)
+    }
+    val typeLabel = when (msgType) {
+        MessageType.IMAGE -> "Photo"
+        MessageType.VIDEO -> "Video • 0:${(message.mediaDurationSec ?: 0L).toString().padStart(2, '0')}"
+        MessageType.AUDIO -> "Audio • 0:${(message.mediaDurationSec ?: 0L).toString().padStart(2, '0')}"
+        MessageType.DOCUMENT -> message.text.ifBlank { "Document" }
+        else -> "Media"
+    }
+    val typeIcon = when (msgType) {
+        MessageType.IMAGE -> Icons.Filled.Image
+        MessageType.VIDEO -> Icons.Filled.Videocam
+        MessageType.AUDIO -> Icons.Filled.AudioFile
+        else -> Icons.Filled.Description
+    }
+
+    val isVisual = msgType == MessageType.IMAGE || msgType == MessageType.VIDEO
+    if (isVisual) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(176.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    Brush.linearGradient(
+                        if (verde.isDark) listOf(Color(0xFF1A2832), Color(0xFF101C24))
+                        else listOf(Color(0xFFD5E2E8), Color(0xFFC3D5DE)),
+                    ),
+                )
+                .clickable(enabled = downloadProgress == null) { onDownloadClick() }
+                .testTag("download_gate_${message.id}"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = typeIcon,
+                    contentDescription = typeLabel,
+                    tint = if (verde.isDark) Color.White.copy(alpha = 0.5f) else Color(0xFF475569),
+                    modifier = Modifier.size(34.dp),
+                )
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(24.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (downloadProgress != null) {
+                            CircularProgressIndicator(
+                                progress = { downloadProgress },
+                                color = accent,
+                                trackColor = Color.White.copy(alpha = 0.25f),
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "Downloading ${(downloadProgress * 100).roundToInt()}%",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = "Download media",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "$typeLabel • $sizeLabel",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(verde.quotedBg)
+                .clickable(enabled = downloadProgress == null) { onDownloadClick() }
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+                .testTag("download_gate_${message.id}"),
+        ) {
+            Surface(
+                color = accent.copy(alpha = 0.16f),
+                shape = CircleShape,
+                modifier = Modifier.size(42.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (downloadProgress != null) {
+                        CircularProgressIndicator(
+                            progress = { downloadProgress },
+                            color = accent,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = "Download $typeLabel",
+                            tint = accent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = typeLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = verde.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (downloadProgress != null) {
+                        "Downloading ${(downloadProgress * 100).roundToInt()}%..."
+                    } else {
+                        "$sizeLabel • Tap to download"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = verde.textSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TypingIndicatorBubble(
+    modifier: Modifier = Modifier,
+) {
+    val verde = LocalVerdeColors.current
+    val transition = rememberInfiniteTransition(label = "typingIndicator")
+    val bubbleShape = RoundedCornerShape(
+        topStart = 2.dp,
+        topEnd = 14.dp,
+        bottomStart = 14.dp,
+        bottomEnd = 14.dp,
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .testTag("typing_indicator_bubble"),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Surface(
+            color = verde.incomingBubble,
+            shape = bubbleShape,
+            tonalElevation = 1.dp,
+            shadowElevation = 0.8.dp,
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                repeat(3) { index ->
+                    val progress by transition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(
+                                durationMillis = 520,
+                                easing = FastOutSlowInEasing,
+                            ),
+                            repeatMode = RepeatMode.Reverse,
+                            initialStartOffset = androidx.compose.animation.core.StartOffset(index * 150),
+                        ),
+                        label = "typingDot_$index",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .graphicsLayer {
+                                translationY = -progress * 6f
+                                alpha = 0.42f + 0.58f * progress
+                                val s = 0.88f + 0.16f * progress
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clip(CircleShape)
+                            .background(verde.accent.copy(alpha = 0.85f)),
+                    )
                 }
             }
         }
