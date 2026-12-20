@@ -44,6 +44,7 @@ class WebRtcCallManager(
     private val onIceStateChanged: (PeerConnection.IceConnectionState) -> Unit,
     private val onRemoteVideoChanged: (Boolean) -> Unit,
     private val onCallError: (String) -> Unit,
+    private val onCameraWarning: ((String) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -65,6 +66,10 @@ class WebRtcCallManager(
 
     private var localRenderer: SurfaceViewRenderer? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
+    @Volatile
+    private var remoteFirstFrameRendered = false
+    @Volatile
+    private var hasRetriedIceRestart = false
 
     @Volatile
     private var remoteDescriptionSet = false
@@ -249,7 +254,9 @@ class WebRtcCallManager(
                         remoteVideoTrack = remoteTrack
                         postMain {
                             remoteRenderer?.let { remoteTrack.addSink(it) }
-                            onRemoteVideoChanged(true)
+                            if (remoteFirstFrameRendered) {
+                                onRemoteVideoChanged(true)
+                            }
                         }
                     }
                 }
@@ -267,7 +274,9 @@ class WebRtcCallManager(
                             remoteVideoTrack = track
                             postMain {
                                 remoteRenderer?.let { track.addSink(it) }
-                                onRemoteVideoChanged(true)
+                                if (remoteFirstFrameRendered) {
+                                    onRemoteVideoChanged(true)
+                                }
                             }
                         }
                     }
@@ -315,7 +324,7 @@ class WebRtcCallManager(
         if (localVideoTrack != null) return
 
         val capturer = createCameraCapturer() ?: run {
-            onCallError("No device camera available; continuing with audio")
+            postMain { onCameraWarning?.invoke("No camera available — continuing with audio") }
             return
         }
         try {
@@ -337,7 +346,7 @@ class WebRtcCallManager(
         } catch (t: Throwable) {
             Log.w(TAG, "Camera capture failed", t)
             runCatching { capturer.dispose() }
-            onCallError("Camera unavailable; continuing with voice")
+            postMain { onCameraWarning?.invoke("Camera unavailable — continuing with audio") }
         }
     }
 
@@ -362,6 +371,12 @@ class WebRtcCallManager(
     fun initLocalRenderer(renderer: SurfaceViewRenderer) {
         if (isReleased) return
         if (localRenderer === renderer) return
+        localRenderer?.let { old ->
+            runCatching {
+                localVideoTrack?.removeSink(old)
+                old.release()
+            }
+        }
         localRenderer = renderer
         runCatching {
             renderer.init(eglBase.eglBaseContext, null)
@@ -370,20 +385,85 @@ class WebRtcCallManager(
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             renderer.setEnableHardwareScaler(true)
             localVideoTrack?.addSink(renderer)
+        }.onFailure { t ->
+            Log.w(TAG, "Failed initializing local renderer", t)
+        }
+    }
+
+    fun releaseLocalRenderer(renderer: SurfaceViewRenderer) {
+        if (localRenderer === renderer) {
+            localRenderer = null
+        }
+        runCatching {
+            localVideoTrack?.removeSink(renderer)
+            renderer.release()
         }
     }
 
     fun initRemoteRenderer(renderer: SurfaceViewRenderer) {
         if (isReleased) return
         if (remoteRenderer === renderer) return
+        remoteRenderer?.let { old ->
+            runCatching {
+                remoteVideoTrack?.removeSink(old)
+                old.release()
+            }
+        }
         remoteRenderer = renderer
+        remoteFirstFrameRendered = false
         runCatching {
-            renderer.init(eglBase.eglBaseContext, null)
+            renderer.init(
+                eglBase.eglBaseContext,
+                object : RendererCommon.RendererEvents {
+                    override fun onFirstFrameRendered() {
+                        if (!isReleased) {
+                            remoteFirstFrameRendered = true
+                            postMain { onRemoteVideoChanged(true) }
+                        }
+                    }
+
+                    override fun onFrameResolutionChanged(
+                        videoWidth: Int,
+                        videoHeight: Int,
+                        rotation: Int,
+                    ) {
+                        if (!isReleased && videoWidth > 0 && videoHeight > 0 && !remoteFirstFrameRendered) {
+                            remoteFirstFrameRendered = true
+                            postMain { onRemoteVideoChanged(true) }
+                        }
+                    }
+                },
+            )
             renderer.setMirror(false)
+            renderer.setZOrderMediaOverlay(false)
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             renderer.setEnableHardwareScaler(true)
             remoteVideoTrack?.addSink(renderer)
+        }.onFailure { t ->
+            Log.w(TAG, "Failed initializing remote renderer", t)
         }
+    }
+
+    fun releaseRemoteRenderer(renderer: SurfaceViewRenderer) {
+        if (remoteRenderer === renderer) {
+            remoteRenderer = null
+            remoteFirstFrameRendered = false
+            postMain { onRemoteVideoChanged(false) }
+        }
+        runCatching {
+            remoteVideoTrack?.removeSink(renderer)
+            renderer.release()
+        }
+    }
+
+    fun tryRestartIceOnce(): Boolean {
+        if (isReleased || hasRetriedIceRestart) return false
+        val pc = peerConnection ?: return false
+        hasRetriedIceRestart = true
+        return runCatching {
+            pc.restartIce()
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun createOfferSdp(): Result<String> {

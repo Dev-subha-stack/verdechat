@@ -1,7 +1,9 @@
 package com.example
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
@@ -13,15 +15,24 @@ import com.example.ui.VerdeChatRoot
 
 class MainActivity : FragmentActivity() {
     private var launchChatId by mutableStateOf<String?>(null)
+    private var launchCallSessionId by mutableStateOf<String?>(null)
+    private var launchAutoAnswerCall by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        launchChatId = intent?.getStringExtra(NotificationHelper.EXTRA_CHAT_ID)
+        handleLaunchIntent(intent)
         enableEdgeToEdge()
         setContent {
             VerdeChatRoot(
                 launchChatId = launchChatId,
                 onConsumeLaunchChatId = { launchChatId = null },
+                launchCallSessionId = launchCallSessionId,
+                launchAutoAnswerCall = launchAutoAnswerCall,
+                onConsumeLaunchCall = {
+                    launchCallSessionId = null
+                    launchAutoAnswerCall = false
+                    clearLockScreenFlags()
+                },
             )
         }
     }
@@ -29,6 +40,42 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        launchChatId = intent.getStringExtra(NotificationHelper.EXTRA_CHAT_ID)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        launchChatId = intent?.getStringExtra(NotificationHelper.EXTRA_CHAT_ID)
+        val incomingCallId = intent?.getStringExtra(NotificationHelper.EXTRA_INCOMING_CALL_SESSION_ID)
+        if (!incomingCallId.isNullOrBlank()) {
+            launchCallSessionId = incomingCallId
+            launchAutoAnswerCall = intent.getBooleanExtra(NotificationHelper.EXTRA_AUTO_ANSWER_CALL, false)
+            enableLockScreenForIncomingCall()
+        }
+    }
+
+    private fun enableLockScreenForIncomingCall() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+    }
+
+    private fun clearLockScreenFlags() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(false)
+            setTurnScreenOn(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.clearFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
     }
 }

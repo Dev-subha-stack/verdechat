@@ -38,10 +38,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,14 +91,25 @@ import com.example.data.signInWithEmail
 import com.example.data.signUpWithEmail
 import com.example.ui.theme.LocalVerdeColors
 
+import java.security.SecureRandom
+
 private enum class AuthTab {
     SIGN_IN, SIGN_UP
+}
+
+private fun generateSecureTestPassword(length: Int = 14): String {
+    val charset = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+    val random = SecureRandom()
+    return buildString(length) {
+        repeat(length) {
+            append(charset[random.nextInt(charset.length)])
+        }
+    }
 }
 
 @Composable
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
-    onEnterTestAccount: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -109,6 +122,7 @@ fun AuthScreen(
     var isSubmittingEmail by remember { mutableStateOf(false) }
     var isGoogleSigningIn by remember { mutableStateOf(false) }
     var isSendingReset by remember { mutableStateOf(false) }
+    var showTestAccountDialog by remember { mutableStateOf(false) }
 
     var displayName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
@@ -669,17 +683,22 @@ fun AuthScreen(
                     }
                 }
 
-                if (onEnterTestAccount != null && VirtualBoxDetector.isVirtualBoxDebugBuild()) {
+                if (VirtualBoxDetector.isVirtualBoxDebugBuild()) {
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
-                        onClick = onEnterTestAccount,
+                        onClick = {
+                            focusManager.clearFocus()
+                            errorMessage = null
+                            infoMessage = null
+                            showTestAccountDialog = true
+                        },
                         enabled = !isBusy,
                         border = BorderStroke(1.dp, verde.accent.copy(alpha = 0.5f)),
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .testTag("virtual_box_test_account_button"),
+                            .testTag("live_db_test_account_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Science,
@@ -689,11 +708,19 @@ fun AuthScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Test Account (Virtual Box Only)",
+                            text = "Test Account (Live DB)",
                             color = verde.accent,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Creates or signs into a real Firebase account connected to the database. Sign in with romendraroy4@gmail.com separately, then pick that profile in New Chat to message live.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = verde.textSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(20.dp))
@@ -718,4 +745,321 @@ fun AuthScreen(
             }
         }
     }
+
+    if (showTestAccountDialog) {
+        TestAccountDialog(
+            onDismiss = { showTestAccountDialog = false },
+            onAuthSuccess = {
+                showTestAccountDialog = false
+                onAuthSuccess()
+            },
+        )
+    }
 }
+
+@Composable
+private fun TestAccountDialog(
+    onDismiss: () -> Unit,
+    onAuthSuccess: () -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+
+    var createNewAccount by remember { mutableStateOf(true) }
+    var testName by remember { mutableStateOf("Test User") }
+    var testEmail by remember { mutableStateOf("tester@verdechat.test") }
+    var testPassword by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
+    var dialogError by remember { mutableStateOf<String?>(null) }
+
+    val submit: () -> Unit = {
+        focusManager.clearFocus()
+        dialogError = null
+        val trimmedName = testName.trim()
+        val trimmedEmail = testEmail.trim()
+
+        when {
+            createNewAccount && trimmedName.length < 2 -> {
+                dialogError = "Enter a display name (at least 2 characters)."
+            }
+            trimmedEmail.isEmpty() || !Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches() -> {
+                dialogError = "Enter a valid email address."
+            }
+            testPassword.length < 6 -> {
+                dialogError = "Enter a password (min 6 characters) or tap Random."
+            }
+            createNewAccount -> {
+                isLoading = true
+                signUpWithEmail(
+                    displayName = trimmedName,
+                    email = trimmedEmail,
+                    password = testPassword,
+                    scope = scope,
+                    onAuthSuccess = {
+                        isLoading = false
+                        onAuthSuccess()
+                    },
+                    onAuthError = { msg ->
+                        isLoading = false
+                        dialogError = msg
+                    },
+                )
+            }
+            else -> {
+                isLoading = true
+                signInWithEmail(
+                    email = trimmedEmail,
+                    password = testPassword,
+                    scope = scope,
+                    onAuthSuccess = {
+                        isLoading = false
+                        onAuthSuccess()
+                    },
+                    onAuthError = { msg ->
+                        isLoading = false
+                        dialogError = msg
+                    },
+                )
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isLoading) onDismiss() },
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Science,
+                    contentDescription = null,
+                    tint = verde.accent,
+                    modifier = Modifier.size(22.dp),
+                )
+                Text(
+                    text = "Live DB Test Account",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Connects directly to Firebase & Firestore so you can send real messages and polls to romendraroy4@gmail.com once that account has signed in at least once.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = verde.textSecondary,
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        listOf(true to "Create New", false to "Sign In").forEach { (isCreate, label) ->
+                            val selected = createNewAccount == isCreate
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.surface else Color.Transparent
+                                    )
+                                    .clickable(enabled = !isLoading) {
+                                        createNewAccount = isCreate
+                                        dialogError = null
+                                    }
+                                    .testTag(
+                                        if (isCreate) "test_account_mode_create" else "test_account_mode_sign_in"
+                                    ),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) verde.accent else verde.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = dialogError != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = dialogError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                if (createNewAccount) {
+                    OutlinedTextField(
+                        value = testName,
+                        onValueChange = {
+                            testName = it
+                            dialogError = null
+                        },
+                        label = { Text("Display name") },
+                        singleLine = true,
+                        enabled = !isLoading,
+                        shape = RoundedCornerShape(12.dp),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Words,
+                            imeAction = ImeAction.Next,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("test_account_name_input"),
+                    )
+                }
+
+                OutlinedTextField(
+                    value = testEmail,
+                    onValueChange = {
+                        testEmail = it
+                        dialogError = null
+                    },
+                    label = { Text("Test email") },
+                    singleLine = true,
+                    enabled = !isLoading,
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email,
+                        imeAction = ImeAction.Next,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("test_account_email_input"),
+                )
+
+                OutlinedTextField(
+                    value = testPassword,
+                    onValueChange = {
+                        testPassword = it
+                        dialogError = null
+                    },
+                    label = { Text("Password") },
+                    singleLine = true,
+                    enabled = !isLoading,
+                    shape = RoundedCornerShape(12.dp),
+                    visualTransformation = if (passwordVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { passwordVisible = !passwordVisible },
+                            modifier = Modifier.testTag("test_account_password_toggle"),
+                        ) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                tint = verde.textSecondary,
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("test_account_password_input"),
+                )
+
+                if (createNewAccount) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "No hardcoded credentials",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = verde.textSecondary,
+                        )
+                        TextButton(
+                            enabled = !isLoading,
+                            onClick = {
+                                testPassword = generateSecureTestPassword()
+                                passwordVisible = true
+                                dialogError = null
+                            },
+                            modifier = Modifier.testTag("test_account_random_password_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = null,
+                                tint = verde.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Random",
+                                color = verde.accent,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isLoading,
+                modifier = Modifier.testTag("test_account_cancel_button"),
+            ) {
+                Text("Cancel")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = submit,
+                enabled = !isLoading,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = verde.accent,
+                    contentColor = Color.White,
+                ),
+                modifier = Modifier.testTag("test_account_submit_button"),
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                Text(if (createNewAccount) "Create & Connect" else "Sign In")
+            }
+        },
+    )
+}
+

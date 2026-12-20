@@ -50,6 +50,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
@@ -60,6 +62,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Star
@@ -107,6 +110,8 @@ import com.example.data.ChatMessage
 import com.example.data.MediaHelper
 import com.example.data.MessageType
 import com.example.ui.theme.AttachAudioColor
+import com.example.data.UserPublic
+import com.example.data.parsePollVoteIndices
 import com.example.ui.theme.AttachLocationColor
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.MissedCallRed
@@ -136,6 +141,10 @@ fun WhatsAppMessageBubble(
     onSeekAudio: (Float) -> Unit = {},
     onCycleAudioSpeed: () -> Unit,
     onVotePoll: (Int) -> Unit,
+    onViewPollVotes: () -> Unit = {},
+    pollMemberNames: Map<String, String> = emptyMap(),
+    pollPublicUsers: List<UserPublic> = emptyList(),
+    selfPhotoUrl: String? = null,
     onTapReactionPill: (String) -> Unit,
     onToggleSplitPaid: () -> Unit = {},
     onTriggerBurnDelete: () -> Unit = {},
@@ -144,6 +153,8 @@ fun WhatsAppMessageBubble(
     showReactionBar: Boolean = isSelected,
     onQuickReact: (String) -> Unit = onTapReactionPill,
     onOpenMoreReactions: () -> Unit = {},
+    isSearchMatch: Boolean = false,
+    isActiveSearchMatch: Boolean = false,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -241,9 +252,20 @@ fun WhatsAppMessageBubble(
         '\n' !in message.text &&
         message.effect.isNullOrBlank()
 
+    val searchHighlightBg by animateColorAsState(
+        targetValue = when {
+            isActiveSearchMatch -> accent.copy(alpha = if (verde.isDark) 0.28f else 0.22f)
+            isSearchMatch -> accent.copy(alpha = if (verde.isDark) 0.12f else 0.09f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(220),
+        label = "searchMatchHighlight",
+    )
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .background(searchHighlightBg)
             .pointerInput(message.id, message.deletedForEveryone, swipeThresholdPx, swipeMaxPx) {
                 if (message.deletedForEveryone) return@pointerInput
                 detectHorizontalDragGestures(
@@ -832,9 +854,28 @@ fun WhatsAppMessageBubble(
                                                         detectTapGestures { offset ->
                                                             if (size.width > 0) {
                                                                 val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                                 onSeekAudio(frac)
                                                             }
                                                         }
+                                                    }
+                                                    .pointerInput(message.id, isPlayingAudio) {
+                                                        detectHorizontalDragGestures(
+                                                            onDragStart = { offset ->
+                                                                if (size.width > 0) {
+                                                                    val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                    onSeekAudio(frac)
+                                                                }
+                                                            },
+                                                            onHorizontalDrag = { change, _ ->
+                                                                change.consume()
+                                                                if (size.width > 0) {
+                                                                    val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                                    onSeekAudio(frac)
+                                                                }
+                                                            },
+                                                        )
                                                     }
                                                     .testTag("audio_waveform_${message.id}"),
                                                 contentAlignment = Alignment.Center,
@@ -882,7 +923,10 @@ fun WhatsAppMessageBubble(
                                                         .background(
                                                             if (isPlayingAudio) accent else accent.copy(alpha = 0.14f)
                                                         )
-                                                        .clickable { onCycleAudioSpeed() }
+                                                        .clickable {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            onCycleAudioSpeed()
+                                                        }
                                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                                 )
                                             }
@@ -904,54 +948,217 @@ fun WhatsAppMessageBubble(
                                 MessageType.POLL -> {
                                     val options = message.pollOptions.orEmpty()
                                     val votes = message.pollVotes.orEmpty()
-                                    val totalVotes = votes.size.coerceAtLeast(1)
-                                    val myVote = votes[currentUserId]?.toIntOrNull()
-                                    Text(
-                                        text = message.pollQuestion ?: message.text,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = verde.textPrimary,
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    options.forEachIndexed { idx, opt ->
-                                        val count = votes.values.count { it == idx.toString() }
-                                        val selectedOption = myVote == idx
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable { onVotePoll(idx) }
-                                                .padding(vertical = 5.dp),
+                                    val allowMultiple = message.pollAllowMultiple
+                                    val parsedVotes = remember(votes) {
+                                        votes.mapValues { parsePollVoteIndices(it.value) }
+                                    }
+                                    val myVotes = parsedVotes[currentUserId].orEmpty()
+                                    val totalVoterCount = parsedVotes.count { it.value.isNotEmpty() }
+                                    val countsByOption = remember(options, parsedVotes) {
+                                        options.indices.map { idx ->
+                                            parsedVotes.values.count { idx in it }
+                                        }
+                                    }
+                                    val totalBallots = countsByOption.sum().coerceAtLeast(1)
+                                    val maxCount = countsByOption.maxOrNull() ?: 0
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .widthIn(min = 230.dp)
+                                            .animateContentSize(),
+                                    ) {
+                                        // Header badge
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    imageVector = if (selectedOption) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
-                                                    contentDescription = null,
-                                                    tint = if (selectedOption) accent else verde.textSecondary,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                                Spacer(Modifier.width(8.dp))
-                                                Text(
-                                                    text = opt,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = verde.textPrimary,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                Text(
-                                                    text = count.toString(),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = verde.textSecondary,
-                                                )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = accent.copy(alpha = 0.16f),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Poll,
+                                                        contentDescription = "Poll",
+                                                        tint = accent,
+                                                        modifier = Modifier.size(13.dp),
+                                                    )
+                                                    Text(
+                                                        text = "POLL",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = accent,
+                                                        fontSize = 10.sp,
+                                                    )
+                                                }
                                             }
-                                            Spacer(Modifier.height(4.dp))
-                                            LinearProgressIndicator(
-                                                progress = { if (votes.isEmpty()) 0f else count.toFloat() / totalVotes.toFloat() },
-                                                color = accent,
-                                                trackColor = verde.textSecondary.copy(alpha = 0.2f),
+                                            Text(
+                                                text = if (allowMultiple) "Select one or more" else "Select one",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = verde.textSecondary,
+                                            )
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = message.pollQuestion ?: message.text,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = verde.textPrimary,
+                                        )
+                                        Spacer(Modifier.height(10.dp))
+
+                                        options.forEachIndexed { idx, opt ->
+                                            val voterUids = parsedVotes.filterValues { idx in it }.keys.toList()
+                                            val count = voterUids.size
+                                            val selectedOption = idx in myVotes
+                                            val isLeader = maxCount > 0 && count == maxCount
+                                            val targetFrac = if (totalVoterCount == 0) 0f else {
+                                                if (allowMultiple) count.toFloat() / totalVoterCount.toFloat()
+                                                else count.toFloat() / totalBallots.toFloat()
+                                            }.coerceIn(0f, 1f)
+                                            val animFrac by animateFloatAsState(
+                                                targetValue = targetFrac,
+                                                animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+                                                label = "pollBar_$idx",
+                                            )
+                                            val pct = (targetFrac * 100f).roundToInt()
+
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = when {
+                                                    selectedOption -> accent.copy(alpha = 0.12f)
+                                                    isLeader -> accent.copy(alpha = 0.06f)
+                                                    else -> verde.quotedBg.copy(alpha = 0.55f)
+                                                },
+                                                border = if (selectedOption) {
+                                                    BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+                                                } else null,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(6.dp)
-                                                    .clip(RoundedCornerShape(3.dp)),
+                                                    .padding(vertical = 3.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onVotePoll(idx) }
+                                                    .testTag("poll_option_${message.id}_$idx"),
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        val checkIcon = when {
+                                                            allowMultiple && selectedOption -> Icons.Filled.CheckBox
+                                                            allowMultiple -> Icons.Filled.CheckBoxOutlineBlank
+                                                            selectedOption -> Icons.Filled.CheckCircle
+                                                            else -> Icons.Filled.RadioButtonUnchecked
+                                                        }
+                                                        Icon(
+                                                            imageVector = checkIcon,
+                                                            contentDescription = if (selectedOption) "Selected" else "Vote option",
+                                                            tint = if (selectedOption) accent else verde.textSecondary,
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
+                                                        Spacer(Modifier.width(8.dp))
+                                                        Text(
+                                                            text = opt,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = if (selectedOption || isLeader) FontWeight.SemiBold else FontWeight.Normal,
+                                                            color = verde.textPrimary,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        if (voterUids.isNotEmpty()) {
+                                                            Spacer(Modifier.width(6.dp))
+                                                            Row(
+                                                                horizontalArrangement = Arrangement.spacedBy((-6).dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                            ) {
+                                                                voterUids.take(3).forEach { vUid ->
+                                                                    val vProfile = pollPublicUsers.firstOrNull { it.userId == vUid }
+                                                                    val vName = vProfile?.displayName?.takeIf { it.isNotBlank() }
+                                                                        ?: pollMemberNames[vUid]?.takeIf { it.isNotBlank() }
+                                                                        ?: if (vUid == currentUserId) "You" else "M"
+                                                                    val vPhoto = if (vUid == currentUserId) vProfile?.photoUrl ?: selfPhotoUrl else vProfile?.photoUrl
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .size(18.dp)
+                                                                            .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                                                            .clip(CircleShape),
+                                                                    ) {
+                                                                        UserAvatar(name = vName, photoUrl = vPhoto, size = 18.dp)
+                                                                    }
+                                                                }
+                                                            }
+                                                            Spacer(Modifier.width(6.dp))
+                                                        }
+                                                        Text(
+                                                            text = if (totalVoterCount > 0) "$count ($pct%)" else "0",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = if (selectedOption) FontWeight.Bold else FontWeight.Medium,
+                                                            color = if (selectedOption) accent else verde.textSecondary,
+                                                        )
+                                                    }
+                                                    Spacer(Modifier.height(6.dp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(6.dp)
+                                                            .clip(RoundedCornerShape(3.dp))
+                                                            .background(verde.textSecondary.copy(alpha = 0.16f)),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth(animFrac)
+                                                                .height(6.dp)
+                                                                .clip(RoundedCornerShape(3.dp))
+                                                                .background(
+                                                                    if (selectedOption || isLeader) accent
+                                                                    else accent.copy(alpha = 0.55f)
+                                                                ),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Text(
+                                                text = when (totalVoterCount) {
+                                                    0 -> "No votes yet"
+                                                    1 -> "1 voter"
+                                                    else -> "$totalVoterCount voters"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = verde.textSecondary,
                                             )
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = accent.copy(alpha = 0.12f),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onViewPollVotes() }
+                                                    .testTag("poll_view_votes_${message.id}"),
+                                            ) {
+                                                Text(
+                                                    text = "View votes",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = accent,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }

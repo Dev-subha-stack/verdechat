@@ -76,6 +76,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -106,6 +107,7 @@ import com.example.data.ChatType
 import com.example.data.MediaHelper
 import com.example.data.MessageType
 import com.example.data.UserPublic
+import com.example.data.parsePollVoteIndices
 import com.example.ui.components.Base64Image
 import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.UserAvatar
@@ -673,46 +675,129 @@ fun SplitBillDialog(
 @Composable
 fun CreatePollDialog(
     onDismiss: () -> Unit,
-    onCreatePoll: (String, List<String>) -> Unit,
+    onCreatePoll: (question: String, options: List<String>, allowMultiple: Boolean) -> Unit,
 ) {
+    val verde = LocalVerdeColors.current
     var question by remember { mutableStateOf("") }
     val options = remember { mutableStateListOf("", "") }
+    var allowMultiple by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Create poll") },
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Poll,
+                    contentDescription = null,
+                    tint = verde.accent,
+                )
+                Text("Create poll", fontWeight = FontWeight.Bold)
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 OutlinedTextField(
                     value = question,
-                    onValueChange = { question = it },
+                    onValueChange = { if (it.length <= 300) question = it },
                     label = { Text("Ask question") },
-                    modifier = Modifier.fillMaxWidth().testTag("poll_question_input"),
+                    placeholder = { Text("e.g. Where should we meet?") },
+                    maxLines = 3,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("poll_question_input"),
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Options",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = verde.accent,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 options.forEachIndexed { idx, value ->
-                    OutlinedTextField(
-                        value = value,
-                        onValueChange = { options[idx] = it },
-                        label = { Text("Option ${idx + 1}") },
-                        singleLine = true,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (options.size < 5) {
-                    TextButton(onClick = { options.add("") }) {
-                        Text("+ Add option")
+                    ) {
+                        OutlinedTextField(
+                            value = value,
+                            onValueChange = { if (it.length <= 80) options[idx] = it },
+                            label = { Text("Option ${idx + 1}") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("poll_option_input_$idx"),
+                        )
+                        if (options.size > 2) {
+                            IconButton(
+                                onClick = { options.removeAt(idx) },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Remove option",
+                                    tint = verde.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
+                }
+                if (options.size < 10) {
+                    TextButton(
+                        onClick = { options.add("") },
+                        modifier = Modifier.testTag("poll_add_option_button"),
+                    ) {
+                        Text("+ Add option", color = verde.accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { allowMultiple = !allowMultiple }
+                        .padding(vertical = 4.dp)
+                        .testTag("poll_allow_multiple_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Allow multiple answers",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = verde.textPrimary,
+                        )
+                        Text(
+                            text = if (allowMultiple) "Members can pick more than one option" else "Members pick one option",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = verde.textSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = allowMultiple,
+                        onCheckedChange = { allowMultiple = it },
+                        modifier = Modifier.testTag("poll_allow_multiple_switch"),
+                    )
                 }
             }
         },
         confirmButton = {
-            val validOptions = options.map { it.trim() }.filter { it.isNotEmpty() }
-            TextButton(
-                onClick = { onCreatePoll(question.trim(), validOptions) },
+            val validOptions = options.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            Button(
+                onClick = { onCreatePoll(question.trim(), validOptions, allowMultiple) },
                 enabled = question.isNotBlank() && validOptions.size >= 2,
+                colors = ButtonDefaults.buttonColors(containerColor = verde.accent),
                 modifier = Modifier.testTag("poll_send_button"),
             ) {
-                Text("Send")
+                Text("Send poll")
             }
         },
         dismissButton = {
@@ -1785,6 +1870,157 @@ fun MessageInfoSheet(
                             tint = verde.textSecondary,
                             modifier = Modifier.size(16.dp),
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PollVotesSheet(
+    message: ChatMessage,
+    chat: ChatThread,
+    currentUserId: String,
+    publicUsers: List<UserPublic>,
+    selfPhotoUrl: String? = null,
+    onDismiss: () -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    val options = message.pollOptions.orEmpty()
+    val votes = message.pollVotes.orEmpty()
+    val parsedVotes = remember(votes) {
+        votes.mapValues { parsePollVoteIndices(it.value) }
+    }
+    val totalVoters = parsedVotes.count { it.value.isNotEmpty() }
+    val totalBallots = options.indices.sumOf { idx -> parsedVotes.values.count { idx in it } }.coerceAtLeast(1)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.testTag("poll_votes_sheet"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Poll,
+                    contentDescription = null,
+                    tint = verde.accent,
+                )
+                Text(
+                    text = "Poll details",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = verde.textPrimary,
+                )
+            }
+            Text(
+                text = message.pollQuestion ?: message.text,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = verde.textPrimary,
+            )
+            Text(
+                text = buildString {
+                    append(if (totalVoters == 1) "1 voter" else "$totalVoters voters")
+                    append(" • ")
+                    append(if (message.pollAllowMultiple) "Multiple answers allowed" else "Single choice")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = verde.textSecondary,
+            )
+
+            HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+
+            options.forEachIndexed { idx, opt ->
+                val voterUids = parsedVotes.filterValues { idx in it }.keys.toList()
+                val frac = if (totalVoters == 0) 0f else {
+                    if (message.pollAllowMultiple) voterUids.size.toFloat() / totalVoters.toFloat()
+                    else voterUids.size.toFloat() / totalBallots.toFloat()
+                }.coerceIn(0f, 1f)
+                val pct = (frac * 100f).toInt()
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = verde.chipUnselectedBg,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = opt,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = verde.textPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${voterUids.size} ($pct%)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = verde.accent,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(verde.textSecondary.copy(alpha = 0.16f)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(frac)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(verde.accent),
+                            )
+                        }
+                        if (voterUids.isEmpty()) {
+                            Text(
+                                text = "No votes yet",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = verde.textSecondary,
+                            )
+                        } else {
+                            voterUids.forEach { vUid ->
+                                val profile = publicUsers.firstOrNull { it.userId == vUid }
+                                val name = profile?.displayName?.takeIf { it.isNotBlank() }
+                                    ?: chat.memberNames[vUid]?.takeIf { it.isNotBlank() }
+                                    ?: if (vUid == currentUserId) "You" else "Member"
+                                val photo = if (vUid == currentUserId) profile?.photoUrl ?: selfPhotoUrl else profile?.photoUrl
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    UserAvatar(name = name, photoUrl = photo, size = 32.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = if (vUid == currentUserId) "$name (You)" else name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = verde.textPrimary,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

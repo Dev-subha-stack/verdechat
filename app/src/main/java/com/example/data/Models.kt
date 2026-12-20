@@ -232,6 +232,7 @@ data class ChatMessage(
     val pollQuestion: String? = null,
     val pollOptions: List<String>? = null,
     val pollVotes: Map<String, String>? = null,
+    val pollAllowMultiple: Boolean = false,
     val locationName: String? = null,
     val latitude: Double? = null,
     val longitude: Double? = null,
@@ -247,13 +248,56 @@ data class ChatMessage(
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
+fun parsePollVoteIndices(raw: String?): Set<Int> {
+    if (raw.isNullOrBlank()) return emptySet()
+    return raw.split(',')
+        .mapNotNull { it.trim().toIntOrNull() }
+        .filter { it >= 0 }
+        .toSet()
+}
+
+fun togglePollVoteMap(
+    currentVotes: Map<String, String>?,
+    uid: String,
+    optionIndex: Int,
+    allowMultiple: Boolean,
+): Map<String, String> {
+    val updated = (currentVotes ?: emptyMap()).toMutableMap()
+    val currentSet = parsePollVoteIndices(updated[uid])
+    if (allowMultiple) {
+        val nextSet = if (optionIndex in currentSet) currentSet - optionIndex else currentSet + optionIndex
+        if (nextSet.isEmpty()) updated.remove(uid)
+        else updated[uid] = nextSet.sorted().joinToString(",")
+    } else {
+        if (optionIndex in currentSet && currentSet.size == 1) {
+            updated.remove(uid)
+        } else {
+            updated[uid] = optionIndex.toString()
+        }
+    }
+    return updated
+}
+
+@Keep
+@IgnoreExtraProperties
 data class ScheduledMessageItem(
-    val id: String,
-    val chatId: String,
-    val text: String,
-    val sendAtMillis: Long,
+    @DocumentId val id: String = "",
+    val chatId: String = "",
+    val text: String = "",
+    val sendAtMillis: Long = 0L,
     val burnAfterRead: Boolean = false,
     val effect: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CustomChatList(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val chatIds: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
 @Keep
@@ -272,6 +316,8 @@ data class StatusUpdate(
     val songArtist: String? = null,
     val songDurationSec: Long? = null,
     val visibility: String = "PUBLIC",
+    val audienceMode: String = "ALL",
+    val allowedUids: List<String> = emptyList(),
     val viewedBy: List<String> = emptyList(),
     val viewerTimestamps: Map<String, Long> = emptyMap(),
     val reactions: Map<String, String> = emptyMap(),

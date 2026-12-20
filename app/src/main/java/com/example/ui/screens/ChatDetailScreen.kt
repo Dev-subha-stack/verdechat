@@ -83,6 +83,8 @@ import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.GifBox
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
@@ -128,9 +130,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -222,7 +226,7 @@ fun ChatDetailScreen(
     onSendVideo: (String, String, Long, ChatMessage?) -> Unit = { _, _, _, _ -> },
     onSendVoiceNote: (String?, Long, List<Long>, ChatMessage?) -> Unit,
     onDownloadMedia: (ChatMessage) -> Unit = {},
-    onSendPoll: (String, List<String>) -> Unit,
+    onSendPoll: (String, List<String>, Boolean) -> Unit,
     onSendLocation: (String, Double, Double) -> Unit,
     onSendDocument: (String) -> Unit,
     onSendSplitBill: (String, Double) -> Unit,
@@ -267,6 +271,7 @@ fun ChatDetailScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
     val verde = LocalVerdeColors.current
 
     val inputState = remember(chat.id) { TextFieldState() }
@@ -295,8 +300,10 @@ fun ChatDetailScreen(
     var showMoreMenu by remember { mutableStateOf(false) }
     var showSelectionMoreMenu by remember { mutableStateOf(false) }
     var showMessageInfoTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var showPollVotesTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var inChatSearchOpen by remember { mutableStateOf(false) }
     var inChatQuery by remember { mutableStateOf("") }
+    var activeSearchMatchPos by remember { mutableIntStateOf(0) }
     var micNotice by remember { mutableStateOf<String?>(null) }
     var pendingMediaUri by remember(chat.id) { mutableStateOf<Uri?>(null) }
     var pendingMediaIsVideo by remember(chat.id) { mutableStateOf(false) }
@@ -521,15 +528,42 @@ fun ChatDetailScreen(
             }
         }
     }
-    val filteredMessages = remember(nonExpiredMessages, inChatQuery) {
+    val filteredMessages = nonExpiredMessages
+    val searchMatchIds = remember(nonExpiredMessages, inChatQuery) {
         val q = inChatQuery.trim().lowercase()
-        if (q.isEmpty()) nonExpiredMessages else nonExpiredMessages.filter { it.text.lowercase().contains(q) }
+        if (q.isEmpty()) emptyList()
+        else nonExpiredMessages.filter {
+            !it.deletedForEveryone &&
+                (it.text.lowercase().contains(q) ||
+                    it.senderName.lowercase().contains(q) ||
+                    it.pollQuestion?.lowercase()?.contains(q) == true)
+        }.map { it.id }
     }
+    val searchMatchIdSet = remember(searchMatchIds) { searchMatchIds.toSet() }
+    val activeSearchMatchId = searchMatchIds.getOrNull(activeSearchMatchPos)
     val listState = rememberLazyListState()
     val someoneTyping = chat.typingUids.any { it != currentUserId }
 
+    LaunchedEffect(searchMatchIds) {
+        if (searchMatchIds.isNotEmpty()) {
+            activeSearchMatchPos = searchMatchIds.lastIndex
+        } else {
+            activeSearchMatchPos = 0
+        }
+    }
+
+    LaunchedEffect(activeSearchMatchId, inChatSearchOpen) {
+        if (inChatSearchOpen && activeSearchMatchId != null) {
+            val idx = filteredMessages.indexOfFirst { it.id == activeSearchMatchId }
+            if (idx >= 0) {
+                val headerOffset = 1 + if (chat.disappearingSeconds > 0L) 1 else 0
+                listState.animateScrollToItem(idx + headerOffset)
+            }
+        }
+    }
+
     LaunchedEffect(filteredMessages.size, someoneTyping) {
-        if (filteredMessages.isNotEmpty() || someoneTyping) {
+        if (!inChatSearchOpen && (filteredMessages.isNotEmpty() || someoneTyping)) {
             val totalItems = listState.layoutInfo.totalItemsCount
             val targetIdx = if (totalItems > 0) totalItems - 1 else filteredMessages.size
             listState.animateScrollToItem(targetIdx)
@@ -895,10 +929,49 @@ fun ChatDetailScreen(
                                     }
                                 }
                             }
-                            IconButton(onClick = {
-                                inChatQuery = ""
-                                inChatSearchOpen = false
-                            }) {
+                            if (inChatQuery.isNotBlank()) {
+                                Text(
+                                    text = if (searchMatchIds.isEmpty()) "0 / 0" else "${activeSearchMatchPos + 1} / ${searchMatchIds.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (searchMatchIds.isEmpty()) MaterialTheme.colorScheme.error else verde.textSecondary,
+                                    modifier = Modifier
+                                        .padding(horizontal = 6.dp)
+                                        .testTag("in_chat_search_counter"),
+                                )
+                                IconButton(
+                                    onClick = {
+                                        if (searchMatchIds.isNotEmpty()) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeSearchMatchPos = if (activeSearchMatchPos > 0) activeSearchMatchPos - 1 else searchMatchIds.lastIndex
+                                        }
+                                    },
+                                    enabled = searchMatchIds.isNotEmpty(),
+                                    modifier = Modifier.testTag("in_chat_search_prev"),
+                                ) {
+                                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous match")
+                                }
+                                IconButton(
+                                    onClick = {
+                                        if (searchMatchIds.isNotEmpty()) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activeSearchMatchPos = if (activeSearchMatchPos < searchMatchIds.lastIndex) activeSearchMatchPos + 1 else 0
+                                        }
+                                    },
+                                    enabled = searchMatchIds.isNotEmpty(),
+                                    modifier = Modifier.testTag("in_chat_search_next"),
+                                ) {
+                                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next match")
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    inChatQuery = ""
+                                    activeSearchMatchPos = 0
+                                    inChatSearchOpen = false
+                                },
+                                modifier = Modifier.testTag("in_chat_search_close"),
+                            ) {
                                 Icon(Icons.Filled.Close, contentDescription = "Close in-chat search")
                             }
                         }
@@ -1155,13 +1228,21 @@ fun ChatDetailScreen(
                                                 else -> 1.0f
                                             }
                                             if (playingMsgId == msg.id) {
-                                                audioPlayer.play(msg.mediaData, audioSpeed) {
-                                                    playingMsgId = null
-                                                }
+                                                audioPlayer.setSpeed(audioSpeed)
                                             }
                                         },
-                                        onVotePoll = { optIdx -> onVotePoll(msg, optIdx) },
-                                        onTapReactionPill = { emoji -> onToggleReaction(msg, emoji) },
+                                        onVotePoll = { optIdx ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onVotePoll(msg, optIdx)
+                                        },
+                                        onViewPollVotes = { showPollVotesTarget = msg },
+                                        pollMemberNames = chat.memberNames,
+                                        pollPublicUsers = publicUsers,
+                                        selfPhotoUrl = selfPhotoUrl,
+                                        onTapReactionPill = { emoji ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onToggleReaction(msg, emoji)
+                                        },
                                         onToggleSplitPaid = { onToggleSplitPaid(msg) },
                                         onTriggerBurnDelete = { onDeleteForEveryone(msg.id) },
                                         onReplayEffect = { effectName ->
@@ -1170,6 +1251,7 @@ fun ChatDetailScreen(
                                         },
                                         quickReactionEmojis = quickReactions,
                                         onQuickReact = { emoji ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onToggleReaction(msg, emoji)
                                             selectedMessageIds = emptySet()
                                         },
@@ -1177,6 +1259,8 @@ fun ChatDetailScreen(
                                             moreReactionTarget = msg
                                             selectedMessageIds = emptySet()
                                         },
+                                        isSearchMatch = msg.id in searchMatchIdSet,
+                                        isActiveSearchMatch = msg.id == activeSearchMatchId,
                                     )
                                 }
 
@@ -1798,6 +1882,7 @@ fun ChatDetailScreen(
                                             .pressScale()
                                             .clip(CircleShape)
                                             .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 val editMsg = editingTarget
                                                 if (editMsg != null) {
                                                     onEditMessage(editMsg.id, inputText)
@@ -1853,6 +1938,7 @@ fun ChatDetailScreen(
                                                     }
 
                                                     val downTimeMs = System.currentTimeMillis()
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     startRecording(false)
                                                     while (true) {
                                                         val event = awaitPointerEvent()
@@ -1863,10 +1949,12 @@ fun ChatDetailScreen(
                                                                 val heldMs = System.currentTimeMillis() - downTimeMs
                                                                 if (heldMs < 350L && holdDragX > -40f) {
                                                                     // Quick tap: lock hands-free so user can record & inspect waveform
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                                     isRecordingLocked = true
                                                                     holdDragX = 0f
                                                                     holdDragY = 0f
                                                                 } else {
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                                     finishAndSendVoiceNote()
                                                                 }
                                                             }
@@ -1875,10 +1963,12 @@ fun ChatDetailScreen(
                                                         holdDragX = (change.position.x - down.position.x).coerceAtMost(0f)
                                                         holdDragY = (change.position.y - down.position.y).coerceAtMost(0f)
                                                         if (holdDragX < -180f) {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                             cancelRecording()
                                                             break
                                                         }
                                                         if (holdDragY < -140f) {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                             isRecordingLocked = true
                                                             holdDragX = 0f
                                                             holdDragY = 0f
@@ -2106,10 +2196,22 @@ fun ChatDetailScreen(
     if (showPollDialog) {
         CreatePollDialog(
             onDismiss = { showPollDialog = false },
-            onCreatePoll = { q, opts ->
+            onCreatePoll = { q, opts, allowMultiple ->
                 showPollDialog = false
-                onSendPoll(q, opts)
+                onSendPoll(q, opts, allowMultiple)
             },
+        )
+    }
+
+    showPollVotesTarget?.let { target ->
+        val latestMsg = nonExpiredMessages.firstOrNull { it.id == target.id } ?: target
+        PollVotesSheet(
+            message = latestMsg,
+            chat = chat,
+            currentUserId = currentUserId,
+            publicUsers = publicUsers,
+            selfPhotoUrl = selfPhotoUrl,
+            onDismiss = { showPollVotesTarget = null },
         )
     }
 

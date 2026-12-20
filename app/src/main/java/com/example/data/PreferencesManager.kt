@@ -26,6 +26,8 @@ class PreferencesManager(private val context: Context) {
     private val appLockEnabledKey = booleanPreferencesKey("app_lock_enabled")
     private val appLockPinHashKey = stringPreferencesKey("app_lock_pin_hash")
     private val appLockUseBiometricKey = booleanPreferencesKey("app_lock_use_biometric")
+    private val musicCountryCodeKey = stringPreferencesKey("music_country_code")
+    private val backgroundNotificationsEnabledKey = booleanPreferencesKey("background_notifications_enabled")
 
     val themePreference: Flow<ThemePreference> = context.verdeDataStore.data.map { prefs ->
         ThemePreference.fromRaw(prefs[themeKey])
@@ -65,6 +67,14 @@ class PreferencesManager(private val context: Context) {
 
     val appLockUseBiometric: Flow<Boolean> = context.verdeDataStore.data.map { prefs ->
         prefs[appLockUseBiometricKey] ?: false
+    }
+
+    val musicCountryCode: Flow<String?> = context.verdeDataStore.data.map { prefs ->
+        prefs[musicCountryCodeKey]?.takeIf { it.length == 2 }
+    }
+
+    val backgroundNotificationsEnabled: Flow<Boolean> = context.verdeDataStore.data.map { prefs ->
+        prefs[backgroundNotificationsEnabledKey] ?: true
     }
 
     val chatWallpapers: Flow<Map<String, String>> = context.verdeDataStore.data.map { prefs ->
@@ -136,6 +146,21 @@ class PreferencesManager(private val context: Context) {
             prefs.remove(appLockPinHashKey)
             prefs[appLockUseBiometricKey] = false
         }
+    }
+
+    suspend fun setMusicCountryCode(code: String?) {
+        context.verdeDataStore.edit { prefs ->
+            val clean = code?.trim()?.uppercase()
+            if (clean.isNullOrBlank() || clean.length != 2) {
+                prefs.remove(musicCountryCodeKey)
+            } else {
+                prefs[musicCountryCodeKey] = clean
+            }
+        }
+    }
+
+    suspend fun setBackgroundNotificationsEnabled(enabled: Boolean) {
+        context.verdeDataStore.edit { it[backgroundNotificationsEnabledKey] = enabled }
     }
 
     suspend fun markMediaDownloaded(messageId: String) {

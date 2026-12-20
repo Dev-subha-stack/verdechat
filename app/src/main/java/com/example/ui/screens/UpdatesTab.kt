@@ -68,13 +68,17 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GifBox
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -287,7 +291,15 @@ fun UpdatesTab(
     publicUsers: List<UserPublic> = emptyList(),
     statusesState: UiState<List<StatusUpdate>>,
     channelsState: UiState<List<Channel>>,
-    onPostStatus: (StatusType, String, Long, String?, MediaHelper.AudioTrackInfo?) -> Unit,
+    onPostStatus: (
+        StatusType,
+        String,
+        Long,
+        String?,
+        MediaHelper.AudioTrackInfo?,
+        String,
+        List<String>,
+    ) -> Unit,
     onMarkStatusViewed: (StatusUpdate) -> Unit,
     onReactToStatus: (StatusUpdate, String) -> Unit = { _, _ -> },
     onReplyToStatus: (StatusUpdate, String) -> Unit = { _, _ -> },
@@ -301,6 +313,7 @@ fun UpdatesTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val verde = LocalVerdeColors.current
+    val haptic = LocalHapticFeedback.current
 
     var showTextStatusComposer by remember { mutableStateOf(false) }
     var showPhotoSourceSheet by remember { mutableStateOf(false) }
@@ -311,6 +324,9 @@ fun UpdatesTab(
     var activeStatusAuthorId by remember { mutableStateOf<String?>(null) }
     var showCreateChannelDialog by remember { mutableStateOf(false) }
     var activeChannel by remember { mutableStateOf<Channel?>(null) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+    var statusAudienceMode by remember { mutableStateOf("ALL") }
+    var statusAudienceUids by remember { mutableStateOf<List<String>>(emptyList()) }
 
     val photoStatusPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -325,7 +341,14 @@ fun UpdatesTab(
         onError = onNotice,
     )
 
-    val statuses = (statusesState as? UiState.Success)?.data ?: emptyList()
+    val rawStatuses = (statusesState as? UiState.Success)?.data ?: emptyList()
+    val statuses = remember(rawStatuses, currentUserId) {
+        rawStatuses.filter { st ->
+            st.authorId == currentUserId ||
+                st.visibility == "PUBLIC" ||
+                currentUserId in st.allowedUids
+        }
+    }
     val channels = (channelsState as? UiState.Success)?.data ?: emptyList()
     val myStatuses = statuses.filter { it.authorId == currentUserId }
     val groupedPeerStatuses = statuses
@@ -333,6 +356,12 @@ fun UpdatesTab(
         .groupBy { it.authorId }
         .values
         .toList()
+
+    val privacyLabel = when (statusAudienceMode) {
+        "ONLY" -> "Only (${statusAudienceUids.size})"
+        "EXCEPT" -> "Except (${statusAudienceUids.size})"
+        else -> "Everyone"
+    }
 
     // Always resolve active status group from live Firestore snapshot so viewer counts stay real-time
     val activeStatusGroup = activeStatusAuthorId?.let { authorId ->
@@ -354,6 +383,41 @@ fun UpdatesTab(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 21.sp,
                     )
+                },
+                actions = {
+                    Surface(
+                        color = if (statusAudienceMode == "ALL") verde.chipUnselectedBg else verde.chipSelectedBg,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .padding(end = 12.dp)
+                            .minimumInteractiveComponentSize()
+                            .pressScale(0.95f)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showPrivacyDialog = true
+                            }
+                            .testTag("status_privacy_button"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (statusAudienceMode == "ALL") Icons.Filled.People else Icons.Filled.Lock,
+                                contentDescription = "Status privacy",
+                                tint = if (statusAudienceMode == "ALL") verde.textSecondary else verde.chipSelectedText,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = privacyLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (statusAudienceMode == "ALL") verde.textSecondary else verde.chipSelectedText,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
                 },
             )
         },
@@ -467,6 +531,24 @@ fun UpdatesTab(
                                         Icon(
                                             imageVector = Icons.Filled.MusicNote,
                                             contentDescription = "Contains song",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(11.dp),
+                                        )
+                                    }
+                                }
+                                if (myStatuses.any { it.visibility != "PUBLIC" || it.audienceMode != "ALL" }) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(verde.accent)
+                                            .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Lock,
+                                            contentDescription = "Custom audience privacy",
                                             tint = Color.White,
                                             modifier = Modifier.size(11.dp),
                                         )
@@ -720,6 +802,8 @@ fun UpdatesTab(
                     0xFF0B141AL,
                     gifSource,
                     song,
+                    statusAudienceMode,
+                    statusAudienceUids,
                 )
                 pendingStatusGifSource = null
             },
@@ -756,6 +840,8 @@ fun UpdatesTab(
                             0xFF0B141AL,
                             encoded,
                             song,
+                            statusAudienceMode,
+                            statusAudienceUids,
                         )
                         pendingStatusPhotoUri = null
                     } else {
@@ -772,9 +858,30 @@ fun UpdatesTab(
             onDismiss = { showTextStatusComposer = false },
             onPost = { text, bgHex, song ->
                 showTextStatusComposer = false
-                onPostStatus(StatusType.TEXT, text, bgHex, null, song)
+                onPostStatus(StatusType.TEXT, text, bgHex, null, song, statusAudienceMode, statusAudienceUids)
             },
             onNotice = onNotice,
+        )
+    }
+
+    if (showPrivacyDialog) {
+        StatusPrivacyDialog(
+            currentMode = statusAudienceMode,
+            currentSelectedUids = statusAudienceUids,
+            availableUsers = publicUsers.filter { it.userId != currentUserId },
+            onDismiss = { showPrivacyDialog = false },
+            onSave = { mode, uids ->
+                statusAudienceMode = mode
+                statusAudienceUids = uids
+                showPrivacyDialog = false
+                onNotice(
+                    when (mode) {
+                        "ONLY" -> "Next status will be shared with ${uids.size} selected contact(s)"
+                        "EXCEPT" -> "Next status will be hidden from ${uids.size} contact(s)"
+                        else -> "Next status will be visible to everyone"
+                    }
+                )
+            },
         )
     }
 
@@ -2104,4 +2211,123 @@ private fun ChannelPostsSheet(
             Spacer(Modifier.height(16.dp))
         }
     }
+}
+
+@Composable
+private fun StatusPrivacyDialog(
+    currentMode: String,
+    currentSelectedUids: List<String>,
+    availableUsers: List<UserPublic>,
+    onDismiss: () -> Unit,
+    onSave: (mode: String, selectedUids: List<String>) -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    var mode by remember(currentMode) { mutableStateOf(currentMode) }
+    val selected = remember(currentMode, currentSelectedUids) {
+        mutableStateListOf<String>().apply { addAll(currentSelectedUids) }
+    }
+
+    val options = listOf(
+        Triple("ALL", "Everyone", "All VerdeChat contacts can view your status"),
+        Triple("ONLY", "Only share with...", "Only selected people can view your status"),
+        Triple("EXCEPT", "Hide from...", "Everyone except selected people can view"),
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.Lock, contentDescription = null, tint = verde.accent)
+                Text("Status privacy", fontWeight = FontWeight.SemiBold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                options.forEach { (key, title, subtitle) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { mode = key }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = mode == key,
+                            onClick = { mode = key },
+                            modifier = Modifier.testTag("status_privacy_mode_${key.lowercase()}"),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = verde.textSecondary)
+                        }
+                    }
+                }
+                if (mode != "ALL") {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (mode == "ONLY") "Select allowed contacts (${selected.size})"
+                        else "Select excluded contacts (${selected.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = verde.accent,
+                    )
+                    if (availableUsers.isEmpty()) {
+                        Text(
+                            text = "No contacts available yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = verde.textSecondary,
+                        )
+                    } else {
+                        LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
+                            items(availableUsers, key = { it.userId }) { user ->
+                                val isChecked = user.userId in selected
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (isChecked) selected.remove(user.userId)
+                                            else selected.add(user.userId)
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { checked ->
+                                            if (checked && user.userId !in selected) selected.add(user.userId)
+                                            else if (!checked) selected.remove(user.userId)
+                                        },
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    UserAvatar(name = user.displayName, photoUrl = user.photoUrl, size = 32.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = user.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(mode, if (mode == "ALL") emptyList() else selected.toList()) },
+                modifier = Modifier.testTag("save_status_privacy_button"),
+            ) {
+                Text("Done")
+            }
+        },
+    )
 }

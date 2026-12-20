@@ -16,6 +16,7 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -218,24 +219,41 @@ class MessagingRepository(
         )
     }
 
-    fun observeStatuses(): Flow<List<StatusUpdate>> = flow {
-        requireUserId()
+    fun observeStatuses(uid: String? = auth.currentUser?.uid): Flow<List<StatusUpdate>> = flow {
+        val currentUid = requireUserId()
+        val effectiveUid = uid?.takeIf { it.isNotBlank() } ?: currentUid
         val path = "statuses"
         val twentyFourHoursMs = 86_400_000L
+
+        val publicFlow = db.collection("statuses")
+            .whereEqualTo("visibility", "PUBLIC")
+            .snapshots()
+            .map { it.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .wrapFirestoreFlow(path)
+
+        val sharedFlow = db.collection("statuses")
+            .whereArrayContains("allowedUids", effectiveUid)
+            .snapshots()
+            .map { it.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .catch { emit(emptyList()) }
+
+        val ownFlow = db.collection("statuses")
+            .whereEqualTo("authorId", effectiveUid)
+            .snapshots()
+            .map { it.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .catch { emit(emptyList()) }
+
         emitAll(
-            db.collection("statuses")
-                .whereEqualTo("visibility", "PUBLIC")
-                .snapshots()
-                .map { snap ->
-                    val cutoffMs = System.currentTimeMillis() - twentyFourHoursMs
-                    snap.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .filter { st ->
-                            val createdMs = st.createdAt?.toDate()?.time ?: return@filter true
-                            createdMs >= cutoffMs
-                        }
-                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-                }
-                .wrapFirestoreFlow(path)
+            combine(publicFlow, sharedFlow, ownFlow) { pub, shared, own ->
+                val cutoffMs = System.currentTimeMillis() - twentyFourHoursMs
+                (pub + shared + own)
+                    .distinctBy { it.id }
+                    .filter { st ->
+                        val createdMs = st.createdAt?.toDate()?.time ?: return@filter true
+                        createdMs >= cutoffMs
+                    }
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
         )
     }
 
@@ -426,6 +444,7 @@ class MessagingRepository(
         replyTo: ChatMessage? = null,
         pollQuestion: String? = null,
         pollOptions: List<String>? = null,
+        pollAllowMultiple: Boolean = false,
         locationName: String? = null,
         latitude: Double? = null,
         longitude: Double? = null,
@@ -475,6 +494,7 @@ class MessagingRepository(
                 "pollQuestion" to pollQuestion?.trim()?.take(300),
                 "pollOptions" to pollOptions?.map { it.trim().take(80) }?.filter { it.isNotEmpty() }?.take(10),
                 "pollVotes" to if (messageType == MessageType.POLL) emptyMap<String, String>() else null,
+                "pollAllowMultiple" to if (messageType == MessageType.POLL) pollAllowMultiple else null,
                 "locationName" to locationName?.trim()?.take(200),
                 "latitude" to latitude,
                 "longitude" to longitude,
@@ -579,14 +599,31 @@ class MessagingRepository(
         val path = "chats/$chatId/messages/${message.id}"
         return try {
             val uid = requireUserId()
-            val updatedVotes = (message.pollVotes ?: emptyMap()).toMutableMap()
-            updatedVotes[uid] = optionIndex.toString()
-            db.document(path).update(
-                mapOf(
-                    "pollVotes" to updatedVotes,
-                    "updatedAt" to FieldValue.serverTimestamp(),
+            val msgRef = db.document(path)
+            db.runTransaction { txn ->
+                val snap = txn.get(msgRef)
+                if (!snap.exists()) return@runTransaction
+                val rawVotes = snap.get("pollVotes") as? Map<*, *>
+                val currentVotes = buildMap {
+                    rawVotes?.forEach { (k, v) ->
+                        if (k is String && v is String) put(k, v)
+                    }
+                }
+                val allowMultiple = snap.getBoolean("pollAllowMultiple") ?: message.pollAllowMultiple
+                val updatedVotes = togglePollVoteMap(
+                    currentVotes = currentVotes,
+                    uid = uid,
+                    optionIndex = optionIndex,
+                    allowMultiple = allowMultiple,
                 )
-            ).await()
+                txn.update(
+                    msgRef,
+                    mapOf(
+                        "pollVotes" to updatedVotes,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -661,6 +698,7 @@ class MessagingRepository(
                     "pollQuestion" to FieldValue.delete(),
                     "pollOptions" to FieldValue.delete(),
                     "pollVotes" to FieldValue.delete(),
+                    "pollAllowMultiple" to FieldValue.delete(),
                     "locationName" to FieldValue.delete(),
                     "latitude" to FieldValue.delete(),
                     "longitude" to FieldValue.delete(),
@@ -1116,6 +1154,8 @@ class MessagingRepository(
         songTitle: String? = null,
         songArtist: String? = null,
         songDurationSec: Long? = null,
+        audienceMode: String = "ALL",
+        allowedUids: List<String> = emptyList(),
     ): Result<Unit> {
         val statusId = "st_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val path = "statuses/$statusId"
@@ -1127,6 +1167,13 @@ class MessagingRepository(
             require(mediaLen + songLen <= 895_000) { "Status photo and song exceed cloud size limit. Please pick a shorter song clip." }
             val safeAvatarUrl = authorPhotoUrl?.take(245_000)?.takeIf {
                 it.length + mediaLen + songLen <= 920_000
+            }
+            val cleanMode = if (audienceMode in listOf("ALL", "ONLY", "EXCEPT")) audienceMode else "ALL"
+            val visibility = if (cleanMode == "ALL") "PUBLIC" else "PRIVATE"
+            val cleanAllowed = if (cleanMode == "ALL") {
+                emptyList()
+            } else {
+                (allowedUids.filter { it.isNotBlank() } + uid).distinct().take(200)
             }
             val payload = mapOf(
                 "authorId" to uid,
@@ -1140,7 +1187,9 @@ class MessagingRepository(
                 "songTitle" to songTitle?.trim()?.take(100)?.takeIf { it.isNotEmpty() },
                 "songArtist" to songArtist?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
                 "songDurationSec" to songDurationSec?.coerceIn(0L, 600L),
-                "visibility" to "PUBLIC",
+                "visibility" to visibility,
+                "audienceMode" to cleanMode,
+                "allowedUids" to cleanAllowed,
                 "viewedBy" to emptyList<String>(),
                 "viewerTimestamps" to emptyMap<String, Long>(),
                 "reactions" to emptyMap<String, String>(),
@@ -1621,6 +1670,175 @@ class MessagingRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
+        }
+    }
+
+    fun observeScheduledMessages(uid: String): Flow<List<ScheduledMessageItem>> = flow {
+        val current = requireUserId()
+        check(current == uid) { "Cross-user scheduled messages query forbidden" }
+        val path = "users/$uid/scheduled_messages"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ScheduledMessageItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.sendAtMillis }
+                }
+                .wrapFirestoreFlow(path)
+        )
+    }
+
+    suspend fun saveScheduledMessage(
+        chatId: String,
+        text: String,
+        sendAtMillis: Long,
+        burnAfterRead: Boolean,
+        effect: String?,
+    ): Result<ScheduledMessageItem> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val id = "sched_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "users/$uid/scheduled_messages/$id"
+        return try {
+            val cleanText = text.trim().take(4000)
+            require(cleanText.isNotEmpty()) { "Message cannot be empty" }
+            val payload = mutableMapOf<String, Any>(
+                "chatId" to chatId.take(128),
+                "text" to cleanText,
+                "sendAtMillis" to sendAtMillis.coerceAtLeast(1L),
+                "burnAfterRead" to burnAfterRead,
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            effect?.trim()?.take(30)?.takeIf { it.isNotEmpty() }?.let {
+                payload["effect"] = it
+            }
+            db.document(path).set(payload).await()
+            Result.success(
+                ScheduledMessageItem(
+                    id = id,
+                    chatId = chatId,
+                    text = cleanText,
+                    sendAtMillis = sendAtMillis,
+                    burnAfterRead = burnAfterRead,
+                    effect = effect?.takeIf { it.isNotBlank() },
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteScheduledMessage(id: String): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid/scheduled_messages/$id"
+        return try {
+            db.document(path).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeChatLists(uid: String): Flow<List<CustomChatList>> = flow {
+        val current = requireUserId()
+        check(current == uid) { "Cross-user chat lists query forbidden" }
+        val path = "users/$uid/chat_lists"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(CustomChatList::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .wrapFirestoreFlow(path)
+        )
+    }
+
+    suspend fun saveChatList(
+        listId: String?,
+        name: String,
+        chatIds: List<String>,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanName = name.trim().take(40)
+        if (cleanName.isEmpty()) return Result.failure(IllegalArgumentException("List name cannot be empty"))
+        val cleanChats = chatIds.filter { it.isNotBlank() }.distinct().take(100)
+        val isNew = listId.isNullOrBlank()
+        val id = listId?.takeIf { it.isNotBlank() } ?: "list_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "users/$uid/chat_lists/$id"
+        return try {
+            if (isNew) {
+                db.document(path).set(
+                    mapOf(
+                        "name" to cleanName,
+                        "chatIds" to cleanChats,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            } else {
+                db.document(path).update(
+                    mapOf(
+                        "name" to cleanName,
+                        "chatIds" to cleanChats,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (isNew) OperationType.CREATE else OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteChatList(listId: String): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid/chat_lists/$listId"
+        return try {
+            db.document(path).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun getCallSession(sessionId: String): CallSession? {
+        val path = "call_sessions/$sessionId"
+        return try {
+            requireUserId()
+            db.document(path).get().await().toObject(CallSession::class.java)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("MessagingRepo", "Failed to load call session $sessionId", e)
+            null
         }
     }
 }

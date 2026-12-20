@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CameraAlt
@@ -114,9 +115,12 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.CustomChatList
 import com.example.data.MediaHelper
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
@@ -170,11 +174,18 @@ fun ChatsTab(
     onOpenSettings: () -> Unit,
     onQuickCameraClick: () -> Unit,
     isChatUnread: (ChatThread) -> Boolean = { it.isUnreadFor(currentUserId) },
+    customLists: List<CustomChatList> = emptyList(),
+    onSaveChatList: (listId: String?, name: String, chatIds: List<String>) -> Unit = { _, _, _ -> },
+    onDeleteChatList: (listId: String, name: String) -> Unit = { _, _ -> },
 ) {
     val verde = LocalVerdeColors.current
+    val haptic = LocalHapticFeedback.current
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(ChatFilter.ALL) }
+    var activeCustomListId by remember { mutableStateOf<String?>(null) }
+    var showManageListDialog by remember { mutableStateOf(false) }
+    var editingList by remember { mutableStateOf<CustomChatList?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showNewChatSheet by remember { mutableStateOf(false) }
     var showNewGroupDialog by remember { mutableStateOf(false) }
@@ -183,6 +194,9 @@ fun ChatsTab(
 
     val allChats = (chatsState as? UiState.Success)?.data ?: emptyList()
     val publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList()
+    val activeCustomList = remember(customLists, activeCustomListId) {
+        activeCustomListId?.let { id -> customLists.firstOrNull { it.id == id } }
+    }
     val archivedChats = remember(allChats, currentUserId, searchQuery) {
         val q = searchQuery.trim().lowercase()
         allChats.filter { chat ->
@@ -194,15 +208,19 @@ fun ChatsTab(
     }
     val archivedCount = allChats.count { currentUserId in it.archivedBy }
 
-    val filteredChats = remember(allChats, activeFilter, searchQuery, currentUserId, isChatUnread) {
+    val filteredChats = remember(allChats, activeFilter, activeCustomList, searchQuery, currentUserId, isChatUnread) {
         allChats.filter { chat ->
             val isArchived = currentUserId in chat.archivedBy
-            val matchesFilter = when (activeFilter) {
-                ChatFilter.ALL -> !isArchived
-                ChatFilter.UNREAD -> !isArchived && isChatUnread(chat)
-                ChatFilter.FAVORITES -> !isArchived && (currentUserId in chat.favoritedBy)
-                ChatFilter.GROUPS -> !isArchived && ChatType.fromRaw(chat.chatType) != ChatType.DIRECT
-                ChatFilter.ARCHIVED -> isArchived
+            val matchesFilter = if (activeCustomList != null) {
+                !isArchived && chat.id in activeCustomList.chatIds
+            } else {
+                when (activeFilter) {
+                    ChatFilter.ALL -> !isArchived
+                    ChatFilter.UNREAD -> !isArchived && isChatUnread(chat)
+                    ChatFilter.FAVORITES -> !isArchived && (currentUserId in chat.favoritedBy)
+                    ChatFilter.GROUPS -> !isArchived && ChatType.fromRaw(chat.chatType) != ChatType.DIRECT
+                    ChatFilter.ARCHIVED -> isArchived
+                }
             }
             val q = searchQuery.trim().lowercase()
             val matchesQuery = q.isEmpty() ||
@@ -361,14 +379,18 @@ fun ChatsTab(
             ) {
                 ChatFilter.entries.forEach { filter ->
                     if (filter == ChatFilter.ARCHIVED && archivedCount == 0) return@forEach
-                    val selected = activeFilter == filter
+                    val selected = activeCustomList == null && activeFilter == filter
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .pressScale(0.95f)
                             .clip(RoundedCornerShape(18.dp))
-                            .clickable { activeFilter = filter }
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                activeCustomListId = null
+                                activeFilter = filter
+                            }
                             .padding(vertical = 7.dp)
                             .testTag("filter_chip_${filter.name.lowercase()}"),
                     ) {
@@ -388,6 +410,81 @@ fun ChatsTab(
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 )
                             }
+                        }
+                    }
+                }
+                customLists.forEach { list ->
+                    val selected = activeCustomList?.id == list.id
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .pressScale(0.95f)
+                            .clip(RoundedCornerShape(18.dp))
+                            .combinedClickable(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    activeCustomListId = list.id
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    editingList = list
+                                    showManageListDialog = true
+                                },
+                            )
+                            .padding(vertical = 7.dp)
+                            .testTag("custom_list_chip_${list.id}"),
+                    ) {
+                        Surface(
+                            color = if (selected) verde.chipSelectedBg else verde.chipUnselectedBg,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.height(34.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            ) {
+                                Text(
+                                    text = list.name,
+                                    color = if (selected) verde.chipSelectedText else verde.textSecondary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .pressScale(0.93f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            editingList = null
+                            showManageListDialog = true
+                        }
+                        .padding(vertical = 7.dp)
+                        .testTag("add_custom_list_chip"),
+                ) {
+                    Surface(
+                        color = verde.chipUnselectedBg,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.height(34.dp),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "Create custom chat list",
+                                tint = verde.textSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                 }
@@ -704,6 +801,32 @@ fun ChatsTab(
                 } else {
                     onCreateGroup(title, desc, selected)
                 }
+            },
+        )
+    }
+
+    if (showManageListDialog) {
+        ManageChatListDialog(
+            existing = editingList,
+            chats = allChats,
+            currentUserId = currentUserId,
+            onDismiss = {
+                showManageListDialog = false
+                editingList = null
+            },
+            onSave = { listId, name, chatIds ->
+                onSaveChatList(listId, name, chatIds)
+                showManageListDialog = false
+                editingList = null
+            },
+            onDelete = { list ->
+                if (activeCustomListId == list.id) {
+                    activeCustomListId = null
+                    activeFilter = ChatFilter.ALL
+                }
+                onDeleteChatList(list.id, list.name)
+                showManageListDialog = false
+                editingList = null
             },
         )
     }
@@ -1417,4 +1540,115 @@ private fun NewGroupPermissionRow(
             ),
         )
     }
+}
+
+@Composable
+private fun ManageChatListDialog(
+    existing: CustomChatList?,
+    chats: List<ChatThread>,
+    currentUserId: String,
+    onDismiss: () -> Unit,
+    onSave: (listId: String?, name: String, chatIds: List<String>) -> Unit,
+    onDelete: (CustomChatList) -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
+    val selectedIds = remember(existing?.id) {
+        mutableStateListOf<String>().apply {
+            addAll(existing?.chatIds.orEmpty())
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (existing == null) "New chat list" else "Edit chat list",
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(40) },
+                    label = { Text("List name") },
+                    placeholder = { Text("Work, Family, Friends...") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chat_list_name_input"),
+                )
+                Text(
+                    text = "Include chats (${selectedIds.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = verde.textSecondary,
+                )
+                if (chats.isEmpty()) {
+                    Text(
+                        text = "No chats available yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = verde.textSecondary,
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                        items(chats, key = { it.id }) { chat ->
+                            val title = chat.resolveDisplayName(currentUserId)
+                            val checked = chat.id in selectedIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (checked) selectedIds.remove(chat.id)
+                                        else selectedIds.add(chat.id)
+                                    }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { isChecked ->
+                                        if (isChecked && chat.id !in selectedIds) selectedIds.add(chat.id)
+                                        else if (!isChecked) selectedIds.remove(chat.id)
+                                    },
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (existing != null) {
+                    TextButton(
+                        onClick = { onDelete(existing) },
+                        modifier = Modifier.testTag("delete_chat_list_button"),
+                    ) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(existing?.id, name.trim(), selectedIds.toList()) },
+                enabled = name.trim().isNotEmpty(),
+                modifier = Modifier.testTag("save_chat_list_button"),
+            ) {
+                Text(if (existing == null) "Create" else "Save")
+            }
+        },
+    )
 }

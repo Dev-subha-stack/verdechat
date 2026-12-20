@@ -83,6 +83,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.example.data.CallAudioCuePlayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -113,7 +116,11 @@ import com.example.ui.theme.DarkBackground
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.MissedCallRed
+import android.util.Log
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import org.webrtc.IceCandidate
 import org.webrtc.PeerConnection
@@ -369,7 +376,17 @@ fun IncomingCallDialog(
     onAccept: () -> Unit,
     onDecline: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val isVideo = CallType.fromRaw(session.callType) == CallType.VIDEO
+
+    DisposableEffect(session.id) {
+        CallAudioCuePlayer.startIncomingRingtone(context, session.id)
+        onDispose {
+            CallAudioCuePlayer.stopForSession(session.id)
+        }
+    }
+
     val pulseTransition = rememberInfiniteTransition(label = "incomingCallPulse")
     val ringScale by pulseTransition.animateFloat(
         initialValue = 1f,
@@ -526,7 +543,11 @@ fun IncomingCallDialog(
                             .size(66.dp)
                             .pressScale()
                             .clip(CircleShape)
-                            .clickable(onClick = onDecline)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                CallAudioCuePlayer.stopForSession(session.id)
+                                onDecline()
+                            }
                             .testTag("decline_incoming_call"),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -550,7 +571,11 @@ fun IncomingCallDialog(
                             .size(66.dp)
                             .pressScale()
                             .clip(CircleShape)
-                            .clickable(onClick = onAccept)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                CallAudioCuePlayer.stopForSession(session.id)
+                                onAccept()
+                            }
                             .testTag("accept_incoming_call"),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -606,8 +631,13 @@ fun CallOverlayDialog(
     }
     var callConnected by remember(session.sessionId) { mutableStateOf(false) }
     var signalingConnected by remember(session.sessionId) { mutableStateOf(false) }
+    var sessionReady by remember(session.sessionId) { mutableStateOf(!session.isCaller) }
     var callError by remember(session.sessionId) { mutableStateOf<String?>(null) }
+    var cameraWarning by remember(session.sessionId) { mutableStateOf<String?>(null) }
     var finished by remember(session.sessionId) { mutableStateOf(false) }
+    val pendingLocalCandidates = remember(session.sessionId) { mutableListOf<IceCandidate>() }
+    val latestSessionReady by rememberUpdatedState(sessionReady)
+    val latestFinished by rememberUpdatedState(finished)
 
     val latestOnEndCall by rememberUpdatedState(onEndCall)
 
@@ -639,14 +669,21 @@ fun CallOverlayDialog(
                 context = context,
                 isVideoCall = isVideoCall,
                 onLocalIceCandidate = { cand ->
-                    scope.launch {
-                        vm.sendIceCandidate(
-                            sessionId = session.sessionId,
-                            memberUids = listOf(currentUserId, session.peerUid),
-                            sdpMid = cand.sdpMid ?: "0",
-                            sdpMLineIndex = cand.sdpMLineIndex,
-                            candidate = cand.sdp,
-                        )
+                    if (latestFinished) return@WebRtcCallManager
+                    if (latestSessionReady) {
+                        scope.launch {
+                            vm.sendIceCandidate(
+                                sessionId = session.sessionId,
+                                memberUids = listOf(currentUserId, session.peerUid),
+                                sdpMid = cand.sdpMid ?: "0",
+                                sdpMLineIndex = cand.sdpMLineIndex,
+                                candidate = cand.sdp,
+                            )
+                        }
+                    } else {
+                        synchronized(pendingLocalCandidates) {
+                            pendingLocalCandidates.add(cand)
+                        }
                     }
                 },
                 onIceStateChanged = { iceState ->
@@ -660,7 +697,7 @@ fun CallOverlayDialog(
                             if (callConnected) callStatusLabel = "Reconnecting..."
                         }
                         PeerConnection.IceConnectionState.FAILED -> {
-                            callError = "Connection lost"
+                            if (callConnected) callStatusLabel = "Reconnecting..."
                         }
                         else -> {}
                     }
@@ -671,6 +708,9 @@ fun CallOverlayDialog(
                 onCallError = { msg ->
                     callError = msg
                 },
+                onCameraWarning = { msg ->
+                    cameraWarning = msg
+                },
             )
         }
     }
@@ -679,17 +719,45 @@ fun CallOverlayDialog(
         if (!finished) {
             finished = true
             val finalDuration = elapsedSeconds
-            scope.launch {
-                vm.updateCallSessionStatus(session.sessionId, targetStatus)
+            if (sessionReady) {
+                scope.launch {
+                    vm.updateCallSessionStatus(session.sessionId, targetStatus)
+                }
             }
             rtcManager?.release()
             latestOnEndCall(dir, finalDuration)
         }
     }
 
+    val haptic = LocalHapticFeedback.current
+
     DisposableEffect(session.sessionId, rtcManager) {
         onDispose {
+            CallAudioCuePlayer.stopForSession(session.sessionId)
             rtcManager?.release()
+        }
+    }
+
+    // Play a soft outgoing ringback tone while calling and waiting for peer to answer
+    LaunchedEffect(
+        session.sessionId,
+        session.isCaller,
+        permissionsGranted,
+        signalingConnected,
+        callConnected,
+        callError,
+        finished,
+    ) {
+        val shouldPlayRingback = session.isCaller &&
+            permissionsGranted &&
+            !signalingConnected &&
+            !callConnected &&
+            callError == null &&
+            !finished
+        if (shouldPlayRingback) {
+            CallAudioCuePlayer.startOutgoingRingback(session.sessionId)
+        } else {
+            CallAudioCuePlayer.stopForSession(session.sessionId)
         }
     }
 
@@ -703,7 +771,7 @@ fun CallOverlayDialog(
         }
     }
 
-    // Signaling setup (Create offer OR accept offer + answer)
+    // Signaling setup (Create offer & flush buffered ICE candidates OR fetch/accept offer + answer)
     LaunchedEffect(session.sessionId, rtcManager) {
         val rtc = rtcManager ?: return@LaunchedEffect
         if (session.isCaller) {
@@ -713,7 +781,7 @@ fun CallOverlayDialog(
                 return@LaunchedEffect
             }
             val offerSdp = offerRes.getOrThrow()
-            callStatusLabel = "Ringing..."
+            callStatusLabel = "Calling..."
             val createRes = vm.createCallSession(
                 sessionId = session.sessionId,
                 calleeUid = session.peerUid,
@@ -724,9 +792,42 @@ fun CallOverlayDialog(
             )
             if (createRes.isFailure) {
                 callError = createRes.exceptionOrNull()?.localizedMessage ?: "Unable to reach recipient"
+                return@LaunchedEffect
+            }
+            sessionReady = true
+            callStatusLabel = "Ringing..."
+            // Flush any local ICE candidates gathered while creating the Firestore session doc
+            val buffered = synchronized(pendingLocalCandidates) {
+                pendingLocalCandidates.toList().also { pendingLocalCandidates.clear() }
+            }
+            buffered.forEach { cand ->
+                launch {
+                    vm.sendIceCandidate(
+                        sessionId = session.sessionId,
+                        memberUids = listOf(currentUserId, session.peerUid),
+                        sdpMid = cand.sdpMid ?: "0",
+                        sdpMLineIndex = cand.sdpMLineIndex,
+                        candidate = cand.sdp,
+                    )
+                }
             }
         } else {
-            val offerSdp = session.offerSdp
+            val offerSdp = session.offerSdp?.takeIf { it.isNotBlank() }
+                ?: run {
+                    callStatusLabel = "Connecting..."
+                    vm.observeCallSession(session.sessionId)
+                        .retryWhen { cause, attempt ->
+                            if (latestFinished || attempt >= 4) false
+                            else {
+                                Log.w("CallOverlay", "Retrying offer fetch after error: ${cause.message}")
+                                delay(400L * (attempt + 1))
+                                true
+                            }
+                        }
+                        .catch { emit(null) }
+                        .firstOrNull { !it?.offerSdp.isNullOrBlank() }
+                        ?.offerSdp
+                }
             if (offerSdp.isNullOrBlank()) {
                 callError = "Call offer unavailable"
                 return@LaunchedEffect
@@ -740,7 +841,7 @@ fun CallOverlayDialog(
             vm.answerCallSession(session.sessionId, answerSdp)
                 .onSuccess {
                     signalingConnected = true
-                    if (!callConnected) callStatusLabel = "Connecting audio..."
+                    if (!callConnected) callStatusLabel = "Connecting..."
                 }
                 .onFailure {
                     callError = it.localizedMessage ?: "Failed to connect call"
@@ -748,68 +849,97 @@ fun CallOverlayDialog(
         }
     }
 
-    // Observe Firestore call_session status & answer SDP
-    LaunchedEffect(session.sessionId, rtcManager) {
+    // Observe Firestore call_session status & answer SDP ONLY once the session doc exists
+    LaunchedEffect(session.sessionId, rtcManager, sessionReady) {
         val rtc = rtcManager ?: return@LaunchedEffect
+        if (!sessionReady) return@LaunchedEffect
         var appliedAnswer = false
-        vm.observeCallSession(session.sessionId).collect { doc ->
-            val remote = doc ?: return@collect
-            if (!appliedAnswer && session.isCaller && !remote.answerSdp.isNullOrBlank()) {
-                appliedAnswer = true
-                signalingConnected = true
-                if (!callConnected) callStatusLabel = "Connecting audio..."
-                val answerRes = rtc.applyRemoteAnswer(remote.answerSdp)
-                if (answerRes.isFailure) {
-                    callError = answerRes.exceptionOrNull()?.localizedMessage ?: "Audio handshake failed"
+        vm.observeCallSession(session.sessionId)
+            .retryWhen { cause, attempt ->
+                if (latestFinished || attempt >= 5) false
+                else {
+                    Log.w("CallOverlay", "Retrying call session listener (attempt ${attempt + 1}): ${cause.message}")
+                    delay(500L * (attempt + 1))
+                    true
                 }
             }
-            when (CallStatus.fromRaw(remote.status)) {
-                CallStatus.CONNECTED -> {
+            .catch { cause ->
+                Log.w("CallOverlay", "Call session listener failed", cause)
+                if (!latestFinished && callError == null) {
+                    callError = cause.localizedMessage ?: "Unable to sync call status"
+                }
+            }
+            .collect { doc ->
+                val remote = doc ?: return@collect
+                if (!appliedAnswer && session.isCaller && !remote.answerSdp.isNullOrBlank()) {
+                    appliedAnswer = true
                     signalingConnected = true
-                    if (!callConnected) callStatusLabel = "Connecting audio..."
+                    if (!callConnected) callStatusLabel = "Connecting..."
+                    val answerRes = rtc.applyRemoteAnswer(remote.answerSdp)
+                    if (answerRes.isFailure) {
+                        callError = answerRes.exceptionOrNull()?.localizedMessage ?: "Audio handshake failed"
+                    }
                 }
-                CallStatus.DECLINED -> {
-                    callStatusLabel = "Call declined"
-                    delay(900L)
-                    terminateCall(
-                        CallStatus.DECLINED,
-                        if (session.isCaller) CallDirection.OUTGOING else CallDirection.MISSED,
-                    )
+                when (CallStatus.fromRaw(remote.status)) {
+                    CallStatus.CONNECTED -> {
+                        signalingConnected = true
+                        if (!callConnected) callStatusLabel = "Connecting..."
+                    }
+                    CallStatus.DECLINED -> {
+                        callStatusLabel = "Call declined"
+                        delay(900L)
+                        terminateCall(
+                            CallStatus.DECLINED,
+                            if (session.isCaller) CallDirection.OUTGOING else CallDirection.MISSED,
+                        )
+                    }
+                    CallStatus.MISSED -> {
+                        callStatusLabel = "No answer"
+                        delay(900L)
+                        terminateCall(
+                            CallStatus.MISSED,
+                            if (session.isCaller) CallDirection.OUTGOING else CallDirection.MISSED,
+                        )
+                    }
+                    CallStatus.ENDED -> {
+                        callStatusLabel = "Call ended"
+                        delay(600L)
+                        terminateCall(
+                            CallStatus.ENDED,
+                            if (session.isCaller) CallDirection.OUTGOING else CallDirection.INCOMING,
+                        )
+                    }
+                    CallStatus.RINGING -> Unit
                 }
-                CallStatus.MISSED -> {
-                    callStatusLabel = "No answer"
-                    delay(900L)
-                    terminateCall(
-                        CallStatus.MISSED,
-                        if (session.isCaller) CallDirection.OUTGOING else CallDirection.MISSED,
-                    )
-                }
-                CallStatus.ENDED -> {
-                    callStatusLabel = "Call ended"
-                    delay(600L)
-                    terminateCall(
-                        CallStatus.ENDED,
-                        if (session.isCaller) CallDirection.OUTGOING else CallDirection.INCOMING,
-                    )
-                }
-                CallStatus.RINGING -> Unit
             }
-        }
     }
 
-    // Observe peer ICE candidates
-    LaunchedEffect(session.sessionId, rtcManager) {
+    // Observe peer ICE candidates ONLY once the session doc exists
+    LaunchedEffect(session.sessionId, rtcManager, sessionReady) {
         val rtc = rtcManager ?: return@LaunchedEffect
+        if (!sessionReady) return@LaunchedEffect
         val seenCandidateIds = mutableSetOf<String>()
-        vm.observeCallCandidates(session.sessionId).collect { records ->
-            records.forEach { rec ->
-                if (rec.senderId != currentUserId && seenCandidateIds.add(rec.id)) {
-                    rtc.addRemoteIceCandidate(
-                        IceCandidate(rec.sdpMid, rec.sdpMLineIndex, rec.candidate)
-                    )
+        vm.observeCallCandidates(session.sessionId)
+            .retryWhen { cause, attempt ->
+                if (latestFinished || attempt >= 5) false
+                else {
+                    Log.w("CallOverlay", "Retrying ICE candidates listener (attempt ${attempt + 1}): ${cause.message}")
+                    delay(500L * (attempt + 1))
+                    true
                 }
             }
-        }
+            .catch { cause ->
+                Log.w("CallOverlay", "ICE candidate listener failed", cause)
+            }
+            .collect { records ->
+                records.forEach { rec ->
+                    if (rec.senderId != currentUserId && seenCandidateIds.add(rec.id)) {
+                        rtc.addRemoteIceCandidate(
+                            IceCandidate(rec.sdpMid, rec.sdpMLineIndex, rec.candidate)
+                        )
+                    }
+                }
+            }
     }
 
     // Ring timeout for unanswered outgoing calls (45 seconds)
@@ -819,6 +949,22 @@ fun CallOverlayDialog(
             if (!callConnected && !signalingConnected && !finished) {
                 callStatusLabel = "No answer"
                 terminateCall(CallStatus.MISSED, CallDirection.OUTGOING)
+            }
+        }
+    }
+
+    // Media handshake timeout after peer accepts (tries ICE restart once, then shows helpful message)
+    LaunchedEffect(session.sessionId, signalingConnected, callConnected, rtcManager) {
+        val rtc = rtcManager ?: return@LaunchedEffect
+        if (signalingConnected && !callConnected) {
+            delay(10_000L)
+            if (!callConnected && !finished && session.isCaller) {
+                rtc.tryRestartIceOnce()
+                callStatusLabel = "Still connecting..."
+            }
+            delay(15_000L)
+            if (!callConnected && !finished && callError == null) {
+                callStatusLabel = "Connecting (network relay needed)"
             }
         }
     }
@@ -860,33 +1006,39 @@ fun CallOverlayDialog(
         val isGroupCall = session.groupParticipants.size > 1
         val activeSpeakerIndex = ((elapsedSeconds / 3L) % session.groupParticipants.size.coerceAtLeast(1)).toInt()
 
+        val callBackdropBrush = Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF0A1F1B),
+                Color(0xFF0B141A),
+                Color(0xFF071014),
+            )
+        )
+
+        val showRemoteVideo = isVideoCall && !isGroupCall && remoteVideoAvailable
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF0A1F1B),
-                            Color(0xFF0B141A),
-                            Color(0xFF071014),
-                        )
-                    )
-                )
+                .then(if (showRemoteVideo) Modifier else Modifier.background(callBackdropBrush))
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
-            // Remote full-screen video when connected on a 1:1 video call
+            // Keep remote video surface mounted on 1:1 video calls so onFirstFrameRendered() can fire;
+            // an opaque gradient cover hides it until the first real video frame arrives.
             if (isVideoCall && !isGroupCall && rtcManager != null) {
-                AnimatedVisibility(
-                    visible = remoteVideoAvailable,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                AndroidView(
+                    factory = { ctx ->
+                        SurfaceViewRenderer(ctx).also { rtcManager.initRemoteRenderer(it) }
+                    },
+                    onRelease = { renderer ->
+                        rtcManager.releaseRemoteRenderer(renderer)
+                    },
                     modifier = Modifier.fillMaxSize(),
-                ) {
-                    AndroidView(
-                        factory = { ctx ->
-                            SurfaceViewRenderer(ctx).also { rtcManager.initRemoteRenderer(it) }
-                        },
-                        modifier = Modifier.fillMaxSize(),
+                )
+                if (!remoteVideoAvailable) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(callBackdropBrush),
                     )
                 }
             }
@@ -1085,7 +1237,7 @@ fun CallOverlayDialog(
             }
 
             // Local PiP Video Preview (top-right)
-            if (isVideoCall && videoEnabled && rtcManager != null && permissionsGranted) {
+            if (isVideoCall && videoEnabled && rtcManager != null && permissionsGranted && cameraWarning == null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -1099,7 +1251,28 @@ fun CallOverlayDialog(
                         factory = { ctx ->
                             SurfaceViewRenderer(ctx).also { rtcManager.initLocalRenderer(it) }
                         },
+                        onRelease = { renderer ->
+                            rtcManager.releaseLocalRenderer(renderer)
+                        },
                         modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            // Non-blocking camera fallback chip when audio continues without camera
+            cameraWarning?.let { warning ->
+                Surface(
+                    color = Color.Black.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 52.dp, start = 20.dp, end = 20.dp),
+                ) {
+                    Text(
+                        text = warning,
+                        color = Color.White.copy(alpha = 0.9f),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
             }
@@ -1173,6 +1346,7 @@ fun CallOverlayDialog(
                         modifier = Modifier.size(48.dp).pressScale().clip(CircleShape),
                     ) {
                         IconButton(onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             speaker = !speaker
                             rtcManager?.setSpeakerphone(speaker)
                         }) {
@@ -1189,6 +1363,7 @@ fun CallOverlayDialog(
                         modifier = Modifier.size(48.dp).pressScale().clip(CircleShape),
                     ) {
                         IconButton(onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             videoEnabled = !videoEnabled
                             rtcManager?.setVideoEnabled(videoEnabled)
                         }) {
@@ -1205,7 +1380,10 @@ fun CallOverlayDialog(
                             shape = CircleShape,
                             modifier = Modifier.size(48.dp).pressScale().clip(CircleShape),
                         ) {
-                            IconButton(onClick = { rtcManager?.switchCamera() }) {
+                            IconButton(onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                rtcManager?.switchCamera()
+                            }) {
                                 Icon(
                                     imageVector = Icons.Filled.Cameraswitch,
                                     contentDescription = "Switch camera",
@@ -1220,6 +1398,7 @@ fun CallOverlayDialog(
                         modifier = Modifier.size(48.dp).pressScale().clip(CircleShape),
                     ) {
                         IconButton(onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             muted = !muted
                             rtcManager?.setMuted(muted)
                         }) {
@@ -1238,6 +1417,7 @@ fun CallOverlayDialog(
                             .pressScale()
                             .clip(CircleShape)
                             .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 val endDir = when {
                                     callConnected && session.isCaller -> CallDirection.OUTGOING
                                     callConnected -> CallDirection.INCOMING

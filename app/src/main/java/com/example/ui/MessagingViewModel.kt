@@ -15,8 +15,10 @@ import com.example.data.ChatMessage
 import com.example.data.ChatThread
 import com.example.data.ChatType
 import com.example.data.Community
+import com.example.data.CustomChatList
 import com.example.data.IceCandidateRecord
 import com.example.data.MediaHelper
+import com.example.data.MessageNotificationState
 import com.example.data.MessageType
 import com.example.data.MessagingRepository
 import com.example.data.NotificationHelper
@@ -63,8 +65,31 @@ class MessagingViewModel(
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
 
-    private val _scheduledMessages = MutableStateFlow<List<ScheduledMessageItem>>(emptyList())
-    val scheduledMessages: StateFlow<List<ScheduledMessageItem>> = _scheduledMessages.asStateFlow()
+    val scheduledMessages: StateFlow<List<ScheduledMessageItem>> =
+        repository.observeScheduledMessages(currentUserId)
+            .catch { error ->
+                Log.w(TAG, "scheduledMessages stream error", error)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = emptyList(),
+            )
+
+    val chatLists: StateFlow<List<CustomChatList>> =
+        repository.observeChatLists(currentUserId)
+            .catch { error ->
+                Log.w(TAG, "chatLists stream error", error)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    private val dispatchingScheduledIds = mutableSetOf<String>()
 
     private val _optimisticReadFingerprints = MutableStateFlow<Map<String, String>>(emptyMap())
     val optimisticReadFingerprints: StateFlow<Map<String, String>> = _optimisticReadFingerprints.asStateFlow()
@@ -86,14 +111,17 @@ class MessagingViewModel(
 
     fun setAppForeground(inForeground: Boolean) {
         isAppInForeground = inForeground
+        MessageNotificationState.isAppInForeground = inForeground
     }
 
     fun setOpenChatId(chatId: String?) {
         activeOpenChatId = chatId
+        MessageNotificationState.activeOpenChatId = chatId
     }
 
     fun setActiveCallSessionId(sessionId: String?) {
         activeCallSessionId = sessionId
+        MessageNotificationState.activeCallSessionId = sessionId
         if (!sessionId.isNullOrBlank()) {
             NotificationHelper.cancelCallNotification(appContext, sessionId)
             if (_incomingCall.value?.id == sessionId) {
@@ -169,6 +197,11 @@ class MessagingViewModel(
                             lastType = chat.lastMessageType,
                             lastText = chat.lastMessageText,
                         )
+                        MessageNotificationState.markSeen(
+                            appContext,
+                            chat.id,
+                            MessageNotificationState.snapshotKey(chat),
+                        )
                     }
                     initialChatSnapshotProcessed = true
                     return@collect
@@ -182,6 +215,8 @@ class MessagingViewModel(
                         lastType = chat.lastMessageType,
                         lastText = chat.lastMessageText,
                     )
+                    val sharedKey = MessageNotificationState.snapshotKey(chat)
+                    val claimedShared = MessageNotificationState.tryClaimSeen(appContext, chat.id, sharedKey)
                     val isNewTimestamp = prev == null || updatedMs > prev.updatedMs
                     val messageMetadataChanged = prev == null ||
                         prev.lastSenderId != currentSnapshot.lastSenderId ||
@@ -193,7 +228,8 @@ class MessagingViewModel(
                     if (chat.id == activeOpenChatId && isAppInForeground && chat.isUnreadFor(currentUserId)) {
                         markChatOpened(chat)
                     }
-                    if ((isNewTimestamp || messageMetadataChanged) &&
+                    if (claimedShared &&
+                        (isNewTimestamp || messageMetadataChanged) &&
                         updatedMs > 0L &&
                         shouldNotifyHere &&
                         chat.lastMessageSenderId.isNotBlank() &&
@@ -210,6 +246,7 @@ class MessagingViewModel(
                             senderName = chat.lastMessageSenderName.ifBlank { title },
                             messageText = chat.lastMessageText,
                             memberUids = chat.memberUids,
+                            timestampMs = updatedMs,
                         )
                     }
                 }
@@ -246,10 +283,40 @@ class MessagingViewModel(
                     }
                 }
         }
+
+        // Cloud-synced scheduled message dispatcher (fires due messages even across restarts)
+        viewModelScope.launch {
+            while (true) {
+                delay(2_000L)
+                val now = System.currentTimeMillis()
+                val dueItems = scheduledMessages.value.filter { it.sendAtMillis <= now && it.id !in dispatchingScheduledIds }
+                if (dueItems.isNotEmpty()) {
+                    val activeChats = (chats.value as? UiState.Success)?.data.orEmpty()
+                    dueItems.forEach { item ->
+                        val targetChat = activeChats.firstOrNull { it.id == item.chatId } ?: return@forEach
+                        dispatchingScheduledIds.add(item.id)
+                        launch {
+                            repository.deleteScheduledMessage(item.id)
+                            repository.sendMessage(
+                                chat = targetChat,
+                                senderName = currentDisplayName(),
+                                messageType = MessageType.TEXT,
+                                text = item.text,
+                                burnAfterRead = item.burnAfterRead,
+                                effect = item.effect,
+                            ).onFailure {
+                                _events.tryEmit(it.localizedMessage ?: "Failed sending scheduled message")
+                            }
+                            dispatchingScheduledIds.remove(item.id)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     val statuses: StateFlow<UiState<List<StatusUpdate>>> =
-        repository.observeStatuses()
+        repository.observeStatuses(currentUserId)
             .toUiStateFlow("statuses", "Unable to load status updates")
 
     val channels: StateFlow<UiState<List<Channel>>> =
@@ -472,43 +539,83 @@ class MessagingViewModel(
         effect: String? = null,
     ) {
         if (text.isBlank()) return
-        val id = "sched_${UUID.randomUUID().toString().take(8)}"
         val sendAt = System.currentTimeMillis() + (delaySeconds * 1000L)
-        val item = ScheduledMessageItem(
-            id = id,
-            chatId = chat.id,
-            text = text.trim(),
-            sendAtMillis = sendAt,
-            burnAfterRead = burnAfterRead,
-            effect = effect,
-        )
-        _scheduledMessages.value = _scheduledMessages.value + item
-        _events.tryEmit("Scheduled for ${delaySeconds}s from now")
-
         viewModelScope.launch {
-            delay(delaySeconds * 1000L)
-            val stillPending = _scheduledMessages.value.any { it.id == id }
-            if (stillPending) {
-                _scheduledMessages.value = _scheduledMessages.value.filterNot { it.id == id }
-                repository.sendMessage(
-                    chat = chat,
-                    senderName = currentDisplayName(),
-                    messageType = MessageType.TEXT,
-                    text = item.text,
-                    burnAfterRead = item.burnAfterRead,
-                    effect = item.effect,
-                )
+            repository.saveScheduledMessage(
+                chatId = chat.id,
+                text = text.trim(),
+                sendAtMillis = sendAt,
+                burnAfterRead = burnAfterRead,
+                effect = effect,
+            ).onSuccess {
+                _events.tryEmit("Scheduled for ${delaySeconds}s from now (cloud-synced)")
+            }.onFailure {
+                _events.tryEmit(it.localizedMessage ?: "Could not schedule message")
             }
         }
     }
 
     fun sendScheduledNow(chat: ChatThread, item: ScheduledMessageItem) {
-        _scheduledMessages.value = _scheduledMessages.value.filterNot { it.id == item.id }
-        sendText(chat, item.text, burnAfterRead = item.burnAfterRead, effect = item.effect)
+        viewModelScope.launch {
+            dispatchingScheduledIds.add(item.id)
+            repository.deleteScheduledMessage(item.id)
+            repository.sendMessage(
+                chat = chat,
+                senderName = currentDisplayName(),
+                messageType = MessageType.TEXT,
+                text = item.text,
+                burnAfterRead = item.burnAfterRead,
+                effect = item.effect,
+            ).onFailure { _events.tryEmit(it.localizedMessage ?: "Message failed to send") }
+            dispatchingScheduledIds.remove(item.id)
+        }
     }
 
     fun cancelScheduledMessage(id: String) {
-        _scheduledMessages.value = _scheduledMessages.value.filterNot { it.id == id }
+        viewModelScope.launch {
+            repository.deleteScheduledMessage(id)
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not cancel scheduled message") }
+        }
+    }
+
+    fun saveChatList(listId: String?, name: String, chatIds: List<String>) {
+        viewModelScope.launch {
+            repository.saveChatList(listId, name, chatIds)
+                .onSuccess {
+                    _events.tryEmit(if (listId.isNullOrBlank()) "List \"$name\" created" else "List \"$name\" updated")
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not save list") }
+        }
+    }
+
+    fun deleteChatList(listId: String, name: String) {
+        viewModelScope.launch {
+            repository.deleteChatList(listId)
+                .onSuccess { _events.tryEmit("Deleted list \"$name\"") }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not delete list") }
+        }
+    }
+
+    fun openIncomingCallFromNotification(
+        sessionId: String,
+        autoAnswer: Boolean,
+        onAutoAnswer: (CallSession) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val session = repository.getCallSession(sessionId) ?: return@launch
+            if (CallStatus.fromRaw(session.status) != CallStatus.RINGING) {
+                NotificationHelper.cancelCallNotification(appContext, sessionId)
+                return@launch
+            }
+            if (autoAnswer) {
+                NotificationHelper.cancelCallNotification(appContext, sessionId)
+                dismissedCallIds.add(sessionId)
+                _incomingCall.value = null
+                onAutoAnswer(session)
+            } else {
+                _incomingCall.value = session
+            }
+        }
     }
 
     fun sendSplitBill(chat: ChatThread, title: String, totalAmount: Double) {
@@ -630,7 +737,12 @@ class MessagingViewModel(
         }
     }
 
-    fun sendPoll(chat: ChatThread, question: String, options: List<String>) {
+    fun sendPoll(
+        chat: ChatThread,
+        question: String,
+        options: List<String>,
+        allowMultiple: Boolean = false,
+    ) {
         if (question.isBlank() || options.size < 2) return
         typingStateByChat[chat.id] = false
         viewModelScope.launch {
@@ -641,6 +753,7 @@ class MessagingViewModel(
                 text = question,
                 pollQuestion = question,
                 pollOptions = options,
+                pollAllowMultiple = allowMultiple,
             ).onFailure { _events.tryEmit(it.localizedMessage ?: "Failed to send poll") }
         }
     }
@@ -693,6 +806,7 @@ class MessagingViewModel(
                         waveform = original.waveform,
                         pollQuestion = original.pollQuestion,
                         pollOptions = original.pollOptions,
+                        pollAllowMultiple = original.pollAllowMultiple,
                         locationName = original.locationName,
                         latitude = original.latitude,
                         longitude = original.longitude,
@@ -786,9 +900,20 @@ class MessagingViewModel(
         bgHex: Long,
         mediaData: String? = null,
         song: MediaHelper.AudioTrackInfo? = null,
+        audienceMode: String = "ALL",
+        selectedUids: List<String> = emptyList(),
     ) {
         viewModelScope.launch {
             val profile = (userPrivate.value as? UiState.Success)?.data
+            val allowedUids = when (audienceMode) {
+                "ONLY" -> (selectedUids + currentUserId).distinct()
+                "EXCEPT" -> {
+                    val allPeerIds = (publicUsers.value as? UiState.Success)?.data.orEmpty().map { it.userId }
+                    val excluded = selectedUids.toSet()
+                    (allPeerIds.filterNot { it in excluded } + currentUserId).distinct()
+                }
+                else -> emptyList()
+            }
             repository.postStatus(
                 authorName = currentDisplayName(),
                 authorPhotoUrl = profile?.photoUrl,
@@ -800,8 +925,15 @@ class MessagingViewModel(
                 songTitle = song?.title,
                 songArtist = song?.artist,
                 songDurationSec = song?.durationSec,
+                audienceMode = audienceMode,
+                allowedUids = allowedUids,
             ).onSuccess {
-                _events.tryEmit("Status posted")
+                val msg = when (audienceMode) {
+                    "ONLY" -> "Status shared with selected contacts"
+                    "EXCEPT" -> "Status posted with exclusions"
+                    else -> "Status posted"
+                }
+                _events.tryEmit(msg)
             }.onFailure {
                 _events.tryEmit(it.localizedMessage ?: "Could not post status")
             }

@@ -1178,6 +1178,21 @@ class VoiceNotePlayer(private val context: Context) {
         }
     }
 
+    fun setSpeed(speed: Float) {
+        if (!isPrepared) return
+        val mp = player ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val wasPlaying = mp.isPlaying
+                mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.5f, 3.0f))
+                if (!wasPlaying && mp.isPlaying) {
+                    mp.pause()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun pause() {
         desiredPaused = true
         if (!isPrepared) return

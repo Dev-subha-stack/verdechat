@@ -117,6 +117,7 @@ service cloud.firestore {
              (!('pollQuestion' in data) || (data.pollQuestion is string && data.pollQuestion.size() <= 300)) &&
              (!('pollOptions' in data) || isBoundedStringList(data.pollOptions, 10)) &&
              (!('pollVotes' in data) || data.pollVotes is map) &&
+             (!('pollAllowMultiple' in data) || data.pollAllowMultiple is bool) &&
              (!('locationName' in data) || (data.locationName is string && data.locationName.size() <= 200)) &&
              (!('latitude' in data) || data.latitude is number) &&
              (!('longitude' in data) || data.longitude is number) &&
@@ -144,10 +145,29 @@ service cloud.firestore {
              (!('songTitle' in data) || (data.songTitle is string && data.songTitle.size() <= 100)) &&
              (!('songArtist' in data) || (data.songArtist is string && data.songArtist.size() <= 80)) &&
              (!('songDurationSec' in data) || (data.songDurationSec is int && data.songDurationSec >= 0 && data.songDurationSec <= 600)) &&
-             data.visibility == 'PUBLIC' &&
+             data.visibility in ['PUBLIC', 'PRIVATE'] &&
+             (!('audienceMode' in data) || data.audienceMode in ['ALL', 'ONLY', 'EXCEPT']) &&
+             (!('allowedUids' in data) || isBoundedStringList(data.allowedUids, 200)) &&
+             (data.visibility == 'PUBLIC' || ('allowedUids' in data && data.allowedUids.size() >= 1 && (data.authorId in data.allowedUids))) &&
              isBoundedStringList(data.viewedBy, 200) &&
              (!('viewerTimestamps' in data) || (data.viewerTimestamps is map && data.viewerTimestamps.size() <= 200)) &&
              (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 200)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidScheduledMessage(data) {
+      return data.chatId is string && data.chatId.size() >= 1 && data.chatId.size() <= 128 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+             data.sendAtMillis is int && data.sendAtMillis > 0 &&
+             data.burnAfterRead is bool &&
+             (!('effect' in data) || (data.effect is string && data.effect.size() <= 30)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidChatList(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             isBoundedStringList(data.chatIds, 100) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -240,6 +260,36 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(callId);
       }
+
+      // Cloud-synced scheduled messages strictly owned by userId
+      match /scheduled_messages/{schedId} {
+        allow get: if isOwner(userId) && isValidId(schedId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(schedId) &&
+                         incoming().keys().hasAll(['chatId', 'text', 'sendAtMillis', 'burnAfterRead', 'createdAt']) &&
+                         incoming().keys().hasOnly(['chatId', 'text', 'sendAtMillis', 'burnAfterRead', 'effect', 'createdAt']) &&
+                         isValidScheduledMessage(incoming());
+        allow update: if isOwner(userId) && isValidId(schedId) &&
+                         isValidScheduledMessage(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['text', 'sendAtMillis', 'burnAfterRead', 'effect']);
+        allow delete: if isOwner(userId) && isValidId(schedId);
+      }
+
+      // Custom chat lists & filter chips strictly owned by userId
+      match /chat_lists/{listId} {
+        allow get: if isOwner(userId) && isValidId(listId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(listId) &&
+                         incoming().keys().hasAll(['name', 'chatIds', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['name', 'chatIds', 'createdAt', 'updatedAt']) &&
+                         isValidChatList(incoming());
+        allow update: if isOwner(userId) && isValidId(listId) &&
+                         isValidChatList(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'chatIds', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(listId);
+      }
     }
 
     // 2. Public discoverable messaging directory (NO PII)
@@ -309,7 +359,7 @@ service cloud.firestore {
                          incoming().senderId == request.auth.uid &&
                          (request.auth.uid in incoming().memberUids) &&
                          incoming().keys().hasAll(['chatId', 'senderId', 'senderName', 'memberUids', 'messageType', 'text', 'reactions', 'starredBy', 'readBy', 'forwarded', 'edited', 'deletedForEveryone', 'deletedForUids', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['chatId', 'senderId', 'senderName', 'memberUids', 'messageType', 'text', 'mediaData', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'readBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'locationName', 'latitude', 'longitude', 'forwarded', 'edited', 'deletedForEveryone', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'deletedForUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['chatId', 'senderId', 'senderName', 'memberUids', 'messageType', 'text', 'mediaData', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'readBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'pollAllowMultiple', 'locationName', 'latitude', 'longitude', 'forwarded', 'edited', 'deletedForEveryone', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'deletedForUids', 'createdAt', 'updatedAt']) &&
                          isValidChatMessage(incoming()) &&
                          exists(/databases/$(database)/documents/chats/$(chatId)) &&
                          (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberUids);
@@ -325,30 +375,42 @@ service cloud.firestore {
                              incoming().deletedForEveryone == true &&
                              incoming().text == 'This message was deleted' &&
                              incoming().messageType == 'TEXT' &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'deletedForEveryone', 'messageType', 'mediaData', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'locationName', 'latitude', 'longitude', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'updatedAt'])) ||
+                             incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'deletedForEveryone', 'messageType', 'mediaData', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'pollAllowMultiple', 'locationName', 'latitude', 'longitude', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'updatedAt'])) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'starredBy', 'readBy', 'pollVotes', 'splitPaidUids', 'deletedForUids', 'updatedAt']) ||
                            (('burnAfterRead' in existing()) &&
                              existing().burnAfterRead == true &&
                              incoming().deletedForEveryone == true &&
                              incoming().text == 'This message was deleted' &&
                              incoming().messageType == 'TEXT' &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['deletedForEveryone', 'text', 'edited', 'messageType', 'mediaData', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'locationName', 'latitude', 'longitude', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'updatedAt']))
+                             incoming().diff(existing()).affectedKeys().hasOnly(['deletedForEveryone', 'text', 'edited', 'messageType', 'mediaData', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'pollAllowMultiple', 'locationName', 'latitude', 'longitude', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'updatedAt']))
                          );
         allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && (request.auth.uid == existing().senderId);
       }
     }
 
-    // 4. Status Updates
+    // 4. Status Updates (with audience privacy enforcement)
     match /statuses/{statusId} {
-      allow get: if isSignedIn() && isValidId(statusId) && resource != null && existing().visibility == 'PUBLIC';
-      allow list: if isSignedIn() && resource.data.visibility == 'PUBLIC';
+      allow get: if isSignedIn() && isValidId(statusId) && resource != null && (
+        existing().visibility == 'PUBLIC' ||
+        existing().authorId == request.auth.uid ||
+        ('allowedUids' in existing() && request.auth.uid in existing().allowedUids)
+      );
+      allow list: if isSignedIn() && (
+        resource.data.visibility == 'PUBLIC' ||
+        resource.data.authorId == request.auth.uid ||
+        ('allowedUids' in resource.data && request.auth.uid in resource.data.allowedUids)
+      );
       allow create: if isSignedIn() && isValidId(statusId) &&
                        incoming().authorId == request.auth.uid &&
                        incoming().keys().hasAll(['authorId', 'authorName', 'statusType', 'text', 'backgroundColorHex', 'visibility', 'viewedBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'statusType', 'text', 'backgroundColorHex', 'mediaData', 'songData', 'songTitle', 'songArtist', 'songDurationSec', 'visibility', 'viewedBy', 'viewerTimestamps', 'reactions', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'statusType', 'text', 'backgroundColorHex', 'mediaData', 'songData', 'songTitle', 'songArtist', 'songDurationSec', 'visibility', 'audienceMode', 'allowedUids', 'viewedBy', 'viewerTimestamps', 'reactions', 'createdAt', 'updatedAt']) &&
                        isValidStatusUpdate(incoming());
       allow update: if isSignedIn() && isValidId(statusId) &&
-                       existing().visibility == 'PUBLIC' &&
+                       (
+                         existing().visibility == 'PUBLIC' ||
+                         existing().authorId == request.auth.uid ||
+                         ('allowedUids' in existing() && request.auth.uid in existing().allowedUids)
+                       ) &&
                        isValidStatusUpdate(incoming()) &&
                        incoming().authorId == existing().authorId &&
                        incoming().createdAt == existing().createdAt &&

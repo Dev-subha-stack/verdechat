@@ -52,14 +52,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -109,17 +112,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import androidx.compose.runtime.collectAsState
+import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.data.CountryRegion
 import com.example.data.MediaHelper
 import com.example.data.OnlineMediaClient
 import com.example.data.OnlineSongTrack
+import com.example.data.PreferencesManager
 import com.example.data.VoiceNotePlayer
 import com.example.ui.components.AnimatedGifImage
 import com.example.ui.components.pressScale
 import com.example.ui.theme.LocalVerdeColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private val songMoodChips = listOf("Top Hits", "Pop", "Chill", "Bollywood", "Hip-Hop", "Indie", "Lo-Fi")
 
 @Composable
 fun StatusMusicStickerPill(
@@ -316,10 +321,19 @@ fun StatusMusicPickerSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val verde = LocalVerdeColors.current
+    val prefs = remember(context) { PreferencesManager(context) }
+
+    val savedCountryOverride by prefs.musicCountryCode.collectAsState(initial = null)
+    val detectedCountryCode = remember(context) { OnlineMediaClient.detectUserCountryCode(context) }
+    val effectiveCountryCode = savedCountryOverride ?: detectedCountryCode
+    val activeRegion = remember(effectiveCountryCode) {
+        OnlineMediaClient.regionForCode(effectiveCountryCode)
+    }
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Search songs online, 1 = On device
     var songQuery by remember { mutableStateOf("") }
-    var selectedMood by remember { mutableStateOf("Top Hits") }
+    var selectedMood by remember { mutableStateOf("Trending") }
+    var showCountryPicker by remember { mutableStateOf(false) }
     var onlineTracks by remember { mutableStateOf<List<OnlineSongTrack>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
@@ -335,13 +349,38 @@ fun StatusMusicPickerSheet(
         onDispose { previewPlayer.stop() }
     }
 
-    LaunchedEffect(activeTab, songQuery, selectedMood) {
+    // Reset mood chip if the selected country doesn't list it
+    LaunchedEffect(activeRegion.code) {
+        if (selectedMood !in activeRegion.moodChips) {
+            selectedMood = activeRegion.moodChips.firstOrNull() ?: "Trending"
+        }
+    }
+
+    LaunchedEffect(activeTab, songQuery, selectedMood, activeRegion.code) {
         if (activeTab != 0) return@LaunchedEffect
-        val term = songQuery.trim().ifBlank { selectedMood }
         isSearching = true
         searchError = null
-        if (songQuery.isNotBlank()) delay(320L)
-        OnlineMediaClient.searchSongs(term, 25)
+        val trimmed = songQuery.trim()
+        val result = if (trimmed.isNotEmpty()) {
+            delay(320L)
+            OnlineMediaClient.searchSongs(
+                query = trimmed,
+                limit = 25,
+                countryCode = activeRegion.code,
+            )
+        } else if (selectedMood == "Trending") {
+            OnlineMediaClient.fetchTopSongsForCountry(
+                countryCode = activeRegion.code,
+                limit = 25,
+            )
+        } else {
+            OnlineMediaClient.searchSongs(
+                query = selectedMood,
+                limit = 25,
+                countryCode = activeRegion.code,
+            )
+        }
+        result
             .onSuccess { list ->
                 isSearching = false
                 onlineTracks = list
@@ -349,7 +388,7 @@ fun StatusMusicPickerSheet(
             .onFailure {
                 isSearching = false
                 onlineTracks = emptyList()
-                searchError = "Could not load songs. Check connection or pick an audio file from your device."
+                searchError = "Could not load songs for ${activeRegion.name}. Check connection or pick an audio file from your device."
             }
     }
 
@@ -415,7 +454,11 @@ fun StatusMusicPickerSheet(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Search music directly in the app or pick a file",
+                        text = if (activeTab == 0) {
+                            "Recommended for ${activeRegion.flag} ${activeRegion.name}"
+                        } else {
+                            "Pick an audio clip from your device"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = verde.textSecondary,
                     )
@@ -537,8 +580,34 @@ fun StatusMusicPickerSheet(
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        items(songMoodChips) { mood ->
+                        item(key = "country_selector_chip") {
+                            FilterChip(
+                                selected = savedCountryOverride != null,
+                                onClick = { showCountryPicker = true },
+                                leadingIcon = {
+                                    Text(
+                                        text = activeRegion.flag,
+                                        fontSize = 14.sp,
+                                    )
+                                },
+                                label = { Text(activeRegion.code) },
+                                trailingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.ArrowDropDown,
+                                        contentDescription = "Change country",
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = verde.accent.copy(alpha = 0.2f),
+                                    selectedLabelColor = verde.accent,
+                                ),
+                                modifier = Modifier.testTag("status_song_country_chip"),
+                            )
+                        }
+                        items(activeRegion.moodChips) { mood ->
                             val selected = selectedMood == mood && songQuery.isBlank()
                             FilterChip(
                                 selected = selected,
@@ -546,11 +615,16 @@ fun StatusMusicPickerSheet(
                                     songQuery = ""
                                     selectedMood = mood
                                 },
-                                label = { Text(mood) },
+                                label = {
+                                    Text(
+                                        if (mood == "Trending") "Top in ${activeRegion.name}" else mood
+                                    )
+                                },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = verde.accent.copy(alpha = 0.2f),
                                     selectedLabelColor = verde.accent,
                                 ),
+                                modifier = Modifier.testTag("status_song_mood_${mood.lowercase()}"),
                             )
                         }
                     }
@@ -835,6 +909,167 @@ fun StatusMusicPickerSheet(
             }
         }
     }
+
+    if (showCountryPicker) {
+        val detectedRegion = remember(detectedCountryCode) {
+            OnlineMediaClient.regionForCode(detectedCountryCode)
+        }
+        CountryPickerDialog(
+            detectedRegion = detectedRegion,
+            selectedOverrideCode = savedCountryOverride,
+            onSelectCountry = { code ->
+                showCountryPicker = false
+                previewPlayer.stop()
+                previewingKey = null
+                songQuery = ""
+                selectedMood = "Trending"
+                scope.launch { prefs.setMusicCountryCode(code) }
+            },
+            onDismiss = { showCountryPicker = false },
+        )
+    }
+}
+
+@Composable
+private fun CountryPickerDialog(
+    detectedRegion: CountryRegion,
+    selectedOverrideCode: String?,
+    onSelectCountry: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    var filterQuery by remember { mutableStateOf("") }
+    val filteredCountries = remember(filterQuery) {
+        val q = filterQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            OnlineMediaClient.SUPPORTED_COUNTRIES
+        } else {
+            OnlineMediaClient.SUPPORTED_COUNTRIES.filter {
+                it.name.lowercase().contains(q) || it.code.lowercase().contains(q)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Public,
+                    contentDescription = null,
+                    tint = verde.accent,
+                )
+                Text("Song region", fontWeight = FontWeight.SemiBold)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = filterQuery,
+                    onValueChange = { filterQuery = it.take(40) },
+                    placeholder = { Text("Search country...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("song_country_search_input"),
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                ) {
+                    if (filterQuery.isBlank()) {
+                        item(key = "country_auto_detect") {
+                            val isAuto = selectedOverrideCode == null
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (isAuto) verde.accent.copy(alpha = 0.12f) else Color.Transparent)
+                                    .clickable { onSelectCountry(null) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("song_country_option_auto"),
+                            ) {
+                                Text(detectedRegion.flag, fontSize = 18.sp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Auto-detect (${detectedRegion.name})",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isAuto) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                    Text(
+                                        text = "Uses your SIM or device region",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = verde.textSecondary,
+                                    )
+                                }
+                                if (isAuto) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                        tint = verde.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    items(filteredCountries, key = { it.code }) { region ->
+                        val isSelected = selectedOverrideCode == region.code
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSelected) verde.accent.copy(alpha = 0.12f) else Color.Transparent)
+                                .clickable { onSelectCountry(region.code) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("song_country_option_${region.code.lowercase()}"),
+                        ) {
+                            Text(region.flag, fontSize = 18.sp)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = region.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = region.code,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = verde.textSecondary,
+                            )
+                            if (isSelected) {
+                                Spacer(Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "Selected",
+                                    tint = verde.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
 }
 
 @Composable

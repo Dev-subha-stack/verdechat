@@ -96,11 +96,12 @@ import com.example.data.ChatMessage
 import com.example.data.ChatThread
 import com.example.data.ChatType
 import com.example.data.MediaHelper
+import com.example.data.MessageListenerService
+import com.example.data.MessageNotificationState
 import com.example.data.MessagingRepository
 import com.example.data.NotificationHelper
 import com.example.data.PreferencesManager
 import com.example.data.UiState
-import com.example.data.VirtualBoxDetector
 import com.example.data.authStateFlow
 import com.example.data.signOut
 import com.example.ui.components.UserAvatar
@@ -118,7 +119,6 @@ import com.example.ui.screens.MediaPreviewDialog
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StarredMessagesScreen
 import com.example.ui.screens.UpdatesTab
-import com.example.ui.screens.VirtualBoxSandboxApp
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.ThemePreference
@@ -145,6 +145,9 @@ private sealed interface SubRoute {
 fun VerdeChatRoot(
     launchChatId: String? = null,
     onConsumeLaunchChatId: () -> Unit = {},
+    launchCallSessionId: String? = null,
+    launchAutoAnswerCall: Boolean = false,
+    onConsumeLaunchCall: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { PreferencesManager(context) }
@@ -157,14 +160,13 @@ fun VerdeChatRoot(
     val appLockEnabled by prefs.appLockEnabled.collectAsStateWithLifecycle(initialValue = false)
     val appLockPinHash by prefs.appLockPinHash.collectAsStateWithLifecycle(initialValue = null)
     val appLockUseBiometric by prefs.appLockUseBiometric.collectAsStateWithLifecycle(initialValue = false)
+    val backgroundNotificationsEnabled by prefs.backgroundNotificationsEnabled.collectAsStateWithLifecycle(initialValue = true)
     val downloadedMediaIds by prefs.downloadedMediaIds.collectAsStateWithLifecycle(initialValue = emptySet())
     val chatWallpapers by prefs.chatWallpapers.collectAsStateWithLifecycle(initialValue = emptyMap())
 
     val auth = remember { Firebase.auth }
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val scope = rememberCoroutineScope()
-    val allowTestAccount = remember { VirtualBoxDetector.isVirtualBoxDebugBuild() }
-    var useVirtualBoxTestAccount by remember { mutableStateOf(false) }
 
     var isAppLocked by remember { mutableStateOf(false) }
     var coldStartLockChecked by remember { mutableStateOf(false) }
@@ -212,50 +214,9 @@ fun VerdeChatRoot(
         }
 
         val user = currentUser
-        if (user == null && useVirtualBoxTestAccount && allowTestAccount) {
-            VirtualBoxSandboxApp(
-                themePreference = localTheme,
-                accentColorId = localAccentId,
-                wallpaperId = localWallpaper,
-                customWallpaperPath = localCustomWallpaperPath,
-                wallpaperDimAlpha = localWallpaperDimAlpha,
-                readReceipts = localReadReceipts,
-                appLockEnabled = appLockEnabled,
-                appLockPinHash = appLockPinHash,
-                appLockUseBiometric = appLockUseBiometric,
-                onUpdateThemePrefs = { theme, accent, wp, customPath, dim ->
-                    scope.launch {
-                        prefs.setThemePreference(theme)
-                        prefs.setAccentColorId(accent)
-                        prefs.setWallpaperId(wp)
-                        prefs.setCustomWallpaperPath(customPath)
-                        prefs.setWallpaperDimAlpha(dim)
-                    }
-                },
-                onReadReceiptsChanged = { enabled ->
-                    scope.launch { prefs.setReadReceipts(enabled) }
-                },
-                onSetAppLockPin = { pin ->
-                    coldStartLockChecked = true
-                    scope.launch { prefs.setAppLockPin(pin) }
-                },
-                onDisableAppLock = {
-                    isAppLocked = false
-                    scope.launch { prefs.clearAppLock() }
-                },
-                onAppLockBiometricChanged = { enabled ->
-                    scope.launch { prefs.setAppLockUseBiometric(enabled) }
-                },
-                onExitSandbox = { useVirtualBoxTestAccount = false },
-            )
-        } else if (user == null) {
+        if (user == null) {
             AuthScreen(
-                onAuthSuccess = { useVirtualBoxTestAccount = false },
-                onEnterTestAccount = if (allowTestAccount) {
-                    { useVirtualBoxTestAccount = true }
-                } else {
-                    null
-                },
+                onAuthSuccess = {},
             )
         } else {
             key(user.uid) {
@@ -282,10 +243,17 @@ fun VerdeChatRoot(
                     onAppLockBiometricChanged = { enabled ->
                         scope.launch { prefs.setAppLockUseBiometric(enabled) }
                     },
+                    backgroundNotificationsEnabled = backgroundNotificationsEnabled,
+                    onBackgroundNotificationsChanged = { enabled ->
+                        scope.launch { prefs.setBackgroundNotificationsEnabled(enabled) }
+                    },
                     downloadedMediaIds = downloadedMediaIds,
                     chatWallpapers = chatWallpapers,
                     launchChatId = launchChatId,
                     onConsumeLaunchChatId = onConsumeLaunchChatId,
+                    launchCallSessionId = launchCallSessionId,
+                    launchAutoAnswerCall = launchAutoAnswerCall,
+                    onConsumeLaunchCall = onConsumeLaunchCall,
                 )
             }
         }
@@ -309,10 +277,15 @@ private fun AuthenticatedApp(
     onSetAppLockPin: (String) -> Unit,
     onDisableAppLock: () -> Unit,
     onAppLockBiometricChanged: (Boolean) -> Unit,
+    backgroundNotificationsEnabled: Boolean,
+    onBackgroundNotificationsChanged: (Boolean) -> Unit,
     downloadedMediaIds: Set<String>,
     chatWallpapers: Map<String, String>,
     launchChatId: String?,
     onConsumeLaunchChatId: () -> Unit,
+    launchCallSessionId: String?,
+    launchAutoAnswerCall: Boolean,
+    onConsumeLaunchCall: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -353,6 +326,7 @@ private fun AuthenticatedApp(
     val optimisticReadFingerprints by vm.optimisticReadFingerprints.collectAsStateWithLifecycle()
     val incomingCall by vm.incomingCall.collectAsStateWithLifecycle()
     val downloadingProgress by vm.downloadingProgress.collectAsStateWithLifecycle()
+    val chatLists by vm.chatLists.collectAsStateWithLifecycle()
 
     val userPrivate = (userPrivateState as? UiState.Success)?.data
     val allChats = (chatsState as? UiState.Success)?.data ?: emptyList()
@@ -386,14 +360,24 @@ private fun AuthenticatedApp(
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { }
+    ) { granted ->
+        if (granted && backgroundNotificationsEnabled) {
+            MessageListenerService.start(context)
+        }
+    }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(user.uid, backgroundNotificationsEnabled) {
         NotificationHelper.ensureChannel(context)
+        MessageListenerService.ensureBackgroundChannel(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !NotificationHelper.hasNotificationPermission(context)
         ) {
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (backgroundNotificationsEnabled) {
+            MessageListenerService.start(context)
+        } else {
+            MessageListenerService.stop(context)
         }
     }
 
@@ -421,6 +405,28 @@ private fun AuthenticatedApp(
             subRoute = SubRoute.Chat(launchChatId)
             NotificationHelper.cancelNotification(context, launchChatId)
             onConsumeLaunchChatId()
+        }
+    }
+
+    LaunchedEffect(launchCallSessionId, launchAutoAnswerCall) {
+        if (!launchCallSessionId.isNullOrBlank()) {
+            vm.openIncomingCallFromNotification(
+                sessionId = launchCallSessionId,
+                autoAnswer = launchAutoAnswerCall,
+                onAutoAnswer = { session ->
+                    vm.setActiveCallSessionId(session.id)
+                    activeCall = ActiveCallSession(
+                        peerUid = session.callerUid,
+                        peerName = session.callerName,
+                        peerPhotoUrl = session.callerPhotoUrl,
+                        callType = CallType.fromRaw(session.callType),
+                        sessionId = session.id,
+                        isCaller = false,
+                        offerSdp = session.offerSdp,
+                    )
+                },
+            )
+            onConsumeLaunchCall()
         }
     }
 
@@ -540,6 +546,8 @@ private fun AuthenticatedApp(
                 onSetAppLockPin = onSetAppLockPin,
                 onDisableAppLock = onDisableAppLock,
                 onAppLockBiometricChanged = onAppLockBiometricChanged,
+                backgroundNotificationsEnabled = backgroundNotificationsEnabled,
+                onBackgroundNotificationsChanged = onBackgroundNotificationsChanged,
                 onTestNotification = {
                     val targetChat = allChats.firstOrNull()
                     if (targetChat != null) {
@@ -555,6 +563,8 @@ private fun AuthenticatedApp(
                     }
                 },
                 onSignOut = {
+                    MessageListenerService.stop(context)
+                    MessageNotificationState.clearAll(context)
                     signOut(credentialManager, scope)
                 },
             )
@@ -771,6 +781,13 @@ private fun AuthenticatedApp(
                                                 onOpenSettings = { subRoute = SubRoute.Settings },
                                                 onQuickCameraClick = launchQuickCamera,
                                                 isChatUnread = isChatUnread,
+                                                customLists = chatLists,
+                                                onSaveChatList = { listId, name, chatIds ->
+                                                    vm.saveChatList(listId, name, chatIds)
+                                                },
+                                                onDeleteChatList = { listId, name ->
+                                                    vm.deleteChatList(listId, name)
+                                                },
                                             )
                                         }
                                         VerticalDivider(color = verde.divider)
@@ -852,6 +869,13 @@ private fun AuthenticatedApp(
                                         onOpenSettings = { subRoute = SubRoute.Settings },
                                         onQuickCameraClick = launchQuickCamera,
                                         isChatUnread = isChatUnread,
+                                        customLists = chatLists,
+                                        onSaveChatList = { listId, name, chatIds ->
+                                            vm.saveChatList(listId, name, chatIds)
+                                        },
+                                        onDeleteChatList = { listId, name ->
+                                            vm.deleteChatList(listId, name)
+                                        },
                                     )
                                 }
                             }
@@ -863,8 +887,8 @@ private fun AuthenticatedApp(
                                     publicUsers = publicUsers,
                                     statusesState = statusesState,
                                     channelsState = channelsState,
-                                    onPostStatus = { type, text, bg, media, song ->
-                                        vm.postStatus(type, text, bg, media, song)
+                                    onPostStatus = { type, text, bg, media, song, audienceMode, selectedUids ->
+                                        vm.postStatus(type, text, bg, media, song, audienceMode, selectedUids)
                                     },
                                     onMarkStatusViewed = { st -> vm.markStatusViewed(st) },
                                     onReactToStatus = { st, emoji -> vm.toggleStatusReaction(st, emoji) },
@@ -1105,7 +1129,7 @@ private fun ChatDetailHost(
                 scope.launch { prefs.markMediaDownloaded(downloadedId) }
             }
         },
-        onSendPoll = { q, opts -> vm.sendPoll(chat, q, opts) },
+        onSendPoll = { q, opts, allowMultiple -> vm.sendPoll(chat, q, opts, allowMultiple) },
         onSendLocation = { name, lat, lng -> vm.sendLocation(chat, name, lat, lng) },
         onSendDocument = { docName -> vm.sendDocument(chat, docName) },
         onSendSplitBill = { title, total -> vm.sendSplitBill(chat, title, total) },

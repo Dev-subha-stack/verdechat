@@ -105,6 +105,7 @@ fun SettingsScreen(
     appLockEnabled: Boolean = false,
     appLockPinHash: String? = null,
     appLockUseBiometric: Boolean = false,
+    backgroundNotificationsEnabled: Boolean = true,
     onBack: () -> Unit,
     onUpdateProfile: (String, String) -> Unit,
     onUpdateCustomAvatar: (String?, Boolean) -> Unit,
@@ -119,6 +120,7 @@ fun SettingsScreen(
     onSetAppLockPin: (String) -> Unit = {},
     onDisableAppLock: () -> Unit = {},
     onAppLockBiometricChanged: (Boolean) -> Unit = {},
+    onBackgroundNotificationsChanged: (Boolean) -> Unit = {},
     onTestNotification: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
@@ -355,20 +357,42 @@ fun SettingsScreen(
             }
 
             item(key = "notifications") {
-                ListItem(
-                    headlineContent = { Text("Test direct-reply notification") },
-                    supportingContent = { Text("Post an interactive message notification so you can reply from the shade") },
-                    leadingContent = { Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = verde.textSecondary) },
-                    modifier = Modifier
-                        .clickable {
-                            if (NotificationHelper.hasNotificationPermission(context)) {
-                                onTestNotification()
-                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                Column {
+                    ListItem(
+                        headlineContent = { Text("Background message alerts") },
+                        supportingContent = { Text("Keep incoming notifications & direct reply active outside the app") },
+                        leadingContent = { Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = verde.accent) },
+                        trailingContent = {
+                            Switch(
+                                checked = backgroundNotificationsEnabled,
+                                onCheckedChange = { enabled ->
+                                    if (enabled &&
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        !NotificationHelper.hasNotificationPermission(context)
+                                    ) {
+                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                    onBackgroundNotificationsChanged(enabled)
+                                },
+                                modifier = Modifier.testTag("settings_background_notifications_switch"),
+                            )
+                        },
+                    )
+                    ListItem(
+                        headlineContent = { Text("Test direct-reply notification") },
+                        supportingContent = { Text("Post an interactive message notification so you can reply from the shade") },
+                        leadingContent = { Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = verde.textSecondary) },
+                        modifier = Modifier
+                            .clickable {
+                                if (NotificationHelper.hasNotificationPermission(context)) {
+                                    onTestNotification()
+                                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
                             }
-                        }
-                        .testTag("test_notification_button"),
-                )
+                            .testTag("test_notification_button"),
+                    )
+                }
             }
 
             item(key = "about_legal_section") {
