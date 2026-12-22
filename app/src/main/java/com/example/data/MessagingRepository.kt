@@ -465,6 +465,7 @@ class MessagingRepository(
                 when (MessageType.fromRaw(it.messageType)) {
                     MessageType.IMAGE -> "Photo"
                     MessageType.GIF -> "GIF"
+                    MessageType.STICKER -> "Sticker"
                     MessageType.VIDEO -> "Video (${it.mediaDurationSec ?: 0}s)"
                     MessageType.AUDIO -> "Voice message (${it.mediaDurationSec ?: 0}s)"
                     MessageType.POLL -> "Poll: ${it.pollQuestion.orEmpty()}"
@@ -516,6 +517,7 @@ class MessagingRepository(
                 burnAfterRead -> "Secret message"
                 messageType == MessageType.IMAGE -> if (cleanText.isBlank()) "Photo" else "Photo: $cleanText"
                 messageType == MessageType.GIF -> if (cleanText.isBlank()) "GIF" else "GIF: $cleanText"
+                messageType == MessageType.STICKER -> "Sticker"
                 messageType == MessageType.VIDEO -> if (cleanText.isBlank()) "Video (${mediaDurationSec ?: 0}s)" else "Video: $cleanText"
                 messageType == MessageType.AUDIO -> "Voice message (${mediaDurationSec ?: 0}s)"
                 messageType == MessageType.POLL -> "Poll: ${pollQuestion.orEmpty()}"
@@ -1455,6 +1457,9 @@ class MessagingRepository(
         photoUrl: String? = null,
         clearPhoto: Boolean = false,
         accentColorId: String? = null,
+        lastSeenVisibility: String? = null,
+        onlineVisibility: String? = null,
+        blockedUids: List<String>? = null,
     ): Result<Unit> {
         return try {
             val uid = requireUserId()
@@ -1474,6 +1479,30 @@ class MessagingRepository(
             themeMode?.let { updates["themeMode"] = it }
             wallpaperId?.trim()?.take(120)?.takeIf { it.isNotEmpty() }?.let { updates["wallpaperId"] = it }
             accentColorId?.trim()?.take(40)?.takeIf { it.isNotEmpty() }?.let { updates["accentColorId"] = it }
+            lastSeenVisibility?.takeIf { it in listOf("EVERYONE", "CONTACTS", "NOBODY") }?.let { vis ->
+                updates["lastSeenVisibility"] = vis
+                publicUpdates["showLastSeen"] = vis != "NOBODY"
+                if (onlineVisibility == null) {
+                    val currentOnlineVis = try {
+                        db.collection("users").document(uid).get().await().getString("onlineVisibility")
+                    } catch (_: Exception) {
+                        "EVERYONE"
+                    } ?: "EVERYONE"
+                    publicUpdates["showOnline"] = (currentOnlineVis == "EVERYONE") || (vis != "NOBODY")
+                }
+            }
+            onlineVisibility?.takeIf { it in listOf("EVERYONE", "SAME_AS_LAST_SEEN") }?.let { oVis ->
+                updates["onlineVisibility"] = oVis
+                val effectiveLastSeen = lastSeenVisibility ?: try {
+                    db.collection("users").document(uid).get().await().getString("lastSeenVisibility")
+                } catch (_: Exception) {
+                    "EVERYONE"
+                } ?: "EVERYONE"
+                publicUpdates["showOnline"] = (oVis == "EVERYONE") || (effectiveLastSeen != "NOBODY")
+            }
+            blockedUids?.let { list ->
+                updates["blockedUids"] = list.distinct().take(200)
+            }
 
             if (clearPhoto) {
                 updates["photoUrl"] = FieldValue.delete()
@@ -1499,6 +1528,26 @@ class MessagingRepository(
                 } catch (_: Exception) {
                 }
             }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/${auth.currentUser?.uid}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleBlockedUser(targetUid: String, block: Boolean): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            check(targetUid.isNotBlank() && targetUid != uid) { "Invalid contact" }
+            val op = if (block) FieldValue.arrayUnion(targetUid) else FieldValue.arrayRemove(targetUid)
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "blockedUids" to op,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -16,7 +16,7 @@ enum class ChatType {
 }
 
 enum class MessageType {
-    TEXT, IMAGE, VIDEO, AUDIO, GIF, POLL, LOCATION, DOCUMENT, SPLIT_BILL, SYSTEM;
+    TEXT, IMAGE, VIDEO, AUDIO, GIF, STICKER, POLL, LOCATION, DOCUMENT, SPLIT_BILL, SYSTEM;
 
     companion object {
         fun fromRaw(raw: String?): MessageType =
@@ -105,6 +105,9 @@ data class UserPrivate(
     val themeMode: String = "SYSTEM",
     val wallpaperId: String = "doodle",
     val accentColorId: String = "emerald",
+    val lastSeenVisibility: String = "EVERYONE",
+    val onlineVisibility: String = "EVERYONE",
+    val blockedUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -119,6 +122,8 @@ data class UserPublic(
     val photoUrl: String? = null,
     val discoverable: Boolean = true,
     val online: Boolean = true,
+    val showOnline: Boolean = true,
+    val showLastSeen: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -366,6 +371,12 @@ data class Community(
     val avatarUrl: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+data class MessageSearchHit(
+    val chatId: String,
+    val chatTitle: String,
+    val message: ChatMessage,
 )
 
 sealed interface UiState<out T> {

@@ -46,6 +46,7 @@ fun AnimatedGifImage(
     contentDescription: String,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    isSticker: Boolean = false,
 ) {
     val context = LocalContext.current
     var drawable by remember(source) { mutableStateOf<Drawable?>(null) }
@@ -122,11 +123,11 @@ fun AnimatedGifImage(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                        .background(if (isSticker) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "GIF unavailable",
+                        text = if (isSticker) "Sticker unavailable" else "GIF unavailable",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -136,7 +137,7 @@ fun AnimatedGifImage(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.14f)),
+                        .background(if (isSticker) Color.Transparent else Color.Black.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator(

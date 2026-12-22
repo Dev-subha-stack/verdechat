@@ -1627,6 +1627,7 @@ fun MessageInfoSheet(
             MessageType.VIDEO -> "Video"
             MessageType.AUDIO -> "Voice note"
             MessageType.GIF -> "GIF"
+            MessageType.STICKER -> "Sticker"
             MessageType.POLL -> "Poll"
             MessageType.LOCATION -> "Location"
             MessageType.DOCUMENT -> "Document"

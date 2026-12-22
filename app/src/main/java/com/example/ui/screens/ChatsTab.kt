@@ -49,6 +49,8 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -57,6 +59,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
@@ -126,9 +129,15 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import com.example.data.ChatThread
 import com.example.data.ChatType
+import com.example.data.MessageSearchHit
 import com.example.data.MessageType
+import com.example.data.PreferencesManager
 import com.example.data.UiState
 import com.example.data.UserPublic
 import com.example.ui.components.Base64Image
@@ -177,6 +186,16 @@ fun ChatsTab(
     customLists: List<CustomChatList> = emptyList(),
     onSaveChatList: (listId: String?, name: String, chatIds: List<String>) -> Unit = { _, _, _ -> },
     onDeleteChatList: (listId: String, name: String) -> Unit = { _, _ -> },
+    lockedChatIds: Set<String> = emptySet(),
+    hideLockedChats: Boolean = false,
+    lockedChatsSecretCodeHash: String? = null,
+    onOpenArchivedChats: () -> Unit = {},
+    onOpenLockedChats: () -> Unit = {},
+    onOpenLockedChatsViaSecretCode: () -> Unit = onOpenLockedChats,
+    onToggleLockChat: (ChatThread, Boolean) -> Unit = { _, _ -> },
+    messageSearchHits: List<MessageSearchHit> = emptyList(),
+    onSearchQueryChanged: (String) -> Unit = {},
+    onOpenChatAtMessage: (chatId: String, messageId: String) -> Unit = { cid, _ -> onOpenChat(cid) },
 ) {
     val verde = LocalVerdeColors.current
     val haptic = LocalHapticFeedback.current
@@ -190,26 +209,31 @@ fun ChatsTab(
     var showNewChatSheet by remember { mutableStateOf(false) }
     var showNewGroupDialog by remember { mutableStateOf(false) }
     var contextChat by remember { mutableStateOf<ChatThread?>(null) }
-    var archivedExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(searchQuery, searchOpen) {
+        onSearchQueryChanged(if (searchOpen) searchQuery else "")
+    }
 
     val allChats = (chatsState as? UiState.Success)?.data ?: emptyList()
     val publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList()
+    val lockedChats = remember(allChats, lockedChatIds) {
+        allChats.filter { it.id in lockedChatIds }
+    }
+    val unlockedChats = remember(allChats, lockedChatIds) {
+        allChats.filter { it.id !in lockedChatIds }
+    }
+    val secretCodeMatches = remember(searchOpen, searchQuery, lockedChatsSecretCodeHash) {
+        searchOpen &&
+            !lockedChatsSecretCodeHash.isNullOrBlank() &&
+            PreferencesManager.verifySecretCode(searchQuery, lockedChatsSecretCodeHash)
+    }
     val activeCustomList = remember(customLists, activeCustomListId) {
         activeCustomListId?.let { id -> customLists.firstOrNull { it.id == id } }
     }
-    val archivedChats = remember(allChats, currentUserId, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        allChats.filter { chat ->
-            currentUserId in chat.archivedBy &&
-                (q.isEmpty() ||
-                    chat.resolveDisplayName(currentUserId).lowercase().contains(q) ||
-                    chat.lastMessageText.lowercase().contains(q))
-        }
-    }
-    val archivedCount = allChats.count { currentUserId in it.archivedBy }
+    val archivedCount = unlockedChats.count { currentUserId in it.archivedBy }
 
-    val filteredChats = remember(allChats, activeFilter, activeCustomList, searchQuery, currentUserId, isChatUnread) {
-        allChats.filter { chat ->
+    val filteredChats = remember(unlockedChats, activeFilter, activeCustomList, searchQuery, currentUserId, isChatUnread) {
+        unlockedChats.filter { chat ->
             val isArchived = currentUserId in chat.archivedBy
             val matchesFilter = if (activeCustomList != null) {
                 !isArchived && chat.id in activeCustomList.chatIds
@@ -506,21 +530,123 @@ fun ChatsTab(
                     }
                 }
                 is UiState.Success -> {
-                    val chevronRotation by animateFloatAsState(
-                        targetValue = if (archivedExpanded) 180f else 0f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                        label = "archivedChevron",
-                    )
-
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        if (activeFilter == ChatFilter.ALL && archivedCount > 0) {
+                        // Secret code match row (reveals hidden Locked chats just like WhatsApp!)
+                        if (secretCodeMatches) {
+                            item(key = "secret_code_locked_chats_reveal") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 58.dp)
+                                        .background(verde.accent.copy(alpha = 0.09f))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            searchQuery = ""
+                                            searchOpen = false
+                                            onOpenLockedChatsViaSecretCode()
+                                        }
+                                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                                        .testTag("secret_code_locked_chats_row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.LockOpen,
+                                        contentDescription = "Open locked chats",
+                                        tint = verde.accent,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Spacer(Modifier.width(18.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Locked chats",
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = verde.textPrimary,
+                                        )
+                                        Text(
+                                            text = "Secret code matched • Tap to open",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = verde.accent,
+                                        )
+                                    }
+                                    Surface(
+                                        color = verde.accent.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Text(
+                                            text = lockedChats.size.toString(),
+                                            color = verde.accent,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                            }
+                        }
+
+                        // Locked chats navigation row (completely hidden when hideLockedChats is ON)
+                        if (activeFilter == ChatFilter.ALL &&
+                            searchQuery.isBlank() &&
+                            !hideLockedChats &&
+                            lockedChats.isNotEmpty()
+                        ) {
+                            item(key = "locked_chats_folder_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 54.dp)
+                                        .pressScale(0.985f)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenLockedChats()
+                                        }
+                                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                                        .testTag("locked_chats_folder_row"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = "Locked chats",
+                                        tint = verde.accent,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Spacer(Modifier.width(20.dp))
+                                    Text(
+                                        text = "Locked chats",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = verde.textPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Surface(
+                                        color = verde.accent.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Text(
+                                            text = lockedChats.size.toString(),
+                                            color = verde.accent,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                            }
+                        }
+
+                        // Archived navigation row (opens dedicated Archived screen just like WhatsApp!)
+                        if (activeFilter == ChatFilter.ALL && searchQuery.isBlank() && archivedCount > 0) {
                             item(key = "archived_folder_header") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 52.dp)
                                         .pressScale(0.985f)
-                                        .clickable { archivedExpanded = !archivedExpanded }
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenArchivedChats()
+                                        }
                                         .padding(horizontal = 20.dp, vertical = 12.dp)
                                         .testTag("archived_folder_toggle"),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -550,50 +676,12 @@ fun ChatsTab(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                         )
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    Icon(
-                                        imageVector = Icons.Filled.ExpandMore,
-                                        contentDescription = if (archivedExpanded) "Collapse archived" else "Expand archived",
-                                        tint = verde.textSecondary,
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .rotate(chevronRotation),
-                                    )
                                 }
                                 HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
                             }
-
-                            if (archivedExpanded) {
-                                items(archivedChats, key = { "arch_${it.id}" }) { chat ->
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(verde.chipUnselectedBg.copy(alpha = 0.35f))
-                                            .animateItem(),
-                                    ) {
-                                        androidx.compose.runtime.key(chat.id, true) {
-                                            SwipeableChatItem(
-                                                chat = chat,
-                                                currentUserId = currentUserId,
-                                                selfPhotoUrl = selfPhotoUrl,
-                                                publicUsers = publicUsers,
-                                                isSelected = selectedChatId == chat.id,
-                                                isArchived = true,
-                                                isUnread = isChatUnread(chat),
-                                                onOpenChat = { onOpenChat(chat.id) },
-                                                onLongClick = { contextChat = chat },
-                                                onSwipeToggleArchive = { onToggleChatFlag(chat, "archivedBy") },
-                                            )
-                                        }
-                                    }
-                                }
-                                item(key = "archived_folder_divider") {
-                                    HorizontalDivider(color = verde.divider, thickness = 1.dp)
-                                }
-                            }
                         }
 
-                        if (filteredChats.isEmpty() && !(activeFilter == ChatFilter.ALL && archivedExpanded && archivedChats.isNotEmpty())) {
+                        if (filteredChats.isEmpty() && messageSearchHits.isEmpty() && !secretCodeMatches) {
                             item(key = "empty_chats") {
                                 Column(
                                     modifier = Modifier
@@ -610,7 +698,7 @@ fun ChatsTab(
                                     Spacer(Modifier.height(12.dp))
                                     Text(
                                         text = when {
-                                            searchQuery.isNotBlank() -> "No matching chats"
+                                            searchQuery.isNotBlank() -> "No matching chats or messages"
                                             activeFilter == ChatFilter.ARCHIVED -> "No archived chats"
                                             else -> "Start a conversation"
                                         },
@@ -631,6 +719,18 @@ fun ChatsTab(
                             }
                         }
 
+                        if (searchQuery.trim().isNotEmpty() && filteredChats.isNotEmpty()) {
+                            item(key = "search_chats_header") {
+                                Text(
+                                    text = "Chats",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = verde.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+
                         items(filteredChats, key = { it.id }) { chat ->
                             val isArchived = currentUserId in chat.archivedBy
                             Box(modifier = Modifier.animateItem()) {
@@ -648,6 +748,93 @@ fun ChatsTab(
                                         onSwipeToggleArchive = { onToggleChatFlag(chat, "archivedBy") },
                                     )
                                 }
+                            }
+                        }
+
+                        // Global Message Search Hits
+                        if (searchQuery.trim().length >= 2 && messageSearchHits.isNotEmpty()) {
+                            item(key = "search_messages_header") {
+                                Column {
+                                    if (filteredChats.isNotEmpty()) {
+                                        HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                                    }
+                                    Text(
+                                        text = "Messages (${messageSearchHits.size})",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = verde.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                    )
+                                }
+                            }
+                            items(messageSearchHits, key = { "hit_${it.chatId}_${it.message.id}" }) { hit ->
+                                val rawText = hit.message.text.ifBlank {
+                                    hit.message.pollQuestion ?: hit.message.locationName ?: hit.message.messageType
+                                }
+                                val queryLower = searchQuery.trim().lowercase()
+                                val annotated = remember(rawText, queryLower, verde.accent) {
+                                    buildAnnotatedString {
+                                        val matchIdx = rawText.lowercase().indexOf(queryLower)
+                                        if (matchIdx >= 0 && queryLower.isNotEmpty()) {
+                                            append(rawText.substring(0, matchIdx))
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = verde.accent,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            ) {
+                                                append(rawText.substring(matchIdx, matchIdx + queryLower.length))
+                                            }
+                                            append(rawText.substring(matchIdx + queryLower.length))
+                                        } else {
+                                            append(rawText)
+                                        }
+                                    }
+                                }
+                                ListItem(
+                                    headlineContent = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = hit.chatTitle,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            Text(
+                                                text = TimestampFormatter.formatChatListTime(hit.message.createdAt),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = verde.textSecondary,
+                                            )
+                                        }
+                                    },
+                                    supportingContent = {
+                                        Text(
+                                            text = annotated,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = verde.textSecondary,
+                                        )
+                                    },
+                                    leadingContent = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Search,
+                                            contentDescription = null,
+                                            tint = verde.textSecondary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenChatAtMessage(hit.chatId, hit.message.id)
+                                        }
+                                        .testTag("search_hit_${hit.message.id}"),
+                                )
+                                HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
                             }
                         }
                     }
@@ -711,6 +898,32 @@ fun ChatsTab(
                         onToggleChatFlag(chat, "archivedBy")
                         contextChat = null
                     },
+                )
+                val isChatLocked = chat.id in lockedChatIds
+                ListItem(
+                    headlineContent = { Text(if (isChatLocked) "Unlock chat" else "Lock chat") },
+                    supportingContent = {
+                        Text(
+                            if (isChatLocked) "Move back to main chat list"
+                            else "Hide behind PIN or biometrics",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = verde.textSecondary,
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            if (isChatLocked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = verde.accent,
+                        )
+                    },
+                    modifier = Modifier
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onToggleLockChat(chat, !isChatLocked)
+                            contextChat = null
+                        }
+                        .testTag("context_toggle_lock_chat"),
                 )
             }
         }
@@ -834,7 +1047,7 @@ fun ChatsTab(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun SwipeableChatItem(
+internal fun SwipeableChatItem(
     chat: ChatThread,
     currentUserId: String,
     selfPhotoUrl: String?,
@@ -988,6 +1201,7 @@ private fun SwipeableChatItem(
                             MessageType.fromRaw(chat.lastMessageType) == MessageType.AUDIO -> Icons.Filled.Mic
                             MessageType.fromRaw(chat.lastMessageType) == MessageType.POLL -> Icons.Filled.Poll
                             MessageType.fromRaw(chat.lastMessageType) == MessageType.LOCATION -> Icons.Filled.LocationOn
+                            MessageType.fromRaw(chat.lastMessageType) == MessageType.STICKER -> Icons.Filled.StickyNote2
                             else -> null
                         }
                         if (previewIcon != null) {

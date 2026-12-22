@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -495,12 +496,36 @@ fun PinSetupDialog(
 fun PinVerifyDialog(
     title: String = "Enter current PIN",
     storedPinHash: String?,
+    allowBiometric: Boolean = false,
     onDismiss: () -> Unit,
     onVerified: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val verde = LocalVerdeColors.current
     var currentPin by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
+    val biometricReady = remember(context, allowBiometric) {
+        allowBiometric && isBiometricAvailable(context)
+    }
+
+    fun triggerBiometric() {
+        val activity = context.findFragmentActivity() ?: return
+        launchBiometricPrompt(
+            activity = activity,
+            onSuccess = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onVerified()
+            },
+            onError = {},
+        )
+    }
+
+    LaunchedEffect(biometricReady) {
+        if (biometricReady) {
+            triggerBiometric()
+        }
+    }
 
     fun handleInput(digit: String) {
         if (currentPin.length >= 4) return
@@ -509,8 +534,10 @@ fun PinVerifyDialog(
         currentPin = next
         if (next.length == 4) {
             if (PreferencesManager.verifyPin(next, storedPinHash)) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 onVerified()
             } else {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 errorText = "Incorrect PIN. Try again."
                 currentPin = ""
             }
@@ -546,6 +573,21 @@ fun PinVerifyDialog(
                     onDigit = ::handleInput,
                     onBackspace = { if (currentPin.isNotEmpty()) currentPin = currentPin.dropLast(1) },
                 )
+                if (biometricReady) {
+                    TextButton(
+                        onClick = ::triggerBiometric,
+                        modifier = Modifier.testTag("pin_verify_biometric_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Fingerprint,
+                            contentDescription = null,
+                            tint = verde.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Use biometrics", color = verde.accent)
+                    }
+                }
             }
         },
         confirmButton = {},

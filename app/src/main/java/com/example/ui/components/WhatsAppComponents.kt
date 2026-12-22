@@ -236,8 +236,10 @@ fun ChatWallpaperBackground(
     customWallpaperPath: String? = null,
     dimAlpha: Float = 0.12f,
     modifier: Modifier = Modifier,
+    isDarkOverride: Boolean? = null,
 ) {
     val verde = LocalVerdeColors.current
+    val effectiveIsDark = isDarkOverride ?: verde.isDark
     val customBitmap: ImageBitmap? = remember(wallpaperId, customWallpaperPath) {
         if (wallpaperId == "custom_photo" && !customWallpaperPath.isNullOrBlank()) {
             val f = File(customWallpaperPath)
@@ -257,11 +259,23 @@ fun ChatWallpaperBackground(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            wallpaperId.startsWith("color:") -> {
-                val parsed = wallpaperId.removePrefix("color:").toLongOrNull(16)?.let { Color(it) }
-                    ?: if (verde.isDark) Color(0xFF0E1D24) else Color(0xFFE7F3EE)
+            wallpaperId.startsWith("pattern:") -> {
+                WallpaperPatternCanvas(
+                    patternId = wallpaperId,
+                    isDark = effectiveIsDark,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            wallpaperId.startsWith("solid:") -> {
+                val parsed = WallpaperCatalog.parseHexColor(wallpaperId)
+                    ?: if (effectiveIsDark) Color(0xFF0E1D24) else Color(0xFFE7F3EE)
                 Box(modifier = Modifier.fillMaxSize().background(parsed))
-                val patternRes = if (verde.isDark) R.drawable.img_chat_wallpaper_dark else R.drawable.img_chat_wallpaper
+            }
+            wallpaperId.startsWith("color:") -> {
+                val parsed = WallpaperCatalog.parseHexColor(wallpaperId)
+                    ?: if (effectiveIsDark) Color(0xFF0E1D24) else Color(0xFFE7F3EE)
+                Box(modifier = Modifier.fillMaxSize().background(parsed))
+                val patternRes = if (effectiveIsDark) R.drawable.img_chat_wallpaper_dark else R.drawable.img_chat_wallpaper
                 Image(
                     painter = painterResource(id = patternRes),
                     contentDescription = null,
@@ -276,7 +290,7 @@ fun ChatWallpaperBackground(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            if (verde.isDark) listOf(Color(0xFF071E1A), Color(0xFF0C2E27))
+                            if (effectiveIsDark) listOf(Color(0xFF071E1A), Color(0xFF0C2E27))
                             else listOf(Color(0xFFDFF6EB), Color(0xFFCDEEE0)),
                         ),
                     ),
@@ -286,7 +300,7 @@ fun ChatWallpaperBackground(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            if (verde.isDark) listOf(Color(0xFF081726), Color(0xFF0F2740))
+                            if (effectiveIsDark) listOf(Color(0xFF081726), Color(0xFF0F2740))
                             else listOf(Color(0xFFDEF0FA), Color(0xFFCCE3F6)),
                         ),
                     ),
@@ -296,7 +310,7 @@ fun ChatWallpaperBackground(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            if (verde.isDark) listOf(Color(0xFF23131A), Color(0xFF331B16))
+                            if (effectiveIsDark) listOf(Color(0xFF23131A), Color(0xFF331B16))
                             else listOf(Color(0xFFFFEDE4), Color(0xFFFEDBD0)),
                         ),
                     ),
@@ -306,7 +320,7 @@ fun ChatWallpaperBackground(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            if (verde.isDark) listOf(Color(0xFF091B24), Color(0xFF102A2E), Color(0xFF1A1E36))
+                            if (effectiveIsDark) listOf(Color(0xFF091B24), Color(0xFF102A2E), Color(0xFF1A1E36))
                             else listOf(Color(0xFFDDF7F3), Color(0xFFE3ECFD)),
                         ),
                     ),
@@ -316,7 +330,7 @@ fun ChatWallpaperBackground(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            if (verde.isDark) listOf(Color(0xFF18112B), Color(0xFF24193F))
+                            if (effectiveIsDark) listOf(Color(0xFF18112B), Color(0xFF24193F))
                             else listOf(Color(0xFFF0E8FF), Color(0xFFE4D8FC)),
                         ),
                     ),
@@ -326,7 +340,7 @@ fun ChatWallpaperBackground(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            if (verde.isDark) listOf(Color(0xFF1E1913), Color(0xFF2A221A))
+                            if (effectiveIsDark) listOf(Color(0xFF1E1913), Color(0xFF2A221A))
                             else listOf(Color(0xFFF6EFE4), Color(0xFFEDE2D1)),
                         ),
                     ),
@@ -337,7 +351,7 @@ fun ChatWallpaperBackground(
                     .background(Brush.verticalGradient(listOf(Color(0xFF060B10), Color(0xFF0E161E)))),
             )
             else -> {
-                val resId = if (verde.isDark) R.drawable.img_chat_wallpaper_dark else R.drawable.img_chat_wallpaper
+                val resId = if (effectiveIsDark) R.drawable.img_chat_wallpaper_dark else R.drawable.img_chat_wallpaper
                 Image(
                     painter = painterResource(id = resId),
                     contentDescription = null,
@@ -349,7 +363,7 @@ fun ChatWallpaperBackground(
 
         val effectiveScrim = when {
             customBitmap != null -> dimAlpha.coerceIn(0f, 0.78f)
-            verde.isDark -> (dimAlpha * 0.4f).coerceIn(0f, 0.45f)
+            effectiveIsDark -> (dimAlpha * 0.4f).coerceIn(0f, 0.45f)
             else -> (dimAlpha * 0.25f).coerceIn(0f, 0.3f)
         }
         if (effectiveScrim > 0.01f) {

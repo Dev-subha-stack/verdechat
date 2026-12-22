@@ -41,6 +41,9 @@ service cloud.firestore {
              data.themeMode in ['SYSTEM', 'LIGHT', 'DARK'] &&
              data.wallpaperId is string && data.wallpaperId.size() >= 1 && data.wallpaperId.size() <= 120 &&
              (!('accentColorId' in data) || (data.accentColorId is string && data.accentColorId.size() >= 1 && data.accentColorId.size() <= 40)) &&
+             (!('lastSeenVisibility' in data) || data.lastSeenVisibility in ['EVERYONE', 'CONTACTS', 'NOBODY']) &&
+             (!('onlineVisibility' in data) || data.onlineVisibility in ['EVERYONE', 'SAME_AS_LAST_SEEN']) &&
+             (!('blockedUids' in data) || isBoundedStringList(data.blockedUids, 200)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -52,6 +55,8 @@ service cloud.firestore {
              (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 250000)) &&
              data.discoverable is bool &&
              data.online is bool &&
+             (!('showOnline' in data) || data.showOnline is bool) &&
+             (!('showLastSeen' in data) || data.showLastSeen is bool) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -103,7 +108,7 @@ service cloud.firestore {
              data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
              isBoundedStringList(data.memberUids, 50) && data.memberUids.size() >= 1 &&
-             data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'GIF', 'POLL', 'LOCATION', 'DOCUMENT', 'SPLIT_BILL', 'SYSTEM'] &&
+             data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'GIF', 'STICKER', 'POLL', 'LOCATION', 'DOCUMENT', 'SPLIT_BILL', 'SYSTEM'] &&
              data.text is string && data.text.size() <= 4000 &&
              (!('mediaData' in data) || (data.mediaData is string && data.mediaData.size() <= 900000)) &&
              (!('mediaDurationSec' in data) || (data.mediaDurationSec is int && data.mediaDurationSec >= 0 && data.mediaDurationSec <= 3600)) &&
@@ -239,13 +244,13 @@ service cloud.firestore {
       allow create: if isOwner(userId) && isValidId(userId) &&
                        incoming().userId == userId &&
                        incoming().keys().hasAll(['userId', 'displayName', 'about', 'readReceipts', 'themeMode', 'wallpaperId', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'about', 'photoUrl', 'readReceipts', 'themeMode', 'wallpaperId', 'accentColorId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'about', 'photoUrl', 'readReceipts', 'themeMode', 'wallpaperId', 'accentColorId', 'lastSeenVisibility', 'onlineVisibility', 'blockedUids', 'createdAt', 'updatedAt']) &&
                        isValidUserPrivate(incoming());
       allow update: if isOwner(userId) && isValidId(userId) &&
                        isValidUserPrivate(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'about', 'photoUrl', 'readReceipts', 'themeMode', 'wallpaperId', 'accentColorId', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'about', 'photoUrl', 'readReceipts', 'themeMode', 'wallpaperId', 'accentColorId', 'lastSeenVisibility', 'onlineVisibility', 'blockedUids', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
 
       // Call history subcollection strictly owned by userId
@@ -299,13 +304,13 @@ service cloud.firestore {
       allow create: if isOwner(userId) && isValidId(userId) &&
                        incoming().userId == userId &&
                        incoming().keys().hasAll(['userId', 'displayName', 'about', 'discoverable', 'online', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'about', 'photoUrl', 'discoverable', 'online', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'about', 'photoUrl', 'discoverable', 'online', 'showOnline', 'showLastSeen', 'createdAt', 'updatedAt']) &&
                        isValidUserPublic(incoming());
       allow update: if isOwner(userId) && isValidId(userId) &&
                        isValidUserPublic(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'about', 'photoUrl', 'discoverable', 'online', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'about', 'photoUrl', 'discoverable', 'online', 'showOnline', 'showLastSeen', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
     }
 

@@ -30,8 +30,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Gavel
@@ -43,7 +45,9 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -75,15 +79,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.ChatMessage
 import com.example.data.NotificationHelper
 import com.example.data.UserPrivate
+import com.example.data.UserPublic
 import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.rememberCameraCaptureLauncher
@@ -106,6 +116,8 @@ fun SettingsScreen(
     appLockPinHash: String? = null,
     appLockUseBiometric: Boolean = false,
     backgroundNotificationsEnabled: Boolean = true,
+    publicUsers: List<UserPublic> = emptyList(),
+    lockedChatsCount: Int = 0,
     onBack: () -> Unit,
     onUpdateProfile: (String, String) -> Unit,
     onUpdateCustomAvatar: (String?, Boolean) -> Unit,
@@ -117,6 +129,9 @@ fun SettingsScreen(
         dimAlpha: Float,
     ) -> Unit,
     onReadReceiptsChanged: (Boolean) -> Unit,
+    onUpdatePrivacyVisibility: (lastSeen: String, online: String) -> Unit = { _, _ -> },
+    onToggleBlockUser: (targetUid: String, displayName: String, block: Boolean) -> Unit = { _, _, _ -> },
+    onOpenStarredMessages: () -> Unit = {},
     onSetAppLockPin: (String) -> Unit = {},
     onDisableAppLock: () -> Unit = {},
     onAppLockBiometricChanged: (Boolean) -> Unit = {},
@@ -126,6 +141,7 @@ fun SettingsScreen(
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val verde = LocalVerdeColors.current
 
@@ -134,9 +150,12 @@ fun SettingsScreen(
     var pendingAvatarUri by remember { mutableStateOf<Uri?>(null) }
     var avatarError by remember { mutableStateOf<String?>(null) }
     var showThemeStudio by remember { mutableStateOf(false) }
+    var themeStudioFocusWallpaper by remember { mutableStateOf(false) }
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var showDisablePinVerifyDialog by remember { mutableStateOf(false) }
     var showChangePinVerifyDialog by remember { mutableStateOf(false) }
+    var showLastSeenDialog by remember { mutableStateOf(false) }
+    var showBlockedContactsDialog by remember { mutableStateOf(false) }
     val biometricSupported = remember(context) { isBiometricAvailable(context) }
 
     val avatarGalleryPicker = rememberLauncherForActivityResult(
@@ -159,10 +178,8 @@ fun SettingsScreen(
     }
 
     val currentAccentLabel = AccentThemePalette.fromId(accentColorId).label
-    val currentWallpaperLabel = when {
-        wallpaperId == "custom_photo" -> "Custom Photo"
-        wallpaperId.startsWith("color:") -> "Custom Solid Color"
-        else -> wallpaperId.replaceFirstChar { it.uppercase() }
+    val currentWallpaperLabel = remember(wallpaperId) {
+        com.example.ui.components.WallpaperCatalog.displayLabel(wallpaperId)
     }
 
     Scaffold(
@@ -329,6 +346,60 @@ fun SettingsScreen(
                                 .testTag("app_lock_change_pin_item"),
                         )
                     }
+                    val lastSeenLabel = when (userPrivate?.lastSeenVisibility) {
+                        "CONTACTS" -> "My contacts"
+                        "NOBODY" -> "Nobody"
+                        else -> "Everyone"
+                    }
+                    val onlineLabel = when (userPrivate?.onlineVisibility) {
+                        "SAME_AS_LAST_SEEN" -> "Same as last seen"
+                        else -> "Everyone"
+                    }
+                    ListItem(
+                        headlineContent = { Text("Last seen & online") },
+                        supportingContent = { Text("$lastSeenLabel • Online: $onlineLabel") },
+                        leadingContent = {
+                            Icon(Icons.Filled.Visibility, contentDescription = null, tint = verde.textSecondary)
+                        },
+                        modifier = Modifier
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showLastSeenDialog = true
+                            }
+                            .testTag("settings_last_seen_online_item"),
+                    )
+                    val blockedCount = userPrivate?.blockedUids?.size ?: 0
+                    ListItem(
+                        headlineContent = { Text("Blocked contacts") },
+                        supportingContent = {
+                            Text(if (blockedCount == 0) "None" else "$blockedCount blocked")
+                        },
+                        leadingContent = {
+                            Icon(Icons.Filled.Block, contentDescription = null, tint = verde.textSecondary)
+                        },
+                        modifier = Modifier
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showBlockedContactsDialog = true
+                            }
+                            .testTag("settings_blocked_contacts_item"),
+                    )
+                    ListItem(
+                        headlineContent = { Text("Starred messages") },
+                        supportingContent = {
+                            val lockNote = if (lockedChatsCount > 0) " • $lockedChatsCount locked chat(s) hidden" else ""
+                            Text("View saved messages across chats$lockNote")
+                        },
+                        leadingContent = {
+                            Icon(Icons.Filled.Star, contentDescription = null, tint = verde.textSecondary)
+                        },
+                        modifier = Modifier
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenStarredMessages()
+                            }
+                            .testTag("settings_starred_messages_item"),
+                    )
                 }
             }
 
@@ -340,7 +411,10 @@ fun SettingsScreen(
                     },
                     leadingContent = { Icon(Icons.Filled.Palette, contentDescription = null, tint = verde.accent) },
                     modifier = Modifier
-                        .clickable { showThemeStudio = true }
+                        .clickable {
+                            themeStudioFocusWallpaper = false
+                            showThemeStudio = true
+                        }
                         .testTag("settings_theme_studio_item"),
                 )
             }
@@ -348,10 +422,13 @@ fun SettingsScreen(
             item(key = "wallpaper") {
                 ListItem(
                     headlineContent = { Text("Chat background & wallpaper") },
-                    supportingContent = { Text("$currentWallpaperLabel • Custom photo or colors") },
+                    supportingContent = { Text("$currentWallpaperLabel • Patterns, solid colors & photo") },
                     leadingContent = { Icon(Icons.Filled.Wallpaper, contentDescription = null, tint = verde.textSecondary) },
                     modifier = Modifier
-                        .clickable { showThemeStudio = true }
+                        .clickable {
+                            themeStudioFocusWallpaper = true
+                            showThemeStudio = true
+                        }
                         .testTag("settings_wallpaper_studio_item"),
                 )
             }
@@ -678,6 +755,7 @@ fun SettingsScreen(
             initialHasChatOverride = false,
             initialCustomPhotoPath = customWallpaperPath,
             initialDimAlpha = wallpaperDimAlpha,
+            focusWallpaperOnly = themeStudioFocusWallpaper,
             onDismiss = { showThemeStudio = false },
             onApply = { theme, accent, wp, customPath, dim, _ ->
                 onApplyThemeAndWallpaper(theme, accent, wp, customPath, dim)
@@ -719,6 +797,259 @@ fun SettingsScreen(
             },
         )
     }
+
+    if (showLastSeenDialog) {
+        LastSeenPrivacyDialog(
+            initialLastSeen = userPrivate?.lastSeenVisibility ?: "EVERYONE",
+            initialOnline = userPrivate?.onlineVisibility ?: "EVERYONE",
+            onDismiss = { showLastSeenDialog = false },
+            onSave = { lastSeen, online ->
+                showLastSeenDialog = false
+                onUpdatePrivacyVisibility(lastSeen, online)
+            },
+        )
+    }
+
+    if (showBlockedContactsDialog) {
+        BlockedContactsDialog(
+            currentUserId = userPrivate?.userId.orEmpty(),
+            blockedUids = userPrivate?.blockedUids ?: emptyList(),
+            publicUsers = publicUsers,
+            onDismiss = { showBlockedContactsDialog = false },
+            onToggleBlock = onToggleBlockUser,
+        )
+    }
+}
+
+@Composable
+private fun LastSeenPrivacyDialog(
+    initialLastSeen: String,
+    initialOnline: String,
+    onDismiss: () -> Unit,
+    onSave: (lastSeen: String, online: String) -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    val haptic = LocalHapticFeedback.current
+    var selectedLastSeen by remember { mutableStateOf(initialLastSeen) }
+    var selectedOnline by remember { mutableStateOf(initialOnline) }
+
+    val lastSeenChoices = listOf(
+        "EVERYONE" to "Everyone",
+        "CONTACTS" to "My contacts",
+        "NOBODY" to "Nobody",
+    )
+    val onlineChoices = listOf(
+        "EVERYONE" to "Everyone",
+        "SAME_AS_LAST_SEEN" to "Same as last seen",
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Last seen & online", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Who can see my last seen",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = verde.accent,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                lastSeenChoices.forEach { (value, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedLastSeen = value
+                            }
+                            .padding(vertical = 4.dp)
+                            .testTag("last_seen_option_${value.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = selectedLastSeen == value,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedLastSeen = value
+                            },
+                            colors = RadioButtonDefaults.colors(selectedColor = verde.accent),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                HorizontalDivider(color = verde.divider, modifier = Modifier.padding(vertical = 6.dp))
+                Text(
+                    text = "Who can see when I'm online",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = verde.accent,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                onlineChoices.forEach { (value, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedOnline = value
+                            }
+                            .padding(vertical = 4.dp)
+                            .testTag("online_option_${value.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = selectedOnline == value,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedOnline = value
+                            },
+                            colors = RadioButtonDefaults.colors(selectedColor = verde.accent),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onSave(selectedLastSeen, selectedOnline)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = verde.accent),
+                modifier = Modifier.testTag("last_seen_save_button"),
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun BlockedContactsDialog(
+    currentUserId: String,
+    blockedUids: List<String>,
+    publicUsers: List<UserPublic>,
+    onDismiss: () -> Unit,
+    onToggleBlock: (targetUid: String, displayName: String, block: Boolean) -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    val haptic = LocalHapticFeedback.current
+    var showAddPicker by remember { mutableStateOf(false) }
+
+    val blockedUsers = remember(blockedUids, publicUsers) {
+        blockedUids.map { uid ->
+            publicUsers.firstOrNull { it.userId == uid } ?: UserPublic(userId = uid, displayName = "Contact")
+        }
+    }
+    val availableToBlock = remember(blockedUids, publicUsers, currentUserId) {
+        publicUsers.filter { it.userId != currentUserId && it.userId !in blockedUids }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (showAddPicker) "Block a contact" else "Blocked contacts",
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (showAddPicker) {
+                    if (availableToBlock.isEmpty()) {
+                        Text(
+                            text = "No other contacts available to block.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = verde.textSecondary,
+                        )
+                    } else {
+                        LazyColumn(modifier = Modifier.height(260.dp)) {
+                            items(availableToBlock, key = { it.userId }) { user ->
+                                ListItem(
+                                    headlineContent = { Text(user.displayName, fontWeight = FontWeight.Medium) },
+                                    leadingContent = {
+                                        UserAvatar(name = user.displayName, photoUrl = user.photoUrl, size = 40.dp)
+                                    },
+                                    trailingContent = {
+                                        TextButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onToggleBlock(user.userId, user.displayName, true)
+                                                showAddPicker = false
+                                            },
+                                            modifier = Modifier.testTag("block_contact_${user.userId}"),
+                                        ) {
+                                            Text("Block", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    if (blockedUsers.isEmpty()) {
+                        Text(
+                            text = "Blocked contacts cannot send you direct messages or call you.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = verde.textSecondary,
+                        )
+                    } else {
+                        LazyColumn(modifier = Modifier.height(260.dp)) {
+                            items(blockedUsers, key = { it.userId }) { user ->
+                                ListItem(
+                                    headlineContent = { Text(user.displayName, fontWeight = FontWeight.Medium) },
+                                    leadingContent = {
+                                        UserAvatar(name = user.displayName, photoUrl = user.photoUrl, size = 40.dp)
+                                    },
+                                    trailingContent = {
+                                        TextButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onToggleBlock(user.userId, user.displayName, false)
+                                            },
+                                            modifier = Modifier.testTag("unblock_contact_${user.userId}"),
+                                        ) {
+                                            Text("Unblock", color = verde.accent)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { showAddPicker = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("blocked_contacts_add_button"),
+                    ) {
+                        Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add contact to block list")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (showAddPicker) {
+                TextButton(onClick = { showAddPicker = false }) { Text("Back") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Done") }
+            }
+        },
+    )
 }
 
 @Composable
@@ -777,12 +1108,27 @@ fun StarredMessagesScreen(
     currentUserId: String = "",
     onBack: () -> Unit,
     onOpenChat: (String) -> Unit,
+    onOpenChatAtMessage: (chatId: String, messageId: String) -> Unit = { cid, _ -> onOpenChat(cid) },
     onUnstarMessage: (String, ChatMessage) -> Unit = { _, _ -> },
 ) {
     BackHandler(onBack = onBack)
     val verde = LocalVerdeColors.current
+    val haptic = LocalHapticFeedback.current
+    var filterQuery by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
     val chatNameById = remember(chats, currentUserId) {
         chats.associate { it.id to it.resolveDisplayName(currentUserId) }
+    }
+    val visibleStarred = remember(starredMessages, filterQuery, chatNameById) {
+        val q = filterQuery.trim().lowercase()
+        if (q.isEmpty()) starredMessages
+        else starredMessages.filter { msg ->
+            val chatTitle = chatNameById[msg.chatId].orEmpty()
+            msg.text.lowercase().contains(q) ||
+                msg.senderName.lowercase().contains(q) ||
+                chatTitle.lowercase().contains(q) ||
+                msg.pollQuestion?.lowercase()?.contains(q) == true
+        }
     }
 
     Scaffold(
@@ -790,26 +1136,61 @@ fun StarredMessagesScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = {
+                        if (searchOpen) {
+                            searchOpen = false
+                            filterQuery = ""
+                        } else {
+                            onBack()
+                        }
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 title = {
-                    Column {
-                        Text("Starred messages", fontWeight = FontWeight.SemiBold)
-                        if (starredMessages.isNotEmpty()) {
-                            Text(
-                                text = "${starredMessages.size} saved",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = verde.textSecondary,
-                            )
+                    if (searchOpen) {
+                        OutlinedTextField(
+                            value = filterQuery,
+                            onValueChange = { filterQuery = it },
+                            placeholder = { Text("Search starred messages") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("starred_search_input"),
+                        )
+                    } else {
+                        Column {
+                            Text("Starred messages", fontWeight = FontWeight.SemiBold)
+                            if (starredMessages.isNotEmpty()) {
+                                Text(
+                                    text = "${starredMessages.size} saved",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = verde.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                },
+                actions = {
+                    if (searchOpen) {
+                        if (filterQuery.isNotEmpty()) {
+                            IconButton(onClick = { filterQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    } else if (starredMessages.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchOpen = true },
+                            modifier = Modifier.testTag("starred_search_button"),
+                        ) {
+                            Icon(Icons.Filled.Search, contentDescription = "Search starred messages")
                         }
                     }
                 },
             )
         },
     ) { innerPadding ->
-        if (starredMessages.isEmpty()) {
+        if (visibleStarred.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -819,16 +1200,23 @@ fun StarredMessagesScreen(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Star,
+                    imageVector = if (filterQuery.isNotBlank()) Icons.Filled.Search else Icons.Filled.Star,
                     contentDescription = null,
                     tint = verde.accent.copy(alpha = 0.6f),
                     modifier = Modifier.size(44.dp),
                 )
                 Spacer(Modifier.height(10.dp))
-                Text("No starred messages", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = if (filterQuery.isNotBlank()) "No matching starred messages" else "No starred messages",
+                    style = MaterialTheme.typography.titleMedium,
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Long-press any message in a chat and tap the star icon to save it here.",
+                    text = if (filterQuery.isNotBlank()) {
+                        "Try a different keyword, sender name, or chat name."
+                    } else {
+                        "Long-press any message in a chat and tap the star icon to save it here."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = verde.textSecondary,
                 )
@@ -839,7 +1227,7 @@ fun StarredMessagesScreen(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                items(starredMessages, key = { "${it.chatId}_${it.id}" }) { msg ->
+                items(visibleStarred, key = { "${it.chatId}_${it.id}" }) { msg ->
                     val chatTitle = chatNameById[msg.chatId] ?: "Chat"
                     val previewText = when (com.example.data.MessageType.fromRaw(msg.messageType)) {
                         com.example.data.MessageType.IMAGE -> if (msg.text.isBlank()) "Photo" else "Photo: ${msg.text}"
@@ -856,12 +1244,13 @@ fun StarredMessagesScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(msg.senderName, fontWeight = FontWeight.SemiBold)
+                                Text(msg.senderName, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 Text(
                                     text = "• $chatTitle",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = verde.accent,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         },
@@ -869,6 +1258,7 @@ fun StarredMessagesScreen(
                             Text(
                                 text = previewText,
                                 maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                                 color = verde.textSecondary,
                             )
                         },
@@ -880,7 +1270,10 @@ fun StarredMessagesScreen(
                                     color = verde.textSecondary,
                                 )
                                 IconButton(
-                                    onClick = { onUnstarMessage(msg.chatId, msg) },
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onUnstarMessage(msg.chatId, msg)
+                                    },
                                     modifier = Modifier.testTag("unstar_msg_${msg.id}"),
                                 ) {
                                     Icon(
@@ -893,7 +1286,10 @@ fun StarredMessagesScreen(
                             }
                         },
                         modifier = Modifier
-                            .clickable { onOpenChat(msg.chatId) }
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenChatAtMessage(msg.chatId, msg.id)
+                            }
                             .testTag("starred_item_${msg.id}"),
                     )
                     HorizontalDivider(color = verde.divider, thickness = 0.5.dp)

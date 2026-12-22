@@ -108,6 +108,7 @@ import com.example.ui.components.UserAvatar
 import com.example.ui.components.rememberCameraCaptureLauncher
 import com.example.ui.screens.ActiveCallSession
 import com.example.ui.screens.AppLockScreen
+import com.example.ui.screens.ArchivedChatsScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CallOverlayDialog
 import com.example.ui.screens.CallsTab
@@ -115,10 +116,14 @@ import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatsTab
 import com.example.ui.screens.CommunitiesTab
 import com.example.ui.screens.IncomingCallDialog
+import com.example.ui.screens.LockedChatsScreen
 import com.example.ui.screens.MediaPreviewDialog
+import com.example.ui.screens.PinSetupDialog
+import com.example.ui.screens.PinVerifyDialog
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StarredMessagesScreen
 import com.example.ui.screens.UpdatesTab
+import com.example.ui.screens.isBiometricAvailable
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.ThemePreference
@@ -136,9 +141,11 @@ private enum class HomeTab {
 
 private sealed interface SubRoute {
     data object Home : SubRoute
-    data class Chat(val chatId: String) : SubRoute
+    data class Chat(val chatId: String, val focusMessageId: String? = null) : SubRoute
     data object Settings : SubRoute
     data object Starred : SubRoute
+    data object Archived : SubRoute
+    data object LockedChats : SubRoute
 }
 
 @Composable
@@ -163,6 +170,9 @@ fun VerdeChatRoot(
     val backgroundNotificationsEnabled by prefs.backgroundNotificationsEnabled.collectAsStateWithLifecycle(initialValue = true)
     val downloadedMediaIds by prefs.downloadedMediaIds.collectAsStateWithLifecycle(initialValue = emptySet())
     val chatWallpapers by prefs.chatWallpapers.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val lockedChatIds by prefs.lockedChatIds.collectAsStateWithLifecycle(initialValue = emptySet())
+    val hideLockedChats by prefs.hideLockedChats.collectAsStateWithLifecycle(initialValue = false)
+    val lockedChatsSecretCodeHash by prefs.lockedChatsSecretCodeHash.collectAsStateWithLifecycle(initialValue = null)
 
     val auth = remember { Firebase.auth }
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
@@ -249,6 +259,9 @@ fun VerdeChatRoot(
                     },
                     downloadedMediaIds = downloadedMediaIds,
                     chatWallpapers = chatWallpapers,
+                    lockedChatIds = lockedChatIds,
+                    hideLockedChats = hideLockedChats,
+                    lockedChatsSecretCodeHash = lockedChatsSecretCodeHash,
                     launchChatId = launchChatId,
                     onConsumeLaunchChatId = onConsumeLaunchChatId,
                     launchCallSessionId = launchCallSessionId,
@@ -281,6 +294,9 @@ private fun AuthenticatedApp(
     onBackgroundNotificationsChanged: (Boolean) -> Unit,
     downloadedMediaIds: Set<String>,
     chatWallpapers: Map<String, String>,
+    lockedChatIds: Set<String>,
+    hideLockedChats: Boolean,
+    lockedChatsSecretCodeHash: String?,
     launchChatId: String?,
     onConsumeLaunchChatId: () -> Unit,
     launchCallSessionId: String?,
@@ -349,10 +365,54 @@ private fun AuthenticatedApp(
 
     var activeTab by remember { mutableStateOf(HomeTab.CHATS) }
     var subRoute by remember { mutableStateOf<SubRoute>(SubRoute.Home) }
+    var chatReturnRoute by remember { mutableStateOf<SubRoute>(SubRoute.Home) }
     var activeCall by remember { mutableStateOf<ActiveCallSession?>(null) }
     var pendingQuickPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var isEncodingQuickPhoto by remember { mutableStateOf(false) }
     var pendingQuickPhotoPayload by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var isLockedFolderUnlocked by remember { mutableStateOf(false) }
+    var showUnlockLockedFolderDialog by remember { mutableStateOf(false) }
+    var pendingLockChatId by remember { mutableStateOf<String?>(null) }
+    var showSetupPinForChatLock by remember { mutableStateOf(false) }
+    var globalSearchQuery by remember { mutableStateOf("") }
+
+    val unlockedChats = remember(allChats, lockedChatIds) {
+        allChats.filter { it.id !in lockedChatIds }
+    }
+    val archivedChats = remember(unlockedChats, user.uid) {
+        unlockedChats.filter { user.uid in it.archivedBy }
+    }
+    val lockedChats = remember(allChats, lockedChatIds) {
+        allChats.filter { it.id in lockedChatIds }
+    }
+    val messageSearchHits by remember(unlockedChats, globalSearchQuery) {
+        vm.globalSearchMessages(unlockedChats, globalSearchQuery)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val openLockedChatsPage: () -> Unit = {
+        if (appLockPinHash.isNullOrBlank()) {
+            isLockedFolderUnlocked = true
+            subRoute = SubRoute.LockedChats
+        } else {
+            showUnlockLockedFolderDialog = true
+        }
+    }
+
+    val requestToggleLockChat: (ChatThread, Boolean) -> Unit = { targetChat, lock ->
+        if (!lock) {
+            scope.launch { prefs.setChatLocked(targetChat.id, false) }
+            vm.emitNotice("Chat unlocked")
+        } else if (appLockPinHash.isNullOrBlank()) {
+            pendingLockChatId = targetChat.id
+            showSetupPinForChatLock = true
+        } else {
+            scope.launch { prefs.setChatLocked(targetChat.id, true) }
+            if (subRoute !is SubRoute.LockedChats) {
+                isLockedFolderUnlocked = false
+            }
+            vm.emitNotice("Chat moved to Locked chats")
+        }
+    }
 
     LaunchedEffect(activeCall?.sessionId) {
         vm.setActiveCallSessionId(activeCall?.sessionId)
@@ -384,11 +444,21 @@ private fun AuthenticatedApp(
     val selfPhotoUrl = userPrivate?.photoUrl ?: user.photoUrl?.toString()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(lifecycleOwner, vm) {
+    DisposableEffect(lifecycleOwner, vm, lockedChatIds) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> vm.setAppForeground(true)
-                Lifecycle.Event.ON_STOP -> vm.setAppForeground(false)
+                Lifecycle.Event.ON_STOP -> {
+                    vm.setAppForeground(false)
+                    isLockedFolderUnlocked = false
+                    if (subRoute is SubRoute.LockedChats ||
+                        (subRoute as? SubRoute.Chat)?.chatId in lockedChatIds ||
+                        chatReturnRoute is SubRoute.LockedChats
+                    ) {
+                        subRoute = SubRoute.Home
+                        chatReturnRoute = SubRoute.Home
+                    }
+                }
                 else -> {}
             }
         }
@@ -402,6 +472,7 @@ private fun AuthenticatedApp(
     LaunchedEffect(launchChatId) {
         if (!launchChatId.isNullOrBlank()) {
             activeTab = HomeTab.CHATS
+            chatReturnRoute = SubRoute.Home
             subRoute = SubRoute.Chat(launchChatId)
             NotificationHelper.cancelNotification(context, launchChatId)
             onConsumeLaunchChatId()
@@ -454,10 +525,10 @@ private fun AuthenticatedApp(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpanded = maxWidth >= 840.dp
         val selectedChatId = (subRoute as? SubRoute.Chat)?.chatId
-            ?: if (isExpanded) allChats.firstOrNull()?.id else null
+            ?: if (isExpanded) unlockedChats.firstOrNull()?.id else null
         val visibleOpenChatId = when {
             subRoute is SubRoute.Chat -> (subRoute as SubRoute.Chat).chatId
-            isExpanded && activeTab == HomeTab.CHATS -> allChats.firstOrNull()?.id
+            isExpanded && activeTab == HomeTab.CHATS && subRoute is SubRoute.Home -> unlockedChats.firstOrNull()?.id
             else -> null
         }
 
@@ -475,6 +546,9 @@ private fun AuthenticatedApp(
             when (subRoute) {
                 is SubRoute.Settings -> SubRoute.Settings
                 is SubRoute.Starred -> SubRoute.Starred
+                is SubRoute.Archived -> SubRoute.Archived
+                is SubRoute.LockedChats -> SubRoute.LockedChats
+                is SubRoute.Chat -> if (chatReturnRoute != SubRoute.Home) subRoute else SubRoute.Home
                 else -> SubRoute.Home
             }
         }
@@ -543,6 +617,15 @@ private fun AuthenticatedApp(
                     scope.launch { prefs.setReadReceipts(enabled) }
                     vm.updateProfile(readReceipts = enabled)
                 },
+                publicUsers = publicUsers,
+                lockedChatsCount = lockedChatIds.size,
+                onUpdatePrivacyVisibility = { lastSeen, online ->
+                    vm.updateProfile(lastSeenVisibility = lastSeen, onlineVisibility = online)
+                },
+                onToggleBlockUser = { targetUid, displayName, block ->
+                    vm.toggleBlockUser(targetUid, displayName, block)
+                },
+                onOpenStarredMessages = { subRoute = SubRoute.Starred },
                 onSetAppLockPin = onSetAppLockPin,
                 onDisableAppLock = onDisableAppLock,
                 onAppLockBiometricChanged = onAppLockBiometricChanged,
@@ -568,28 +651,99 @@ private fun AuthenticatedApp(
                     signOut(credentialManager, scope)
                 },
             )
+        } else if (route is SubRoute.Archived) {
+            ArchivedChatsScreen(
+                archivedChats = archivedChats,
+                currentUserId = user.uid,
+                selfPhotoUrl = selfPhotoUrl,
+                publicUsers = publicUsers,
+                selectedChatId = (subRoute as? SubRoute.Chat)?.chatId,
+                isChatUnread = isChatUnread,
+                onBack = {
+                    chatReturnRoute = SubRoute.Home
+                    subRoute = SubRoute.Home
+                },
+                onOpenChat = { cid ->
+                    allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                    chatReturnRoute = SubRoute.Archived
+                    subRoute = SubRoute.Chat(cid)
+                },
+                onToggleChatFlag = { chat, field -> vm.toggleChatFlag(chat, field) },
+                onToggleLockChat = requestToggleLockChat,
+            )
+        } else if (route is SubRoute.LockedChats) {
+            LockedChatsScreen(
+                lockedChats = lockedChats,
+                currentUserId = user.uid,
+                selfPhotoUrl = selfPhotoUrl,
+                publicUsers = publicUsers,
+                selectedChatId = (subRoute as? SubRoute.Chat)?.chatId,
+                hideLockedChats = hideLockedChats,
+                hasSecretCode = !lockedChatsSecretCodeHash.isNullOrBlank(),
+                isChatUnread = isChatUnread,
+                onBack = {
+                    isLockedFolderUnlocked = false
+                    chatReturnRoute = SubRoute.Home
+                    subRoute = SubRoute.Home
+                },
+                onOpenChat = { cid ->
+                    allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                    chatReturnRoute = SubRoute.LockedChats
+                    subRoute = SubRoute.Chat(cid)
+                },
+                onToggleChatFlag = { chat, field -> vm.toggleChatFlag(chat, field) },
+                onUnlockChat = { chat -> requestToggleLockChat(chat, false) },
+                onSetHideLockedChats = { hidden ->
+                    scope.launch { prefs.setHideLockedChats(hidden) }
+                    vm.emitNotice(
+                        if (hidden) "Locked chats hidden — type your secret code in Search to open"
+                        else "Locked chats row is now visible"
+                    )
+                },
+                onSetSecretCode = { code, hideNow ->
+                    scope.launch { prefs.setLockedChatsSecretCode(code, hideNow = hideNow) }
+                    vm.emitNotice(
+                        if (hideNow) "Secret code saved & locked chats hidden"
+                        else "Secret code updated"
+                    )
+                },
+                onClearSecretCode = {
+                    scope.launch { prefs.clearLockedChatsSecretCode() }
+                    vm.emitNotice("Secret code removed")
+                },
+            )
         } else if (route is SubRoute.Starred) {
             BackHandler { subRoute = SubRoute.Home }
-            val chatIds = remember(allChats) { allChats.map { it.id } }
+            val visibleChatsForStarred = remember(allChats, lockedChatIds, isLockedFolderUnlocked) {
+                if (isLockedFolderUnlocked) allChats else allChats.filter { it.id !in lockedChatIds }
+            }
+            val chatIds = remember(visibleChatsForStarred) { visibleChatsForStarred.map { it.id } }
             val allStarred by remember(chatIds) {
                 vm.allStarredMessages(chatIds)
             }.collectAsStateWithLifecycle(initialValue = emptyList())
 
             StarredMessagesScreen(
                 starredMessages = allStarred,
-                chats = allChats,
+                chats = visibleChatsForStarred,
                 currentUserId = user.uid,
                 onBack = { subRoute = SubRoute.Home },
                 onOpenChat = { cid ->
                     allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                    chatReturnRoute = SubRoute.Home
                     subRoute = SubRoute.Chat(cid)
+                },
+                onOpenChatAtMessage = { cid, mid ->
+                    allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                    chatReturnRoute = SubRoute.Home
+                    subRoute = SubRoute.Chat(cid, focusMessageId = mid)
                 },
                 onUnstarMessage = { cid, msg -> vm.toggleStar(cid, msg) },
             )
-        } else if (!isExpanded && route is SubRoute.Chat) {
+        } else if (route is SubRoute.Chat && (!isExpanded || chatReturnRoute != SubRoute.Home)) {
             val chatId = route.chatId
             val chat = allChats.firstOrNull { it.id == chatId }
-            BackHandler { subRoute = SubRoute.Home }
+            val backTarget = chatReturnRoute
+            BackHandler { subRoute = backTarget }
             if (chat != null) {
                 ChatDetailHost(
                     chat = chat,
@@ -608,7 +762,7 @@ private fun AuthenticatedApp(
                     downloadingProgress = downloadingProgress,
                     readReceipts = effectiveReadReceipts,
                     showBackButton = true,
-                    onBack = { subRoute = SubRoute.Home },
+                    onBack = { subRoute = backTarget },
                     onStartCall = { type ->
                         val peerUid = chat.memberUids.firstOrNull { it != user.uid }
                         if (peerUid == null) {
@@ -631,9 +785,13 @@ private fun AuthenticatedApp(
                     },
                     onOpenWallpaperSettings = { subRoute = SubRoute.Settings },
                     onOpenStarredMessages = { subRoute = SubRoute.Starred },
+                    initialFocusMessageId = route.focusMessageId,
+                    userPrivate = userPrivate,
+                    isChatLocked = chat.id in lockedChatIds,
+                    onToggleLockChat = { requestToggleLockChat(chat, chat.id !in lockedChatIds) },
                 )
             } else {
-                LaunchedEffect(Unit) { subRoute = SubRoute.Home }
+                LaunchedEffect(Unit) { subRoute = backTarget }
             }
         } else {
             // Main tabbed layout (with NavigationRail on Expanded screens, NavigationBar on Compact/Medium)
@@ -763,16 +921,24 @@ private fun AuthenticatedApp(
                                                 selectedChatId = selectedChatId,
                                                 onOpenChat = { cid ->
                                                     allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                                                    chatReturnRoute = SubRoute.Home
                                                     subRoute = SubRoute.Chat(cid)
                                                 },
                                                 onOpenDirectChat = { peer ->
-                                                    vm.openDirectChat(peer) { cid -> subRoute = SubRoute.Chat(cid) }
+                                                    vm.openDirectChat(peer) { cid ->
+                                                        chatReturnRoute = SubRoute.Home
+                                                        subRoute = SubRoute.Chat(cid)
+                                                    }
                                                 },
                                                 onCreateGroup = { title, desc, peers ->
-                                                    vm.createGroup(title, desc, peers) { cid -> subRoute = SubRoute.Chat(cid) }
+                                                    vm.createGroup(title, desc, peers) { cid ->
+                                                        chatReturnRoute = SubRoute.Home
+                                                        subRoute = SubRoute.Chat(cid)
+                                                    }
                                                 },
                                                 onCreateGroupDetailed = { title, desc, peers, avatarUrl, editOnly, sendOnly, addOnly, approveNew ->
                                                     vm.createGroup(title, desc, peers, avatarUrl, editOnly, sendOnly, addOnly, approveNew) { cid ->
+                                                        chatReturnRoute = SubRoute.Home
                                                         subRoute = SubRoute.Chat(cid)
                                                     }
                                                 },
@@ -787,6 +953,23 @@ private fun AuthenticatedApp(
                                                 },
                                                 onDeleteChatList = { listId, name ->
                                                     vm.deleteChatList(listId, name)
+                                                },
+                                                lockedChatIds = lockedChatIds,
+                                                hideLockedChats = hideLockedChats,
+                                                lockedChatsSecretCodeHash = lockedChatsSecretCodeHash,
+                                                onOpenArchivedChats = { subRoute = SubRoute.Archived },
+                                                onOpenLockedChats = openLockedChatsPage,
+                                                onOpenLockedChatsViaSecretCode = {
+                                                    isLockedFolderUnlocked = true
+                                                    subRoute = SubRoute.LockedChats
+                                                },
+                                                onToggleLockChat = requestToggleLockChat,
+                                                messageSearchHits = messageSearchHits,
+                                                onSearchQueryChanged = { globalSearchQuery = it },
+                                                onOpenChatAtMessage = { cid, mid ->
+                                                    allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                                                    chatReturnRoute = SubRoute.Home
+                                                    subRoute = SubRoute.Chat(cid, focusMessageId = mid)
                                                 },
                                             )
                                         }
@@ -834,6 +1017,10 @@ private fun AuthenticatedApp(
                                                     },
                                                     onOpenWallpaperSettings = { subRoute = SubRoute.Settings },
                                                     onOpenStarredMessages = { subRoute = SubRoute.Starred },
+                                                    initialFocusMessageId = (subRoute as? SubRoute.Chat)?.takeIf { it.chatId == detailChat.id }?.focusMessageId,
+                                                    userPrivate = userPrivate,
+                                                    isChatLocked = detailChat.id in lockedChatIds,
+                                                    onToggleLockChat = { requestToggleLockChat(detailChat, detailChat.id !in lockedChatIds) },
                                                 )
                                             } else {
                                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -851,16 +1038,24 @@ private fun AuthenticatedApp(
                                         selectedChatId = null,
                                         onOpenChat = { cid ->
                                             allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                                            chatReturnRoute = SubRoute.Home
                                             subRoute = SubRoute.Chat(cid)
                                         },
                                         onOpenDirectChat = { peer ->
-                                            vm.openDirectChat(peer) { cid -> subRoute = SubRoute.Chat(cid) }
+                                            vm.openDirectChat(peer) { cid ->
+                                                chatReturnRoute = SubRoute.Home
+                                                subRoute = SubRoute.Chat(cid)
+                                            }
                                         },
                                         onCreateGroup = { title, desc, peers ->
-                                            vm.createGroup(title, desc, peers) { cid -> subRoute = SubRoute.Chat(cid) }
+                                            vm.createGroup(title, desc, peers) { cid ->
+                                                chatReturnRoute = SubRoute.Home
+                                                subRoute = SubRoute.Chat(cid)
+                                            }
                                         },
                                         onCreateGroupDetailed = { title, desc, peers, avatarUrl, editOnly, sendOnly, addOnly, approveNew ->
                                             vm.createGroup(title, desc, peers, avatarUrl, editOnly, sendOnly, addOnly, approveNew) { cid ->
+                                                chatReturnRoute = SubRoute.Home
                                                 subRoute = SubRoute.Chat(cid)
                                             }
                                         },
@@ -875,6 +1070,23 @@ private fun AuthenticatedApp(
                                         },
                                         onDeleteChatList = { listId, name ->
                                             vm.deleteChatList(listId, name)
+                                        },
+                                        lockedChatIds = lockedChatIds,
+                                        hideLockedChats = hideLockedChats,
+                                        lockedChatsSecretCodeHash = lockedChatsSecretCodeHash,
+                                        onOpenArchivedChats = { subRoute = SubRoute.Archived },
+                                        onOpenLockedChats = openLockedChatsPage,
+                                        onOpenLockedChatsViaSecretCode = {
+                                            isLockedFolderUnlocked = true
+                                            subRoute = SubRoute.LockedChats
+                                        },
+                                        onToggleLockChat = requestToggleLockChat,
+                                        messageSearchHits = messageSearchHits,
+                                        onSearchQueryChanged = { globalSearchQuery = it },
+                                        onOpenChatAtMessage = { cid, mid ->
+                                            allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
+                                            chatReturnRoute = SubRoute.Home
+                                            subRoute = SubRoute.Chat(cid, focusMessageId = mid)
                                         },
                                     )
                                 }
@@ -1049,6 +1261,41 @@ private fun AuthenticatedApp(
             }
         }
     }
+
+    if (showUnlockLockedFolderDialog) {
+        PinVerifyDialog(
+            title = "Unlock locked chats",
+            storedPinHash = appLockPinHash,
+            allowBiometric = appLockUseBiometric || isBiometricAvailable(context),
+            onDismiss = { showUnlockLockedFolderDialog = false },
+            onVerified = {
+                showUnlockLockedFolderDialog = false
+                isLockedFolderUnlocked = true
+                subRoute = SubRoute.LockedChats
+            },
+        )
+    }
+
+    if (showSetupPinForChatLock) {
+        PinSetupDialog(
+            title = "Set PIN to lock chats",
+            onDismiss = {
+                showSetupPinForChatLock = false
+                pendingLockChatId = null
+            },
+            onPinConfirmed = { newPin ->
+                val targetId = pendingLockChatId
+                showSetupPinForChatLock = false
+                pendingLockChatId = null
+                onSetAppLockPin(newPin)
+                if (!targetId.isNullOrBlank()) {
+                    scope.launch { prefs.setChatLocked(targetId, true) }
+                    isLockedFolderUnlocked = false
+                    vm.emitNotice("PIN set & chat locked")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1073,6 +1320,10 @@ private fun ChatDetailHost(
     onStartCall: (CallType) -> Unit,
     onOpenWallpaperSettings: () -> Unit,
     onOpenStarredMessages: () -> Unit,
+    initialFocusMessageId: String? = null,
+    userPrivate: com.example.data.UserPrivate? = null,
+    isChatLocked: Boolean = false,
+    onToggleLockChat: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1122,6 +1373,7 @@ private fun ChatDetailHost(
         onCancelScheduled = { id -> vm.cancelScheduledMessage(id) },
         onSendImage = { caption, data, reply -> vm.sendImage(chat, caption, data, reply) },
         onSendGif = { caption, gifSource, reply -> vm.sendGif(chat, caption, gifSource, reply) },
+        onSendSticker = { stickerSource, reply -> vm.sendSticker(chat, stickerSource, reply) },
         onSendVideo = { caption, data, dur, reply -> vm.sendVideo(chat, caption, data, dur, reply) },
         onSendVoiceNote = { data, dur, wave, reply -> vm.sendVoiceNote(chat, data, dur, wave, reply) },
         onDownloadMedia = { mediaMsg ->
@@ -1189,6 +1441,23 @@ private fun ChatDetailHost(
         onToggleMute = { vm.toggleChatFlag(chat, "mutedBy") },
         onToggleArchive = { vm.toggleChatFlag(chat, "archivedBy") },
         onOpenStarredMessages = onOpenStarredMessages,
+        initialFocusMessageId = initialFocusMessageId,
+        hideOthersPresence = userPrivate?.lastSeenVisibility == "NOBODY",
+        isChatLocked = isChatLocked,
+        onToggleLockChat = onToggleLockChat,
+        isPeerBlocked = run {
+            val peerUid = chat.memberUids.firstOrNull { it != vm.currentUserId }
+            ChatType.fromRaw(chat.chatType) == ChatType.DIRECT &&
+                peerUid != null &&
+                peerUid in (userPrivate?.blockedUids ?: emptyList())
+        },
+        onToggleBlockPeer = {
+            val peerUid = chat.memberUids.firstOrNull { it != vm.currentUserId }
+            if (peerUid != null) {
+                val blockedNow = peerUid in (userPrivate?.blockedUids ?: emptyList())
+                vm.toggleBlockUser(peerUid, chat.resolveDisplayName(vm.currentUserId), !blockedNow)
+            }
+        },
         onPreviewNotification = {
             if (NotificationHelper.hasNotificationPermission(context)) {
                 NotificationHelper.showIncomingMessageNotification(

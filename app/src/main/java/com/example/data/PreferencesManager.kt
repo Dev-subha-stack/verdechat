@@ -28,6 +28,9 @@ class PreferencesManager(private val context: Context) {
     private val appLockUseBiometricKey = booleanPreferencesKey("app_lock_use_biometric")
     private val musicCountryCodeKey = stringPreferencesKey("music_country_code")
     private val backgroundNotificationsEnabledKey = booleanPreferencesKey("background_notifications_enabled")
+    private val lockedChatIdsKey = stringSetPreferencesKey("locked_chat_ids")
+    private val hideLockedChatsKey = booleanPreferencesKey("hide_locked_chats")
+    private val lockedChatsSecretCodeHashKey = stringPreferencesKey("locked_chats_secret_code_hash")
 
     val themePreference: Flow<ThemePreference> = context.verdeDataStore.data.map { prefs ->
         ThemePreference.fromRaw(prefs[themeKey])
@@ -75,6 +78,18 @@ class PreferencesManager(private val context: Context) {
 
     val backgroundNotificationsEnabled: Flow<Boolean> = context.verdeDataStore.data.map { prefs ->
         prefs[backgroundNotificationsEnabledKey] ?: true
+    }
+
+    val lockedChatIds: Flow<Set<String>> = context.verdeDataStore.data.map { prefs ->
+        prefs[lockedChatIdsKey] ?: emptySet()
+    }
+
+    val hideLockedChats: Flow<Boolean> = context.verdeDataStore.data.map { prefs ->
+        prefs[hideLockedChatsKey] ?: false
+    }
+
+    val lockedChatsSecretCodeHash: Flow<String?> = context.verdeDataStore.data.map { prefs ->
+        prefs[lockedChatsSecretCodeHashKey]?.takeIf { it.isNotBlank() }
     }
 
     val chatWallpapers: Flow<Map<String, String>> = context.verdeDataStore.data.map { prefs ->
@@ -163,6 +178,43 @@ class PreferencesManager(private val context: Context) {
         context.verdeDataStore.edit { it[backgroundNotificationsEnabledKey] = enabled }
     }
 
+    suspend fun setChatLocked(chatId: String, locked: Boolean) {
+        if (chatId.isBlank()) return
+        context.verdeDataStore.edit { prefs ->
+            val current = prefs[lockedChatIdsKey] ?: emptySet()
+            prefs[lockedChatIdsKey] = if (locked) current + chatId else current - chatId
+        }
+    }
+
+    suspend fun clearLockedChats() {
+        context.verdeDataStore.edit { it.remove(lockedChatIdsKey) }
+    }
+
+    suspend fun setHideLockedChats(hidden: Boolean) {
+        context.verdeDataStore.edit { prefs ->
+            prefs[hideLockedChatsKey] = hidden
+        }
+    }
+
+    suspend fun setLockedChatsSecretCode(code: String, hideNow: Boolean? = null) {
+        val clean = code.trim()
+        if (clean.isEmpty()) return
+        val hash = hashSecretCode(clean)
+        context.verdeDataStore.edit { prefs ->
+            prefs[lockedChatsSecretCodeHashKey] = hash
+            if (hideNow != null) {
+                prefs[hideLockedChatsKey] = hideNow
+            }
+        }
+    }
+
+    suspend fun clearLockedChatsSecretCode() {
+        context.verdeDataStore.edit { prefs ->
+            prefs.remove(lockedChatsSecretCodeHashKey)
+            prefs[hideLockedChatsKey] = false
+        }
+    }
+
     suspend fun markMediaDownloaded(messageId: String) {
         if (messageId.isBlank()) return
         context.verdeDataStore.edit { prefs ->
@@ -199,6 +251,19 @@ class PreferencesManager(private val context: Context) {
         fun verifyPin(pin: String, storedHash: String?): Boolean {
             if (storedHash.isNullOrBlank() || pin.isBlank()) return false
             return hashPin(pin) == storedHash
+        }
+
+        fun hashSecretCode(code: String): String {
+            val salt = "verdechat_secret_v1:"
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val bytes = digest.digest((salt + code.trim()).toByteArray(Charsets.UTF_8))
+            return bytes.joinToString("") { "%02x".format(it) }
+        }
+
+        fun verifySecretCode(input: String, storedHash: String?): Boolean {
+            val clean = input.trim()
+            if (storedHash.isNullOrBlank() || clean.isEmpty()) return false
+            return hashSecretCode(clean) == storedHash
         }
     }
 }

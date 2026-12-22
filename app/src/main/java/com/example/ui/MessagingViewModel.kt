@@ -19,6 +19,7 @@ import com.example.data.CustomChatList
 import com.example.data.IceCandidateRecord
 import com.example.data.MediaHelper
 import com.example.data.MessageNotificationState
+import com.example.data.MessageSearchHit
 import com.example.data.MessageType
 import com.example.data.MessagingRepository
 import com.example.data.NotificationHelper
@@ -353,6 +354,40 @@ class MessagingViewModel(
         }
     }
 
+    fun globalSearchMessages(
+        chats: List<ChatThread>,
+        query: String,
+    ): Flow<List<MessageSearchHit>> {
+        val clean = query.trim().lowercase()
+        if (clean.length < 2 || chats.isEmpty()) return flowOf(emptyList())
+        val titleById = chats.associate { it.id to it.resolveDisplayName(currentUserId) }
+        val flows = chats.distinctBy { it.id }.take(25).map { chat ->
+            messagesForChat(chat.id)
+        }
+        return combine(flows) { states ->
+            states.flatMap { state ->
+                (state as? UiState.Success)?.data.orEmpty()
+            }
+                .filter { msg ->
+                    !msg.deletedForEveryone &&
+                        MessageType.fromRaw(msg.messageType) != MessageType.SYSTEM &&
+                        (msg.text.lowercase().contains(clean) ||
+                            msg.senderName.lowercase().contains(clean) ||
+                            msg.pollQuestion?.lowercase()?.contains(clean) == true ||
+                            msg.locationName?.lowercase()?.contains(clean) == true)
+                }
+                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                .take(40)
+                .map { msg ->
+                    MessageSearchHit(
+                        chatId = msg.chatId,
+                        chatTitle = titleById[msg.chatId] ?: "Chat",
+                        message = msg,
+                    )
+                }
+        }
+    }
+
     fun postsForChannel(channelId: String): StateFlow<UiState<List<ChannelPost>>> {
         return channelPostFlows.getOrPut(channelId) {
             repository.observeChannelPosts(channelId)
@@ -671,6 +706,20 @@ class MessagingViewModel(
                 mediaData = gifSource,
                 replyTo = replyTo,
             ).onFailure { _events.tryEmit(it.localizedMessage ?: "Failed to send GIF") }
+        }
+    }
+
+    fun sendSticker(chat: ChatThread, stickerSource: String, replyTo: ChatMessage? = null) {
+        typingStateByChat[chat.id] = false
+        viewModelScope.launch {
+            repository.sendMessage(
+                chat = chat,
+                senderName = currentDisplayName(),
+                messageType = MessageType.STICKER,
+                text = "",
+                mediaData = stickerSource,
+                replyTo = replyTo,
+            ).onFailure { _events.tryEmit(it.localizedMessage ?: "Failed to send sticker") }
         }
     }
 
@@ -1166,6 +1215,8 @@ class MessagingViewModel(
         photoUrl: String? = null,
         clearPhoto: Boolean = false,
         accentColorId: String? = null,
+        lastSeenVisibility: String? = null,
+        onlineVisibility: String? = null,
     ) {
         viewModelScope.launch {
             repository.updateProfileAndSettings(
@@ -1177,9 +1228,23 @@ class MessagingViewModel(
                 photoUrl = photoUrl,
                 clearPhoto = clearPhoto,
                 accentColorId = accentColorId,
+                lastSeenVisibility = lastSeenVisibility,
+                onlineVisibility = onlineVisibility,
             )
                 .onSuccess { _events.tryEmit("Settings saved") }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "Update failed") }
+        }
+    }
+
+    fun toggleBlockUser(targetUid: String, displayName: String, block: Boolean) {
+        viewModelScope.launch {
+            repository.toggleBlockedUser(targetUid, block)
+                .onSuccess {
+                    _events.tryEmit(
+                        if (block) "Blocked $displayName" else "Unblocked $displayName"
+                    )
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not update block list") }
         }
     }
 

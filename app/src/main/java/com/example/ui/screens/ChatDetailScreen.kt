@@ -73,6 +73,7 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
@@ -95,6 +96,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.CircularProgressIndicator
@@ -223,6 +225,7 @@ fun ChatDetailScreen(
     onCancelScheduled: (String) -> Unit,
     onSendImage: (String, String, ChatMessage?) -> Unit,
     onSendGif: (String, String, ChatMessage?) -> Unit = { _, _, _ -> },
+    onSendSticker: (String, ChatMessage?) -> Unit = { _, _ -> },
     onSendVideo: (String, String, Long, ChatMessage?) -> Unit = { _, _, _, _ -> },
     onSendVoiceNote: (String?, Long, List<Long>, ChatMessage?) -> Unit,
     onDownloadMedia: (ChatMessage) -> Unit = {},
@@ -267,6 +270,12 @@ fun ChatDetailScreen(
     onToggleArchive: () -> Unit = {},
     onOpenStarredMessages: () -> Unit = {},
     onPreviewNotification: () -> Unit,
+    initialFocusMessageId: String? = null,
+    hideOthersPresence: Boolean = false,
+    isChatLocked: Boolean = false,
+    onToggleLockChat: () -> Unit = {},
+    isPeerBlocked: Boolean = false,
+    onToggleBlockPeer: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -540,7 +549,8 @@ fun ChatDetailScreen(
         }.map { it.id }
     }
     val searchMatchIdSet = remember(searchMatchIds) { searchMatchIds.toSet() }
-    val activeSearchMatchId = searchMatchIds.getOrNull(activeSearchMatchPos)
+    var focusedJumpMessageId by remember(chat.id, initialFocusMessageId) { mutableStateOf(initialFocusMessageId) }
+    val activeSearchMatchId = searchMatchIds.getOrNull(activeSearchMatchPos) ?: focusedJumpMessageId
     val listState = rememberLazyListState()
     val someoneTyping = chat.typingUids.any { it != currentUserId }
 
@@ -549,6 +559,20 @@ fun ChatDetailScreen(
             activeSearchMatchPos = searchMatchIds.lastIndex
         } else {
             activeSearchMatchPos = 0
+        }
+    }
+
+    LaunchedEffect(initialFocusMessageId, filteredMessages.size) {
+        val targetId = initialFocusMessageId ?: return@LaunchedEffect
+        val idx = filteredMessages.indexOfFirst { it.id == targetId }
+        if (idx >= 0) {
+            val headerOffset = 1 + if (chat.disappearingSeconds > 0L) 1 else 0
+            listState.animateScrollToItem(idx + headerOffset)
+            focusedJumpMessageId = targetId
+            delay(2400L)
+            if (focusedJumpMessageId == targetId) {
+                focusedJumpMessageId = null
+            }
         }
     }
 
@@ -563,7 +587,7 @@ fun ChatDetailScreen(
     }
 
     LaunchedEffect(filteredMessages.size, someoneTyping) {
-        if (!inChatSearchOpen && (filteredMessages.isNotEmpty() || someoneTyping)) {
+        if (!inChatSearchOpen && initialFocusMessageId == null && (filteredMessages.isNotEmpty() || someoneTyping)) {
             val totalItems = listState.layoutInfo.totalItemsCount
             val targetIdx = if (totalItems > 0) totalItems - 1 else filteredMessages.size
             listState.animateScrollToItem(targetIdx)
@@ -584,9 +608,15 @@ fun ChatDetailScreen(
     val chatTitle = chat.resolveDisplayName(currentUserId)
     val isGroup = ChatType.fromRaw(chat.chatType) != ChatType.DIRECT
     val peerUid = chat.memberUids.firstOrNull { it != currentUserId }
-    val peerOnline = peerUid != null && publicUsers.any { it.userId == peerUid && it.online }
+    val peerProfile = peerUid?.let { uid -> publicUsers.firstOrNull { it.userId == uid } }
+    val peerOnline = !hideOthersPresence &&
+        !isPeerBlocked &&
+        peerProfile != null &&
+        peerProfile.showOnline &&
+        peerProfile.online
 
     val subtitle = when {
+        isPeerBlocked -> "blocked"
         someoneTyping -> "typing..."
         chat.isSelfChat(currentUserId) -> "Message yourself"
         isGroup -> "${chat.memberUids.size} members"
@@ -1482,7 +1512,41 @@ fun ChatDetailScreen(
                     label = "recDotAlpha",
                 )
 
-                if (!canSendMessages) {
+                if (isPeerBlocked && !isGroup) {
+                    Surface(
+                        color = verde.topBarContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.5.dp, verde.divider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleBlockPeer()
+                            }
+                            .testTag("blocked_contact_banner"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Block,
+                                contentDescription = null,
+                                tint = verde.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "You blocked this contact. Tap to unblock.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = verde.accent,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                } else if (!canSendMessages) {
                     Surface(
                         color = verde.topBarContainer,
                         shape = RoundedCornerShape(16.dp),
@@ -1730,11 +1794,17 @@ fun ChatDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.padding(horizontal = 4.dp),
                                     ) {
-                                        IconButton(onClick = { showEmojiDrawer = !showEmojiDrawer }) {
+                                        IconButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                showEmojiDrawer = !showEmojiDrawer
+                                            },
+                                            modifier = Modifier.testTag("composer_stickers_button"),
+                                        ) {
                                             Icon(
-                                                imageVector = if (showEmojiDrawer) Icons.Filled.Keyboard else Icons.Filled.EmojiEmotions,
-                                                contentDescription = "Emoji",
-                                                tint = verde.textSecondary,
+                                                imageVector = if (showEmojiDrawer) Icons.Filled.Keyboard else Icons.Filled.StickyNote2,
+                                                contentDescription = if (showEmojiDrawer) "Show keyboard" else "Stickers",
+                                                tint = if (showEmojiDrawer) verde.accent else verde.textSecondary,
                                             )
                                         }
                                         IconButton(
@@ -1785,8 +1855,14 @@ fun ChatDetailScreen(
                                                             )
                                                             if (encoded != null) {
                                                                 if (encoded.isStickerOrGif) {
-                                                                    onSendGif(captionNow, encoded.dataUrl, replyNow)
-                                                                    inputState.clearText()
+                                                                    val isStickerMime = encoded.dataUrl.startsWith("data:image/webp") ||
+                                                                        encoded.dataUrl.startsWith("data:image/png")
+                                                                    if (isStickerMime) {
+                                                                        onSendSticker(encoded.dataUrl, replyNow)
+                                                                    } else {
+                                                                        onSendGif(captionNow, encoded.dataUrl, replyNow)
+                                                                        inputState.clearText()
+                                                                    }
                                                                     replyTarget = null
                                                                     onTypingChanged(false)
                                                                 } else {
@@ -1993,77 +2069,25 @@ fun ChatDetailScreen(
                     }
                 }
 
-                // Emoji Drawer
+                // Stickers Drawer (powered by KLIPY, with Emoji & GIF switcher)
                 AnimatedVisibility(visible = showEmojiDrawer) {
-                    Surface(
-                        color = verde.composerBackground,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 260.dp),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                Surface(
-                                    color = verde.accent.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(18.dp),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .clickable {
-                                            showEmojiDrawer = false
-                                            showGifPicker = true
-                                        }
-                                        .testTag("emoji_drawer_gif_button"),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.GifBox,
-                                            contentDescription = null,
-                                            tint = verde.accent,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Text(
-                                            text = "GIFs",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = verde.accent,
-                                        )
-                                    }
-                                }
-                            }
-                            FlowRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                maxItemsInEachRow = 8,
-                            ) {
-                                emojiGrid.forEach { emoji ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                inputState.edit { append(emoji) }
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(emoji, fontSize = 24.sp)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    StickerDrawerPanel(
+                        emojiGrid = emojiGrid,
+                        onSelectSticker = { stickerSource, _ ->
+                            onSendSticker(stickerSource, replyTarget)
+                            replyTarget = null
+                            onTypingChanged(false)
+                            showEmojiDrawer = false
+                        },
+                        onAppendEmoji = { emoji ->
+                            inputState.edit { append(emoji) }
+                        },
+                        onOpenGifPicker = {
+                            showEmojiDrawer = false
+                            showGifPicker = true
+                        },
+                        onNotice = { msg -> micNotice = msg },
+                    )
                 }
             }
 
@@ -2303,6 +2327,10 @@ fun ChatDetailScreen(
             onToggleGroupAdmin = onToggleGroupAdmin,
             onExitGroup = onExitGroup,
             onDeleteGroup = onDeleteGroup,
+            isChatLocked = isChatLocked,
+            onToggleLockChat = onToggleLockChat,
+            isPeerBlocked = isPeerBlocked,
+            onToggleBlockPeer = onToggleBlockPeer,
         )
     }
 

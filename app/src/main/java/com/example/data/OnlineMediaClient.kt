@@ -434,12 +434,62 @@ object OnlineMediaClient {
             }
         }
 
-    private fun parseKlipyResponse(body: String): List<OnlineGifItem> {
+    /**
+     * Fetches trending stickers from KLIPY using BuildConfig.KLIPY_API_KEY.
+     */
+    suspend fun fetchTrendingStickers(limit: Int = 24): Result<List<OnlineGifItem>> =
+        withContext(Dispatchers.IO) {
+            if (!isKlipyConfigured()) {
+                return@withContext Result.failure(IllegalStateException("KLIPY_API_KEY is not configured."))
+            }
+            try {
+                val key = encodePathSegment(klipyApiKey())
+                val url = "https://api.klipy.com/api/v1/$key/stickers/trending?page=1&per_page=$limit&content_filter=medium"
+                val parsed = parseKlipyResponse(httpGet(url), preferStickerFormats = true)
+                if (parsed.isNotEmpty()) {
+                    Result.success(parsed)
+                } else {
+                    searchStickers("trending", limit)
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    /**
+     * Searches stickers from KLIPY using BuildConfig.KLIPY_API_KEY.
+     */
+    suspend fun searchStickers(query: String, limit: Int = 24): Result<List<OnlineGifItem>> =
+        withContext(Dispatchers.IO) {
+            val clean = query.trim()
+            if (clean.isEmpty()) return@withContext fetchTrendingStickers(limit)
+            if (!isKlipyConfigured()) {
+                return@withContext Result.failure(IllegalStateException("KLIPY_API_KEY is not configured."))
+            }
+            try {
+                val key = encodePathSegment(klipyApiKey())
+                val q = URLEncoder.encode(clean, "UTF-8")
+                val url = "https://api.klipy.com/api/v1/$key/stickers/search?page=1&per_page=$limit&q=$q&content_filter=medium"
+                Result.success(parseKlipyResponse(httpGet(url), preferStickerFormats = true))
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    private fun parseKlipyResponse(
+        body: String,
+        preferStickerFormats: Boolean = false,
+    ): List<OnlineGifItem> {
         val root = JSONObject(body)
         val dataObj = root.optJSONObject("data")
         val items = dataObj?.optJSONArray("data")
             ?: root.optJSONArray("data")
             ?: return emptyList()
+        val formats = if (preferStickerFormats) {
+            listOf("webp", "png", "gif")
+        } else {
+            listOf("gif", "webp")
+        }
         return buildList {
             for (i in 0 until items.length()) {
                 val obj = items.optJSONObject(i) ?: continue
@@ -448,20 +498,28 @@ object OnlineMediaClient {
                     .ifBlank { obj.optString("slug").trim() }
                 if (rawId.isBlank()) continue
                 val fileObj = obj.optJSONObject("file") ?: continue
-                val smUrl = fileObj.optJSONObject("sm")?.optJSONObject("gif")?.optString("url")
-                    ?.trim()?.takeIf { it.startsWith("https://") }
-                val xsUrl = fileObj.optJSONObject("xs")?.optJSONObject("gif")?.optString("url")
-                    ?.trim()?.takeIf { it.startsWith("https://") }
-                val mdUrl = fileObj.optJSONObject("md")?.optJSONObject("gif")?.optString("url")
-                    ?.trim()?.takeIf { it.startsWith("https://") }
-                val hdUrl = fileObj.optJSONObject("hd")?.optJSONObject("gif")?.optString("url")
-                    ?.trim()?.takeIf { it.startsWith("https://") }
+
+                fun urlFor(size: String): String? {
+                    val sizeObj = fileObj.optJSONObject(size) ?: return null
+                    for (fmt in formats) {
+                        val candidate = sizeObj.optJSONObject(fmt)?.optString("url")
+                            ?.trim()?.takeIf { it.startsWith("https://") }
+                        if (candidate != null) return candidate
+                    }
+                    return null
+                }
+
+                val smUrl = urlFor("sm")
+                val xsUrl = urlFor("xs")
+                val mdUrl = urlFor("md")
+                val hdUrl = urlFor("hd")
 
                 val preview = smUrl ?: xsUrl ?: mdUrl ?: hdUrl ?: continue
                 val full = mdUrl ?: hdUrl ?: smUrl ?: preview
+                val fallbackTitle = if (preferStickerFormats) "Sticker" else "GIF"
                 val title = obj.optString("title").trim()
                     .ifBlank { obj.optString("slug").replace('-', ' ').trim() }
-                    .ifBlank { "GIF" }
+                    .ifBlank { fallbackTitle }
                 add(
                     OnlineGifItem(
                         id = rawId,

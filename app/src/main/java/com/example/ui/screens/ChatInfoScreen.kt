@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DeleteForever
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -157,6 +159,10 @@ fun ChatInfoSheet(
     onToggleGroupAdmin: (targetUid: String, targetName: String, makeAdmin: Boolean) -> Unit = { _, _, _ -> },
     onExitGroup: () -> Unit = {},
     onDeleteGroup: () -> Unit = {},
+    isChatLocked: Boolean = false,
+    onToggleLockChat: () -> Unit = {},
+    isPeerBlocked: Boolean = false,
+    onToggleBlockPeer: () -> Unit = {},
 ) {
     val verde = LocalVerdeColors.current
     val chatType = ChatType.fromRaw(chat.chatType)
@@ -790,6 +796,19 @@ fun ChatInfoSheet(
                                 )
                                 HorizontalDivider(color = verde.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
                                 InfoSettingsRow(
+                                    icon = if (isChatLocked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                                    title = if (isChatLocked) "Unlock chat" else "Chat lock",
+                                    subtitle = if (isChatLocked) {
+                                        "Locked • Protected by PIN or biometrics"
+                                    } else {
+                                        "Lock and hide this chat on this device"
+                                    },
+                                    showChevron = true,
+                                    modifier = Modifier.testTag("chat_info_lock_chat_row"),
+                                    onClick = onToggleLockChat,
+                                )
+                                HorizontalDivider(color = verde.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
+                                InfoSettingsRow(
                                     icon = Icons.Filled.Lock,
                                     title = "Encryption",
                                     subtitle = "Messages in this chat are protected in transit and scoped to members.",
@@ -1039,6 +1058,40 @@ fun ChatInfoSheet(
                                     color = verde.textPrimary,
                                     fontWeight = FontWeight.Medium,
                                 )
+                            }
+                        }
+                    }
+
+                    // Block / Unblock action row (direct chats with another user)
+                    if (!isGroup && !isSelf && peerUid != null) {
+                        item(key = "block_action") {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleBlockPeer() }
+                                    .testTag("chat_info_block_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(56.dp)
+                                        .padding(horizontal = 20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Block,
+                                        contentDescription = if (isPeerBlocked) "Unblock $title" else "Block $title",
+                                        tint = if (isPeerBlocked) verde.accent else MaterialTheme.colorScheme.error,
+                                    )
+                                    Spacer(Modifier.width(16.dp))
+                                    Text(
+                                        text = if (isPeerBlocked) "Unblock $title" else "Block $title",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = if (isPeerBlocked) verde.accent else MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
                             }
                         }
                     }

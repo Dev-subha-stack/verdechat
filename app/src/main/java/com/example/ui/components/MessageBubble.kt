@@ -229,8 +229,23 @@ fun WhatsAppMessageBubble(
         RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
     }
 
+    val isStickerMessage = !message.deletedForEveryone && (
+        msgType == MessageType.STICKER ||
+            (msgType == MessageType.GIF && (
+                message.mediaData?.startsWith("data:image/webp") == true ||
+                    message.mediaData?.startsWith("data:image/png") == true
+                ))
+        )
+    val isFramelessSticker = isStickerMessage &&
+        message.text.isBlank() &&
+        message.replyToMessageId.isNullOrBlank() &&
+        !message.forwarded &&
+        !(isGroup && !isMine)
     val bubbleColor = if (isMine) verde.outgoingBubble else verde.incomingBubble
-    val bubbleBorder = if (verde.isDark) {
+    val containerBubbleColor = if (isFramelessSticker) Color.Transparent else bubbleColor
+    val bubbleBorder = if (isFramelessSticker) {
+        null
+    } else if (verde.isDark) {
         BorderStroke(0.5.dp, Color.White.copy(alpha = if (isMine) 0.08f else 0.06f))
     } else {
         BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.04f))
@@ -436,7 +451,7 @@ fun WhatsAppMessageBubble(
                     .background(if (isSelected) accent.copy(alpha = 0.15f) else Color.Transparent)
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
-                if (!isMine) {
+                if (!isMine && !isFramelessSticker) {
                     Canvas(modifier = Modifier.size(width = 7.dp, height = 10.dp)) {
                         val path = Path().apply {
                             moveTo(size.width, 0f)
@@ -448,11 +463,11 @@ fun WhatsAppMessageBubble(
                     }
                 }
                 Surface(
-                    color = bubbleColor,
+                    color = containerBubbleColor,
                     shape = bubbleShape,
                     border = bubbleBorder,
                     tonalElevation = 0.dp,
-                    shadowElevation = if (verde.isDark) 0.5.dp else 1.dp,
+                    shadowElevation = if (isFramelessSticker) 0.dp else if (verde.isDark) 0.5.dp else 1.dp,
                     modifier = Modifier
                         .widthIn(min = 68.dp, max = 304.dp)
                         .clip(bubbleShape)
@@ -671,21 +686,28 @@ fun WhatsAppMessageBubble(
                                     }
                                 }
 
-                                MessageType.GIF -> {
-                                    val isSticker = message.mediaData?.startsWith("data:image/webp") == true ||
+                                MessageType.STICKER, MessageType.GIF -> {
+                                    val isSticker = msgType == MessageType.STICKER ||
+                                        message.mediaData?.startsWith("data:image/webp") == true ||
                                         message.mediaData?.startsWith("data:image/png") == true
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(if (isSticker) 172.dp else 190.dp)
+                                            .then(
+                                                if (isSticker) Modifier.size(168.dp)
+                                                else Modifier
+                                                    .fillMaxWidth()
+                                                    .height(190.dp)
+                                            )
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(if (isSticker) Color.Transparent else Color(0xFF0E181F))
                                             .testTag(if (isSticker) "sticker_bubble_${message.id}" else "gif_bubble_${message.id}"),
+                                        contentAlignment = Alignment.Center,
                                     ) {
                                         AnimatedGifImage(
                                             source = message.mediaData,
                                             contentDescription = if (isSticker) "Shared sticker" else "Shared GIF",
                                             contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
+                                            isSticker = isSticker,
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                         if (!isSticker) {
@@ -1368,7 +1390,22 @@ fun WhatsAppMessageBubble(
 
                         // Footer: Effect Badge + Star + Edited + Time + Ticks
                         Row(
-                            modifier = Modifier.align(Alignment.End),
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .then(
+                                    if (isFramelessSticker) {
+                                        Modifier
+                                            .padding(top = 2.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (verde.isDark) Color.Black.copy(alpha = 0.52f)
+                                                else Color.White.copy(alpha = 0.84f)
+                                            )
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -1426,7 +1463,7 @@ fun WhatsAppMessageBubble(
                     }
                 }
                 }
-                if (isMine) {
+                if (isMine && !isFramelessSticker) {
                     Canvas(modifier = Modifier.size(width = 7.dp, height = 10.dp)) {
                         val path = Path().apply {
                             moveTo(0f, 0f)
