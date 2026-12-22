@@ -99,9 +99,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -155,10 +160,12 @@ fun WhatsAppMessageBubble(
     onOpenMoreReactions: () -> Unit = {},
     isSearchMatch: Boolean = false,
     isActiveSearchMatch: Boolean = false,
+    currentUserDisplayName: String = "",
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    val uriHandler = LocalUriHandler.current
     val verde = LocalVerdeColors.current
     val accent = verde.accent
     val isMine = message.senderId == currentUserId
@@ -243,8 +250,21 @@ fun WhatsAppMessageBubble(
         !(isGroup && !isMine)
     val bubbleColor = if (isMine) verde.outgoingBubble else verde.incomingBubble
     val containerBubbleColor = if (isFramelessSticker) Color.Transparent else bubbleColor
+    val firstUrl = remember(message.text, msgType) {
+        if (msgType == MessageType.TEXT && !message.deletedForEveryone) extractFirstUrl(message.text) else null
+    }
+    val mentionsMe = remember(message.text, currentUserDisplayName, isGroup, isMine) {
+        if (!isGroup || isMine || message.deletedForEveryone) false
+        else {
+            val firstToken = currentUserDisplayName.trim().substringBefore(' ')
+            (currentUserDisplayName.isNotBlank() && message.text.contains("@$currentUserDisplayName", ignoreCase = true)) ||
+                (firstToken.length >= 2 && message.text.contains("@$firstToken", ignoreCase = true))
+        }
+    }
     val bubbleBorder = if (isFramelessSticker) {
         null
+    } else if (mentionsMe) {
+        BorderStroke(1.2.dp, accent.copy(alpha = 0.65f))
     } else if (verde.isDark) {
         BorderStroke(0.5.dp, Color.White.copy(alpha = if (isMine) 0.08f else 0.06f))
     } else {
@@ -258,6 +278,7 @@ fun WhatsAppMessageBubble(
             msgType == MessageType.AUDIO ||
             msgType == MessageType.DOCUMENT)
     val useInlineTextFooter = msgType == MessageType.TEXT &&
+        firstUrl == null &&
         !message.deletedForEveryone &&
         !message.burnAfterRead &&
         message.replyToMessageId.isNullOrBlank() &&
@@ -1330,13 +1351,20 @@ fun WhatsAppMessageBubble(
                                 }
 
                                 else -> {
+                                    val styledMessageText = remember(message.text, accent, currentUserDisplayName) {
+                                        buildHighlightedMessageText(
+                                            text = message.text,
+                                            accent = accent,
+                                            selfName = currentUserDisplayName,
+                                        )
+                                    }
                                     if (useInlineTextFooter) {
                                         Row(
                                             verticalAlignment = Alignment.Bottom,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
                                             Text(
-                                                text = message.text,
+                                                text = styledMessageText,
                                                 style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 20.sp),
                                                 color = verde.textPrimary,
                                                 modifier = Modifier.padding(bottom = 1.dp),
@@ -1374,11 +1402,39 @@ fun WhatsAppMessageBubble(
                                             }
                                         }
                                     } else {
-                                        Text(
-                                            text = message.text,
-                                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 21.sp),
-                                            color = verde.textPrimary,
-                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (mentionsMe) {
+                                                Text(
+                                                    text = "@ Mentioned you",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = accent,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(accent.copy(alpha = 0.14f))
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = styledMessageText,
+                                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 21.sp),
+                                                color = verde.textPrimary,
+                                                modifier = if (firstUrl != null) {
+                                                    Modifier.clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        runCatching { uriHandler.openUri(firstUrl) }
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            if (firstUrl != null) {
+                                                LinkPreviewCard(
+                                                    url = firstUrl,
+                                                    accent = accent,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1721,3 +1777,82 @@ fun TypingIndicatorBubble(
         }
     }
 }
+
+private val messageUrlRegex = Regex("""https?://[^\s<>"')\]]+""")
+private val messageMentionRegex = Regex("""(?<!\w)@[A-Za-z0-9_]+(?:\s[A-Za-z0-9_]+)?""")
+
+private fun buildHighlightedMessageText(
+    text: String,
+    accent: Color,
+    selfName: String,
+): AnnotatedString {
+    val trimmedSelf = selfName.trim()
+    val selfFirstToken = trimmedSelf.substringBefore(' ')
+    return buildAnnotatedString {
+        append(text)
+        messageUrlRegex.findAll(text).forEach { match ->
+            addStyle(
+                style = SpanStyle(
+                    color = accent,
+                    textDecoration = TextDecoration.Underline,
+                    fontWeight = FontWeight.Medium,
+                ),
+                start = match.range.first,
+                end = match.range.last + 1,
+            )
+            addStringAnnotation(
+                tag = "URL",
+                annotation = match.value,
+                start = match.range.first,
+                end = match.range.last + 1,
+            )
+        }
+        val selfMatches = if (trimmedSelf.length >= 2) {
+            Regex("""(?<!\w)@${Regex.escape(trimmedSelf)}(?!\w)""", RegexOption.IGNORE_CASE)
+                .findAll(text)
+                .map { it.range }
+                .toList()
+        } else {
+            emptyList()
+        }
+        selfMatches.forEach { range ->
+            addStyle(
+                style = SpanStyle(
+                    color = accent,
+                    fontWeight = FontWeight.Bold,
+                    background = accent.copy(alpha = 0.16f),
+                ),
+                start = range.first,
+                end = range.last + 1,
+            )
+        }
+        messageMentionRegex.findAll(text).forEach { match ->
+            val overlapsSelf = selfMatches.any { sr ->
+                match.range.first <= sr.last && match.range.last >= sr.first
+            }
+            if (!overlapsSelf) {
+                val tokenText = match.value.removePrefix("@")
+                val firstWord = tokenText.substringBefore(' ')
+                val isSelfToken = selfFirstToken.length >= 2 &&
+                    firstWord.equals(selfFirstToken, ignoreCase = true)
+                val endIdx = if (tokenText.contains(' ') && !isSelfToken) {
+                    match.range.first + 1 + firstWord.length
+                } else if (isSelfToken) {
+                    match.range.first + 1 + firstWord.length
+                } else {
+                    match.range.last + 1
+                }
+                addStyle(
+                    style = SpanStyle(
+                        color = accent,
+                        fontWeight = FontWeight.SemiBold,
+                        background = if (isSelfToken) accent.copy(alpha = 0.16f) else Color.Transparent,
+                    ),
+                    start = match.range.first,
+                    end = endIdx,
+                )
+            }
+        }
+    }
+}
+

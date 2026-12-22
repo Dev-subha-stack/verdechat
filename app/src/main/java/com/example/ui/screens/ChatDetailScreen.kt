@@ -158,6 +158,7 @@ import com.example.data.ChatThread
 import com.example.data.ChatType
 import com.example.data.MediaHelper
 import com.example.data.MessageType
+import com.example.data.SavedSticker
 import com.example.data.ScheduledMessageItem
 import com.example.data.UiState
 import com.example.data.UserPublic
@@ -166,6 +167,7 @@ import com.example.data.VoiceNoteRecorder
 import com.example.ui.components.ChatWallpaperBackground
 import com.example.ui.components.EffectParticlesOverlay
 import com.example.ui.components.NativeMediaPlayerDialog
+import com.example.ui.components.PhotoViewerDialog
 import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.TypingIndicatorBubble
 import com.example.ui.components.UserAvatar
@@ -207,6 +209,7 @@ fun ChatDetailScreen(
     publicUsers: List<UserPublic>,
     selfPhotoUrl: String? = null,
     scheduledMessages: List<ScheduledMessageItem>,
+    savedStickers: List<SavedSticker> = emptyList(),
     themePreference: ThemePreference = ThemePreference.SYSTEM,
     accentColorId: String = "emerald",
     wallpaperId: String,
@@ -225,7 +228,8 @@ fun ChatDetailScreen(
     onCancelScheduled: (String) -> Unit,
     onSendImage: (String, String, ChatMessage?) -> Unit,
     onSendGif: (String, String, ChatMessage?) -> Unit = { _, _, _ -> },
-    onSendSticker: (String, ChatMessage?) -> Unit = { _, _ -> },
+    onSendSticker: (String, ChatMessage?, String) -> Unit = { _, _, _ -> },
+    onToggleFavoriteSticker: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onSendVideo: (String, String, Long, ChatMessage?) -> Unit = { _, _, _, _ -> },
     onSendVoiceNote: (String?, Long, List<Long>, ChatMessage?) -> Unit,
     onDownloadMedia: (ChatMessage) -> Unit = {},
@@ -1181,9 +1185,15 @@ fun ChatDetailScreen(
                                             MessageType.fromRaw(msg.messageType),
                                         ).let { it.exists() && it.length() > 0L }
 
+                                    val selfDisplayName = publicUsers
+                                        .firstOrNull { it.userId == currentUserId }
+                                        ?.displayName
+                                        ?: chat.memberNames[currentUserId].orEmpty()
+
                                     WhatsAppMessageBubble(
                                         message = msg,
                                         currentUserId = currentUserId,
+                                        currentUserDisplayName = selfDisplayName,
                                         isGroup = isGroup,
                                         isSelected = msg.id in selectedMessageIds,
                                         showReactionBar = selectedMessageIds.size == 1 && msg.id in selectedMessageIds,
@@ -1704,6 +1714,92 @@ fun ChatDetailScreen(
                             }
                         }
 
+                        // Group @Mention Autocomplete Card
+                        val mentionMatch = remember(inputText, isGroup) {
+                            if (!isGroup) null
+                            else Regex("""(?:^|\s)@([^\s@]{0,24})$""").find(inputText)
+                        }
+                        val mentionSuggestions = remember(mentionMatch?.groupValues?.getOrNull(1), chat.memberUids, chat.memberNames, publicUsers, currentUserId) {
+                            if (mentionMatch == null) emptyList()
+                            else {
+                                val q = mentionMatch.groupValues[1].trim().lowercase()
+                                chat.memberUids
+                                    .filter { it != currentUserId }
+                                    .mapNotNull { uid ->
+                                        val profile = publicUsers.firstOrNull { it.userId == uid }
+                                        val name = profile?.displayName?.takeIf { it.isNotBlank() }
+                                            ?: chat.memberNames[uid]?.takeIf { it.isNotBlank() }
+                                            ?: return@mapNotNull null
+                                        Triple(uid, name, profile?.photoUrl)
+                                    }
+                                    .filter { (_, name, _) ->
+                                        q.isEmpty() || name.lowercase().contains(q)
+                                    }
+                                    .take(5)
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = mentionMatch != null && mentionSuggestions.isNotEmpty() && !isRecording,
+                            enter = fadeIn(tween(150)) + expandVertically(),
+                            exit = fadeOut(tween(120)) + shrinkVertically(),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Surface(
+                                color = verde.composerBackground,
+                                shape = RoundedCornerShape(16.dp),
+                                shadowElevation = 4.dp,
+                                border = if (verde.isDark) BorderStroke(0.5.dp, Color.White.copy(alpha = 0.08f))
+                                else BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.06f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("mention_suggestions_card"),
+                            ) {
+                                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                                    mentionSuggestions.forEach { (uid, name, photoUrl) ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .clickable {
+                                                    val m = mentionMatch ?: return@clickable
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    val atIndex = m.value.lastIndexOf('@')
+                                                    val replaceStart = m.range.first + atIndex
+                                                    val updated = inputText.substring(0, replaceStart) + "@$name "
+                                                    inputState.setTextAndPlaceCursorAtEnd(updated)
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                                .testTag("mention_suggestion_$uid"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            UserAvatar(
+                                                name = name,
+                                                photoUrl = photoUrl,
+                                                isGroup = false,
+                                                size = 32.dp,
+                                            )
+                                            Text(
+                                                text = name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = verde.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                text = "@",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = verde.accent,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1858,7 +1954,7 @@ fun ChatDetailScreen(
                                                                     val isStickerMime = encoded.dataUrl.startsWith("data:image/webp") ||
                                                                         encoded.dataUrl.startsWith("data:image/png")
                                                                     if (isStickerMime) {
-                                                                        onSendSticker(encoded.dataUrl, replyNow)
+                                                                        onSendSticker(encoded.dataUrl, replyNow, "Sticker")
                                                                     } else {
                                                                         onSendGif(captionNow, encoded.dataUrl, replyNow)
                                                                         inputState.clearText()
@@ -2069,16 +2165,19 @@ fun ChatDetailScreen(
                     }
                 }
 
-                // Stickers Drawer (powered by KLIPY, with Emoji & GIF switcher)
+                // Stickers Drawer (powered by KLIPY, with cloud Recents & Saved, Emoji & GIF switcher)
                 AnimatedVisibility(visible = showEmojiDrawer) {
                     StickerDrawerPanel(
                         emojiGrid = emojiGrid,
-                        onSelectSticker = { stickerSource, _ ->
-                            onSendSticker(stickerSource, replyTarget)
+                        savedStickers = savedStickers,
+                        onSelectSticker = { stickerSource, label ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSendSticker(stickerSource, replyTarget, label)
                             replyTarget = null
                             onTypingChanged(false)
                             showEmojiDrawer = false
                         },
+                        onToggleFavoriteSticker = onToggleFavoriteSticker,
                         onAppendEmoji = { emoji ->
                             inputState.edit { append(emoji) }
                         },
@@ -2346,11 +2445,19 @@ fun ChatDetailScreen(
     }
 
     activePlayerMessage?.let { mediaMsg ->
-        NativeMediaPlayerDialog(
-            message = mediaMsg,
-            onDismiss = { activePlayerMessage = null },
-            onNotice = { msg -> micNotice = msg },
-        )
+        if (MessageType.fromRaw(mediaMsg.messageType) == MessageType.IMAGE) {
+            PhotoViewerDialog(
+                message = mediaMsg,
+                onDismiss = { activePlayerMessage = null },
+                onNotice = { msg -> micNotice = msg },
+            )
+        } else {
+            NativeMediaPlayerDialog(
+                message = mediaMsg,
+                onDismiss = { activePlayerMessage = null },
+                onNotice = { msg -> micNotice = msg },
+            )
+        }
     }
 
     if (showThemeStudio) {

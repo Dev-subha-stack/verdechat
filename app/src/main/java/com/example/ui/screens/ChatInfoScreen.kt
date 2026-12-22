@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.HowToReg
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
@@ -85,8 +86,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -102,9 +106,12 @@ import com.example.data.ChatType
 import com.example.data.MediaHelper
 import com.example.data.MessageType
 import com.example.data.UserPublic
+import com.example.ui.components.AnimatedGifImage
 import com.example.ui.components.Base64Image
 import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.extractAllUrls
+import com.example.ui.components.extractDomain
 import com.example.ui.components.pressScale
 import com.example.ui.theme.AttachAudioColor
 import com.example.ui.theme.AttachDocumentColor
@@ -113,6 +120,7 @@ import kotlinx.coroutines.launch
 
 private enum class SharedTab(val label: String) {
     MEDIA("Media"),
+    LINKS("Links"),
     DOCS("Docs"),
     AUDIO("Audio"),
 }
@@ -199,8 +207,16 @@ fun ChatInfoSheet(
     val mediaItems = remember(activeMessages) {
         activeMessages.filter {
             val type = MessageType.fromRaw(it.messageType)
-            type == MessageType.IMAGE || type == MessageType.VIDEO
+            type == MessageType.IMAGE || type == MessageType.VIDEO || type == MessageType.GIF
         }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+    }
+    val linkItems = remember(activeMessages) {
+        activeMessages
+            .filter { MessageType.fromRaw(it.messageType) == MessageType.TEXT && it.text.contains("http", ignoreCase = true) }
+            .flatMap { msg ->
+                extractAllUrls(msg.text).map { url -> msg to url }
+            }
+            .sortedByDescending { (msg, _) -> msg.createdAt?.toDate()?.time ?: 0L }
     }
     val docItems = remember(activeMessages) {
         activeMessages.filter { MessageType.fromRaw(it.messageType) == MessageType.DOCUMENT }
@@ -213,6 +229,8 @@ fun ChatInfoSheet(
     val starredCount = remember(activeMessages, currentUserId) {
         activeMessages.count { currentUserId in it.starredBy }
     }
+    val haptic = LocalHapticFeedback.current
+    val uriHandler = LocalUriHandler.current
 
     val mediaRows = remember(mediaItems) { mediaItems.chunked(3) }
 
@@ -478,7 +496,7 @@ fun ChatInfoSheet(
                                         color = verde.textPrimary,
                                     )
                                     Text(
-                                        text = "${mediaItems.size + docItems.size + audioItems.size} items",
+                                        text = "${mediaItems.size + linkItems.size + docItems.size + audioItems.size} items",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = verde.textSecondary,
                                     )
@@ -488,11 +506,12 @@ fun ChatInfoSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     SharedTab.entries.forEach { tab ->
                                         val count = when (tab) {
                                             SharedTab.MEDIA -> mediaItems.size
+                                            SharedTab.LINKS -> linkItems.size
                                             SharedTab.DOCS -> docItems.size
                                             SharedTab.AUDIO -> audioItems.size
                                         }
@@ -504,12 +523,15 @@ fun ChatInfoSheet(
                                                 .weight(1f)
                                                 .height(48.dp)
                                                 .clip(RoundedCornerShape(20.dp))
-                                                .clickable { selectedTab = tab }
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    selectedTab = tab
+                                                }
                                                 .testTag("chat_info_tab_${tab.name.lowercase()}"),
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Text(
-                                                    text = "${tab.label} ($count)",
+                                                    text = if (count > 0) "${tab.label} $count" else tab.label,
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                                     color = if (selected) verde.chipSelectedText else verde.textSecondary,
@@ -529,8 +551,8 @@ fun ChatInfoSheet(
                             if (mediaRows.isEmpty()) {
                                 item(key = "empty_media") {
                                     EmptySharedCard(
-                                        title = "No photos or videos yet",
-                                        subtitle = "Shared photos and videos from this chat will appear here.",
+                                        title = "No photos, videos, or GIFs yet",
+                                        subtitle = "Shared photos, videos, and GIFs from this chat will appear here.",
                                     )
                                 }
                             } else {
@@ -545,7 +567,9 @@ fun ChatInfoSheet(
                                             for (i in 0 until 3) {
                                                 val msg = row.getOrNull(i)
                                                 if (msg != null) {
-                                                    val isVideo = MessageType.fromRaw(msg.messageType) == MessageType.VIDEO
+                                                    val msgType = MessageType.fromRaw(msg.messageType)
+                                                    val isVideo = msgType == MessageType.VIDEO
+                                                    val isGif = msgType == MessageType.GIF
                                                     Box(
                                                         modifier = Modifier
                                                             .weight(1f)
@@ -553,51 +577,75 @@ fun ChatInfoSheet(
                                                             .clip(RoundedCornerShape(10.dp))
                                                             .background(verde.chipUnselectedBg)
                                                             .clickable {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                                 onDismiss()
                                                                 onOpenMediaMessage(msg)
                                                             }
                                                             .testTag("chat_info_media_${msg.id}"),
                                                     ) {
-                                                        if (!isVideo) {
-                                                            Base64Image(
-                                                                dataUrl = msg.mediaData,
-                                                                contentDescription = msg.text.ifBlank { "Shared photo" },
-                                                                contentScale = ContentScale.Crop,
-                                                                modifier = Modifier.fillMaxSize(),
-                                                            )
-                                                        } else {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .fillMaxSize()
-                                                                    .background(Color(0xFF1F2C33)),
-                                                                contentAlignment = Alignment.Center,
-                                                            ) {
-                                                                Box(
-                                                                    modifier = Modifier
-                                                                        .size(38.dp)
-                                                                        .clip(CircleShape)
-                                                                        .background(Color.Black.copy(alpha = 0.55f)),
-                                                                    contentAlignment = Alignment.Center,
-                                                                ) {
-                                                                    Icon(
-                                                                        imageVector = Icons.Filled.PlayArrow,
-                                                                        contentDescription = "Play video",
-                                                                        tint = Color.White,
-                                                                        modifier = Modifier.size(22.dp),
-                                                                    )
-                                                                }
+                                                        when {
+                                                            isGif -> {
+                                                                AnimatedGifImage(
+                                                                    source = msg.mediaData,
+                                                                    contentDescription = "Shared GIF",
+                                                                    contentScale = ContentScale.Crop,
+                                                                    modifier = Modifier.fillMaxSize(),
+                                                                )
                                                                 Text(
-                                                                    text = formatAudioDuration(msg.mediaDurationSec),
+                                                                    text = "GIF",
                                                                     color = Color.White,
-                                                                    fontSize = 11.sp,
-                                                                    fontWeight = FontWeight.Medium,
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.Bold,
                                                                     modifier = Modifier
                                                                         .align(Alignment.BottomStart)
-                                                                        .padding(6.dp)
+                                                                        .padding(5.dp)
                                                                         .clip(RoundedCornerShape(4.dp))
-                                                                        .background(Color.Black.copy(alpha = 0.55f))
-                                                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                                        .background(Color.Black.copy(alpha = 0.6f))
+                                                                        .padding(horizontal = 5.dp, vertical = 1.dp),
                                                                 )
+                                                            }
+                                                            !isVideo -> {
+                                                                Base64Image(
+                                                                    dataUrl = msg.mediaData,
+                                                                    contentDescription = msg.text.ifBlank { "Shared photo" },
+                                                                    contentScale = ContentScale.Crop,
+                                                                    modifier = Modifier.fillMaxSize(),
+                                                                )
+                                                            }
+                                                            else -> {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .fillMaxSize()
+                                                                        .background(Color(0xFF1F2C33)),
+                                                                    contentAlignment = Alignment.Center,
+                                                                ) {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .size(38.dp)
+                                                                            .clip(CircleShape)
+                                                                            .background(Color.Black.copy(alpha = 0.55f)),
+                                                                        contentAlignment = Alignment.Center,
+                                                                    ) {
+                                                                        Icon(
+                                                                            imageVector = Icons.Filled.PlayArrow,
+                                                                            contentDescription = "Play video",
+                                                                            tint = Color.White,
+                                                                            modifier = Modifier.size(22.dp),
+                                                                        )
+                                                                    }
+                                                                    Text(
+                                                                        text = formatAudioDuration(msg.mediaDurationSec),
+                                                                        color = Color.White,
+                                                                        fontSize = 11.sp,
+                                                                        fontWeight = FontWeight.Medium,
+                                                                        modifier = Modifier
+                                                                            .align(Alignment.BottomStart)
+                                                                            .padding(6.dp)
+                                                                            .clip(RoundedCornerShape(4.dp))
+                                                                            .background(Color.Black.copy(alpha = 0.55f))
+                                                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                                    )
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -607,6 +655,77 @@ fun ChatInfoSheet(
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        SharedTab.LINKS -> {
+                            if (linkItems.isEmpty()) {
+                                item(key = "empty_links") {
+                                    EmptySharedCard(
+                                        title = "No links shared yet",
+                                        subtitle = "Web links sent in this chat will appear here for quick access.",
+                                    )
+                                }
+                            } else {
+                                items(linkItems, key = { (msg, url) -> "link_${msg.id}_${url.hashCode()}" }) { (msg, url) ->
+                                    val domain = remember(url) { extractDomain(url) }
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                runCatching { uriHandler.openUri(url) }
+                                            }
+                                            .testTag("chat_info_link_${msg.id}"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(verde.accent.copy(alpha = 0.14f)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Link,
+                                                    contentDescription = "Shared link",
+                                                    tint = verde.accent,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = domain,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = verde.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = url,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = verde.accent,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${msg.senderName} • ${TimestampFormatter.formatChatListTime(msg.createdAt)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = verde.textSecondary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    HorizontalDivider(color = verde.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 76.dp))
                                 }
                             }
                         }

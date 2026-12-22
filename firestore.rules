@@ -177,6 +177,15 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidSavedSticker(data) {
+      return data.url is string && data.url.size() >= 1 && data.url.size() <= 900000 &&
+             data.title is string && data.title.size() <= 100 &&
+             data.isFavorite is bool &&
+             data.lastUsedMillis is int && data.lastUsedMillis >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidChannel(data) {
       return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
@@ -294,6 +303,22 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'chatIds', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(listId);
+      }
+
+      // Cloud-synced recent & favorite stickers strictly owned by userId
+      match /saved_stickers/{stickerId} {
+        allow get: if isOwner(userId) && isValidId(stickerId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(stickerId) &&
+                         incoming().keys().hasAll(['url', 'title', 'isFavorite', 'lastUsedMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['url', 'title', 'isFavorite', 'lastUsedMillis', 'createdAt', 'updatedAt']) &&
+                         isValidSavedSticker(incoming());
+        allow update: if isOwner(userId) && isValidId(stickerId) &&
+                         isValidSavedSticker(incoming()) &&
+                         incoming().url == existing().url &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'isFavorite', 'lastUsedMillis', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(stickerId);
       }
     }
 

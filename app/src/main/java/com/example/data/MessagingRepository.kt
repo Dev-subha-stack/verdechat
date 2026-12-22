@@ -1890,4 +1890,123 @@ class MessagingRepository(
             null
         }
     }
+
+    fun observeSavedStickers(uid: String): Flow<List<SavedSticker>> = flow {
+        val current = requireUserId()
+        check(current == uid) { "Cross-user saved stickers query forbidden" }
+        val path = "users/$uid/saved_stickers"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(SavedSticker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.lastUsedMillis }
+                        .take(80)
+                }
+                .wrapFirestoreFlow(path)
+        )
+    }
+
+    private fun savedStickerIdFor(url: String): String {
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(url.trim().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(24)
+        return "stk_$hash"
+    }
+
+    suspend fun recordStickerUsed(url: String, title: String): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty() || cleanUrl.length > 900_000) {
+            return Result.failure(IllegalArgumentException("Invalid sticker source"))
+        }
+        val cleanTitle = title.trim().ifBlank { "Sticker" }.take(100)
+        val id = savedStickerIdFor(cleanUrl)
+        val path = "users/$uid/saved_stickers/$id"
+        val nowMs = System.currentTimeMillis()
+        return try {
+            val existing = db.document(path).get().await()
+            if (existing.exists()) {
+                db.document(path).update(
+                    mapOf(
+                        "title" to cleanTitle,
+                        "lastUsedMillis" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            } else {
+                db.document(path).set(
+                    mapOf(
+                        "url" to cleanUrl,
+                        "title" to cleanTitle,
+                        "isFavorite" to false,
+                        "lastUsedMillis" to nowMs,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleStickerFavorite(
+        url: String,
+        title: String,
+        makeFavorite: Boolean,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty() || cleanUrl.length > 900_000) {
+            return Result.failure(IllegalArgumentException("Invalid sticker source"))
+        }
+        val cleanTitle = title.trim().ifBlank { "Sticker" }.take(100)
+        val id = savedStickerIdFor(cleanUrl)
+        val path = "users/$uid/saved_stickers/$id"
+        val nowMs = System.currentTimeMillis()
+        return try {
+            val existing = db.document(path).get().await()
+            if (existing.exists()) {
+                db.document(path).update(
+                    mapOf(
+                        "title" to cleanTitle,
+                        "isFavorite" to makeFavorite,
+                        "lastUsedMillis" to nowMs,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            } else {
+                db.document(path).set(
+                    mapOf(
+                        "url" to cleanUrl,
+                        "title" to cleanTitle,
+                        "isFavorite" to makeFavorite,
+                        "lastUsedMillis" to nowMs,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
 }

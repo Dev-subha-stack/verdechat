@@ -21,6 +21,7 @@ import com.example.data.MediaHelper
 import com.example.data.MessageNotificationState
 import com.example.data.MessageSearchHit
 import com.example.data.MessageType
+import com.example.data.SavedSticker
 import com.example.data.MessagingRepository
 import com.example.data.NotificationHelper
 import com.example.data.ScheduledMessageItem
@@ -82,6 +83,18 @@ class MessagingViewModel(
         repository.observeChatLists(currentUserId)
             .catch { error ->
                 Log.w(TAG, "chatLists stream error", error)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    val savedStickers: StateFlow<List<SavedSticker>> =
+        repository.observeSavedStickers(currentUserId)
+            .catch { error ->
+                Log.w(TAG, "savedStickers stream error", error)
                 emit(emptyList())
             }
             .stateIn(
@@ -709,7 +722,12 @@ class MessagingViewModel(
         }
     }
 
-    fun sendSticker(chat: ChatThread, stickerSource: String, replyTo: ChatMessage? = null) {
+    fun sendSticker(
+        chat: ChatThread,
+        stickerSource: String,
+        replyTo: ChatMessage? = null,
+        label: String = "Sticker",
+    ) {
         typingStateByChat[chat.id] = false
         viewModelScope.launch {
             repository.sendMessage(
@@ -719,7 +737,21 @@ class MessagingViewModel(
                 text = "",
                 mediaData = stickerSource,
                 replyTo = replyTo,
-            ).onFailure { _events.tryEmit(it.localizedMessage ?: "Failed to send sticker") }
+            ).onSuccess {
+                repository.recordStickerUsed(stickerSource, label)
+            }.onFailure { _events.tryEmit(it.localizedMessage ?: "Failed to send sticker") }
+        }
+    }
+
+    fun toggleStickerFavorite(url: String, title: String, makeFavorite: Boolean) {
+        viewModelScope.launch {
+            repository.toggleStickerFavorite(url, title, makeFavorite)
+                .onSuccess {
+                    _events.tryEmit(
+                        if (makeFavorite) "Sticker saved to Favorites" else "Removed from Favorite stickers"
+                    )
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not update favorite sticker") }
         }
     }
 

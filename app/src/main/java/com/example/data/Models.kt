@@ -379,6 +379,18 @@ data class MessageSearchHit(
     val message: ChatMessage,
 )
 
+@Keep
+@IgnoreExtraProperties
+data class SavedSticker(
+    @DocumentId val id: String = "",
+    val url: String = "",
+    val title: String = "",
+    val isFavorite: Boolean = false,
+    val lastUsedMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
     data class Success<T>(val data: T) : UiState<T>

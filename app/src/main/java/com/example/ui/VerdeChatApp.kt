@@ -1329,6 +1329,7 @@ private fun ChatDetailHost(
     val scope = rememberCoroutineScope()
     val messagesState by vm.messagesForChat(chat.id).collectAsStateWithLifecycle()
     val scheduledMessages by vm.scheduledMessages.collectAsStateWithLifecycle()
+    val savedStickers by vm.savedStickers.collectAsStateWithLifecycle()
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -1352,6 +1353,7 @@ private fun ChatDetailHost(
         publicUsers = publicUsers,
         selfPhotoUrl = selfPhotoUrl,
         scheduledMessages = scheduledMessages,
+        savedStickers = savedStickers,
         themePreference = themePreference,
         accentColorId = accentColorId,
         wallpaperId = chatWallpaperOverride ?: defaultWallpaperId,
@@ -1373,7 +1375,8 @@ private fun ChatDetailHost(
         onCancelScheduled = { id -> vm.cancelScheduledMessage(id) },
         onSendImage = { caption, data, reply -> vm.sendImage(chat, caption, data, reply) },
         onSendGif = { caption, gifSource, reply -> vm.sendGif(chat, caption, gifSource, reply) },
-        onSendSticker = { stickerSource, reply -> vm.sendSticker(chat, stickerSource, reply) },
+        onSendSticker = { stickerSource, reply, label -> vm.sendSticker(chat, stickerSource, reply, label) },
+        onToggleFavoriteSticker = { url, title, makeFav -> vm.toggleStickerFavorite(url, title, makeFav) },
         onSendVideo = { caption, data, dur, reply -> vm.sendVideo(chat, caption, data, dur, reply) },
         onSendVoiceNote = { data, dur, wave, reply -> vm.sendVoiceNote(chat, data, dur, wave, reply) },
         onDownloadMedia = { mediaMsg ->
