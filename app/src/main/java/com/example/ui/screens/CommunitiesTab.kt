@@ -108,7 +108,12 @@ fun CommunitiesTab(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = verde.topBarContainer,
+                    titleContentColor = verde.topBarContent,
+                    navigationIconContentColor = verde.topBarContent,
+                    actionIconContentColor = verde.topBarContent,
+                ),
                 title = {
                     Text(
                         text = "Communities",
@@ -553,7 +558,12 @@ private fun NewCommunityDialog(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = verde.topBarContainer,
+                        titleContentColor = verde.topBarContent,
+                        navigationIconContentColor = verde.topBarContent,
+                        actionIconContentColor = verde.topBarContent,
+                    ),
                     navigationIcon = {
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")

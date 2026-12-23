@@ -322,13 +322,13 @@ fun LinkPreviewCard(
                             Icon(
                                 imageVector = Icons.Filled.Link,
                                 contentDescription = null,
-                                tint = accent,
+                                tint = verde.linkBlue,
                                 modifier = Modifier.size(12.dp),
                             )
                             Text(
                                 text = data.domain,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = accent,
+                                color = verde.linkBlue,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

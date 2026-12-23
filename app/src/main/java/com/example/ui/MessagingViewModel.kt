@@ -327,6 +327,14 @@ class MessagingViewModel(
                 }
             }
         }
+
+        // Purge any of the user's own statuses that have passed the 24-hour window
+        viewModelScope.launch {
+            while (true) {
+                repository.purgeExpiredOwnStatuses(currentUserId)
+                delay(15 * 60 * 1000L)
+            }
+        }
     }
 
     val statuses: StateFlow<UiState<List<StatusUpdate>>> =

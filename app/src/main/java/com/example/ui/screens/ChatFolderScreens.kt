@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -93,7 +94,12 @@ fun ArchivedChatsScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = verde.topBarContainer,
+                    titleContentColor = verde.topBarContent,
+                    navigationIconContentColor = verde.topBarContent,
+                    actionIconContentColor = verde.topBarContent,
+                ),
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
@@ -109,7 +115,7 @@ fun ArchivedChatsScreen(
                             Text(
                                 text = "${archivedChats.size} ${if (archivedChats.size == 1) "chat" else "chats"}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = verde.textSecondary,
+                                color = verde.topBarSecondaryContent,
                             )
                         }
                     }
@@ -282,7 +288,12 @@ fun LockedChatsScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = verde.topBarContainer,
+                    titleContentColor = verde.topBarContent,
+                    navigationIconContentColor = verde.topBarContent,
+                    actionIconContentColor = verde.topBarContent,
+                ),
                 navigationIcon = {
                     IconButton(
                         onClick = onBack,
@@ -297,7 +308,7 @@ fun LockedChatsScreen(
                         Text(
                             text = if (hideLockedChats) "Hidden • Open via secret code" else "${lockedChats.size} locked",
                             style = MaterialTheme.typography.labelSmall,
-                            color = verde.textSecondary,
+                            color = verde.topBarSecondaryContent,
                         )
                     }
                 },
@@ -505,7 +516,10 @@ fun LockedChatsScreen(
                                     onSetHideLockedChats(enable)
                                 }
                             },
-                            colors = SwitchDefaults.colors(checkedTrackColor = verde.accent),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = verde.brandGreen,
+                            ),
                             modifier = Modifier.testTag("hide_locked_chats_switch"),
                         )
                     }

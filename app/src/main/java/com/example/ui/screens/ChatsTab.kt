@@ -261,11 +261,14 @@ fun ChatsTab(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = verde.topBarContainer,
+                    titleContentColor = verde.topBarContent,
+                    navigationIconContentColor = verde.topBarContent,
+                    actionIconContentColor = verde.topBarContent,
                 ),
                 title = {
                     if (searchOpen) {
                         Surface(
-                            color = verde.chipUnselectedBg,
+                            color = verde.composerBackground,
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -304,7 +307,7 @@ fun ChatsTab(
                     } else {
                         Text(
                             text = stringResource(id = R.string.app_name),
-                            color = if (verde.isDark) Color.White else verde.accent,
+                            color = verde.topBarContent,
                             fontWeight = FontWeight.Bold,
                             fontSize = 23.sp,
                             letterSpacing = (-0.3).sp,
@@ -376,8 +379,8 @@ fun ChatsTab(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { showNewChatSheet = true },
-                containerColor = verde.accent,
-                contentColor = Color.White,
+                containerColor = verde.brandGreen,
+                contentColor = if (verde.isDark) Color(0xFF0B141A) else Color.White,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .pressScale()
@@ -1332,7 +1335,12 @@ private fun NewGroupDialog(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = verde.topBarContainer,
+                        titleContentColor = verde.topBarContent,
+                        navigationIconContentColor = verde.topBarContent,
+                        actionIconContentColor = verde.topBarContent,
+                    ),
                     navigationIcon = {
                         IconButton(onClick = { if (step == 0) onDismiss() else step = 0 }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -1352,7 +1360,7 @@ private fun NewGroupDialog(
                                     "Add group details"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = verde.textSecondary,
+                                color = verde.topBarSecondaryContent,
                             )
                         }
                     },

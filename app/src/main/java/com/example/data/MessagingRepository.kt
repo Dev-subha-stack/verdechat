@@ -14,14 +14,20 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class MessagingRepository(
     private val db: FirebaseFirestore,
@@ -32,6 +38,9 @@ class MessagingRepository(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
     )
+
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val purgedExpiredStatusIds = ConcurrentHashMap.newKeySet<String>()
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
@@ -223,7 +232,6 @@ class MessagingRepository(
         val currentUid = requireUserId()
         val effectiveUid = uid?.takeIf { it.isNotBlank() } ?: currentUid
         val path = "statuses"
-        val twentyFourHoursMs = 86_400_000L
 
         val publicFlow = db.collection("statuses")
             .whereEqualTo("visibility", "PUBLIC")
@@ -243,18 +251,52 @@ class MessagingRepository(
             .map { it.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             .catch { emit(emptyList()) }
 
+        val clockTickerFlow = flow {
+            while (true) {
+                emit(System.currentTimeMillis())
+                delay(30_000L)
+            }
+        }
+
         emitAll(
-            combine(publicFlow, sharedFlow, ownFlow) { pub, shared, own ->
-                val cutoffMs = System.currentTimeMillis() - twentyFourHoursMs
+            combine(publicFlow, sharedFlow, ownFlow, clockTickerFlow) { pub, shared, own, nowMs ->
+                // Auto-delete any of the signed-in user's own statuses once past 24 hours
+                own.forEach { st ->
+                    if (st.id.isNotBlank() && st.authorId == currentUid && st.isExpiredAt(nowMs)) {
+                        if (purgedExpiredStatusIds.add(st.id)) {
+                            cleanupScope.launch {
+                                runCatching { db.document("statuses/${st.id}").delete().await() }
+                                    .onFailure { purgedExpiredStatusIds.remove(st.id) }
+                            }
+                        }
+                    }
+                }
                 (pub + shared + own)
                     .distinctBy { it.id }
-                    .filter { st ->
-                        val createdMs = st.createdAt?.toDate()?.time ?: return@filter true
-                        createdMs >= cutoffMs
-                    }
+                    .filter { st -> !st.isExpiredAt(nowMs) }
                     .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
             }
         )
+    }
+
+    suspend fun purgeExpiredOwnStatuses(uid: String? = auth.currentUser?.uid) {
+        val currentUid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
+        val effectiveUid = uid?.takeIf { it.isNotBlank() } ?: currentUid
+        if (effectiveUid != currentUid) return
+        val nowMs = System.currentTimeMillis()
+        runCatching {
+            val snap = db.collection("statuses")
+                .whereEqualTo("authorId", currentUid)
+                .get()
+                .await()
+            val docs = snap.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            docs.forEach { st ->
+                if (st.id.isNotBlank() && st.isExpiredAt(nowMs) && purgedExpiredStatusIds.add(st.id)) {
+                    runCatching { db.document("statuses/${st.id}").delete().await() }
+                        .onFailure { purgedExpiredStatusIds.remove(st.id) }
+                }
+            }
+        }
     }
 
     fun observeChannels(): Flow<List<Channel>> = flow {

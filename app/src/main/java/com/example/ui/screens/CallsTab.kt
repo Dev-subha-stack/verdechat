@@ -156,7 +156,12 @@ fun CallsTab(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = verde.topBarContainer,
+                    titleContentColor = verde.topBarContent,
+                    navigationIconContentColor = verde.topBarContent,
+                    actionIconContentColor = verde.topBarContent,
+                ),
                 title = {
                     Text(
                         text = "Calls",
@@ -169,8 +174,8 @@ fun CallsTab(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { showNewCallSheet = true },
-                containerColor = EmeraldPrimary,
-                contentColor = Color.White,
+                containerColor = verde.brandGreen,
+                contentColor = if (verde.isDark) Color(0xFF0B141A) else Color.White,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .pressScale()

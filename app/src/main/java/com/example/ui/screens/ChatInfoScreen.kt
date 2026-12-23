@@ -275,7 +275,12 @@ fun ChatInfoSheet(
             contentWindowInsets = WindowInsets.statusBars.union(WindowInsets.navigationBars),
             topBar = {
                 TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = verde.topBarContainer,
+                        titleContentColor = verde.topBarContent,
+                        navigationIconContentColor = verde.topBarContent,
+                        actionIconContentColor = verde.topBarContent,
+                    ),
                     navigationIcon = {
                         IconButton(
                             onClick = onDismiss,
@@ -305,7 +310,7 @@ fun ChatInfoSheet(
                                 Icon(
                                     imageVector = Icons.Filled.Edit,
                                     contentDescription = "Edit group info",
-                                    tint = verde.accent,
+                                    tint = verde.topBarContent,
                                 )
                             }
                         }
@@ -1622,7 +1627,7 @@ private fun GroupPermissionToggleRow(
             enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
-                checkedTrackColor = verde.accent,
+                checkedTrackColor = verde.brandGreen,
             ),
         )
     }

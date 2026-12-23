@@ -330,6 +330,19 @@ data class StatusUpdate(
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
+const val STATUS_LIFETIME_MS: Long = 24L * 60L * 60L * 1000L
+
+fun StatusUpdate.createdAtMillis(): Long? =
+    createdAt?.toDate()?.time ?: updatedAt?.toDate()?.time
+
+fun StatusUpdate.expiresAtMillis(): Long? =
+    createdAtMillis()?.plus(STATUS_LIFETIME_MS)
+
+fun StatusUpdate.isExpiredAt(nowMs: Long = System.currentTimeMillis()): Boolean {
+    val createdMs = createdAtMillis() ?: return true
+    return nowMs - createdMs >= STATUS_LIFETIME_MS
+}
+
 @Keep
 @IgnoreExtraProperties
 data class Channel(

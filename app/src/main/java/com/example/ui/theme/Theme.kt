@@ -1,13 +1,20 @@
 package com.example.ui.theme
 
+import android.app.Activity
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 
 enum class AccentThemePalette(
     val id: String,
@@ -25,15 +32,15 @@ enum class AccentThemePalette(
     EMERALD(
         id = "emerald",
         label = "Emerald",
-        primary = Color(0xFF00A884),
-        darkPrimary = Color(0xFF008069),
-        deepPrimary = Color(0xFF075E54),
-        lightOutgoingBubble = Color(0xFFD9FDD3),
-        darkOutgoingBubble = Color(0xFF005C4B),
-        chipBgLight = Color(0xFFD8FDD2),
-        chipBgDark = Color(0xFF0A332C),
-        chipTextLight = Color(0xFF008069),
-        chipTextDark = Color(0xFF25D366),
+        primary = EmeraldPrimary,          // #00A884 Action Teal
+        darkPrimary = EmeraldDark,         // #008069
+        deepPrimary = EmeraldDeep,         // #075E54 Light Top Header
+        lightOutgoingBubble = LightOutgoingBubble, // #DCF8C6
+        darkOutgoingBubble = DarkOutgoingBubble,   // #005C4B
+        chipBgLight = EmeraldPrimary,      // #00A884
+        chipBgDark = EmeraldPrimary,       // #00A884
+        chipTextLight = Color.White,
+        chipTextDark = Color.White,
     ),
     OCEAN(
         id = "ocean",
@@ -110,12 +117,15 @@ enum class AccentThemePalette(
 data class VerdeChatColors(
     val isDark: Boolean,
     val accent: Color,
+    val brandGreen: Color = BrandGreen,
+    val linkBlue: Color = LinkBlue,
     val chatBackground: Color,
     val outgoingBubble: Color,
     val incomingBubble: Color,
     val textPrimary: Color,
     val textSecondary: Color,
     val divider: Color,
+    val inputBarContainer: Color,
     val composerBackground: Color,
     val chipSelectedBg: Color,
     val chipSelectedText: Color,
@@ -124,47 +134,59 @@ data class VerdeChatColors(
     val quotedBg: Color,
     val datePillBg: Color,
     val topBarContainer: Color,
+    val topBarContent: Color,
+    val topBarSecondaryContent: Color,
     val navBarContainer: Color,
 )
 
 private fun buildLightVerdeColors(palette: AccentThemePalette) = VerdeChatColors(
     isDark = false,
     accent = palette.primary,
-    chatBackground = LightChatWallpaperBg,
-    outgoingBubble = palette.lightOutgoingBubble,
-    incomingBubble = LightIncomingBubble,
-    textPrimary = LightTextPrimary,
-    textSecondary = LightTextSecondary,
-    divider = LightDivider,
-    composerBackground = LightSurface,
-    chipSelectedBg = palette.chipBgLight,
-    chipSelectedText = palette.chipTextLight,
-    chipUnselectedBg = Color(0xFFF0F2F5),
+    brandGreen = BrandGreen,
+    linkBlue = LinkBlue,
+    chatBackground = LightChatWallpaperBg,          // #ECE5DD
+    outgoingBubble = palette.lightOutgoingBubble,   // #DCF8C6 (Emerald)
+    incomingBubble = LightIncomingBubble,           // #FFFFFF
+    textPrimary = LightTextPrimary,                 // #111B21
+    textSecondary = LightTextSecondary,             // #667781
+    divider = LightDivider,                         // #E9EDEF
+    inputBarContainer = LightInputBarBg,            // #F0F2F5
+    composerBackground = LightInputPillBg,          // #FFFFFF
+    chipSelectedBg = palette.chipBgLight,           // #00A884 (Emerald)
+    chipSelectedText = palette.chipTextLight,       // #FFFFFF (Emerald)
+    chipUnselectedBg = LightSurfaceVariant,         // #F0F2F5
     quotedBar = palette.primary,
     quotedBg = Color(0x14000000),
-    datePillBg = Color(0xFFF7F8FA),
-    topBarContainer = LightBackground,
-    navBarContainer = LightBackground,
+    datePillBg = Color(0xFFFFFFFF),
+    topBarContainer = palette.deepPrimary,          // #075E54 (Emerald)
+    topBarContent = Color.White,                    // #FFFFFF
+    topBarSecondaryContent = Color.White.copy(alpha = 0.82f),
+    navBarContainer = LightBackground,              // #FFFFFF
 )
 
 private fun buildDarkVerdeColors(palette: AccentThemePalette) = VerdeChatColors(
     isDark = true,
     accent = palette.primary,
-    chatBackground = DarkChatWallpaperBg,
-    outgoingBubble = palette.darkOutgoingBubble,
-    incomingBubble = DarkIncomingBubble,
-    textPrimary = DarkTextPrimary,
-    textSecondary = DarkTextSecondary,
-    divider = DarkDivider,
-    composerBackground = DarkSurfaceVariant,
-    chipSelectedBg = palette.chipBgDark,
-    chipSelectedText = palette.chipTextDark,
-    chipUnselectedBg = DarkSurfaceVariant,
+    brandGreen = BrandGreen,
+    linkBlue = LinkBlue,
+    chatBackground = DarkChatWallpaperBg,           // #0B141A
+    outgoingBubble = palette.darkOutgoingBubble,    // #005C4B (Emerald)
+    incomingBubble = DarkIncomingBubble,            // #202C33
+    textPrimary = DarkTextPrimary,                  // #E9EDEF
+    textSecondary = DarkTextSecondary,              // #8696A0
+    divider = DarkDivider,                          // #222D34
+    inputBarContainer = DarkSurfaceVariant,         // #202C33
+    composerBackground = DarkInputBarBg,            // #2A3942
+    chipSelectedBg = palette.chipBgDark,            // #00A884 (Emerald)
+    chipSelectedText = palette.chipTextDark,        // #FFFFFF (Emerald)
+    chipUnselectedBg = DarkSurfaceVariant,          // #202C33
     quotedBar = palette.primary,
     quotedBg = Color(0x28000000),
     datePillBg = Color(0xFF182229),
-    topBarContainer = DarkSurface,
-    navBarContainer = DarkSurface,
+    topBarContainer = DarkSurfaceVariant,           // #202C33
+    topBarContent = DarkTextPrimary,                // #E9EDEF
+    topBarSecondaryContent = DarkTextSecondary,     // #8696A0
+    navBarContainer = DarkSurface,                  // #111B21
 )
 
 val LocalVerdeColors = staticCompositionLocalOf { buildLightVerdeColors(AccentThemePalette.EMERALD) }
@@ -172,18 +194,18 @@ val LocalVerdeColors = staticCompositionLocalOf { buildLightVerdeColors(AccentTh
 private fun buildLightColorScheme(palette: AccentThemePalette) = lightColorScheme(
     primary = palette.primary,
     onPrimary = Color.White,
-    primaryContainer = palette.chipBgLight,
-    onPrimaryContainer = palette.deepPrimary,
-    secondary = palette.darkPrimary,
+    primaryContainer = palette.lightOutgoingBubble,
+    onPrimaryContainer = LightTextPrimary,
+    secondary = BrandGreen,
     onSecondary = Color.White,
     secondaryContainer = palette.lightOutgoingBubble,
     onSecondaryContainer = palette.deepPrimary,
-    background = LightBackground,
-    onBackground = LightTextPrimary,
-    surface = LightSurface,
-    onSurface = LightTextPrimary,
-    surfaceVariant = LightSurfaceVariant,
-    onSurfaceVariant = LightTextSecondary,
+    background = LightBackground,                   // #FFFFFF
+    onBackground = LightTextPrimary,                // #111B21
+    surface = LightSurface,                         // #FFFFFF
+    onSurface = LightTextPrimary,                   // #111B21
+    surfaceVariant = LightSurfaceVariant,           // #F0F2F5
+    onSurfaceVariant = LightTextSecondary,          // #667781
     outline = LightDivider,
     error = MissedCallRed,
 )
@@ -192,17 +214,17 @@ private fun buildDarkColorScheme(palette: AccentThemePalette) = darkColorScheme(
     primary = palette.primary,
     onPrimary = Color.White,
     primaryContainer = palette.darkOutgoingBubble,
-    onPrimaryContainer = palette.lightOutgoingBubble,
-    secondary = palette.primary,
-    onSecondary = Color.White,
-    secondaryContainer = palette.chipBgDark,
-    onSecondaryContainer = palette.lightOutgoingBubble,
-    background = DarkBackground,
-    onBackground = DarkTextPrimary,
-    surface = DarkSurface,
-    onSurface = DarkTextPrimary,
-    surfaceVariant = DarkSurfaceVariant,
-    onSurfaceVariant = DarkTextSecondary,
+    onPrimaryContainer = DarkTextPrimary,
+    secondary = BrandGreen,
+    onSecondary = Color(0xFF0B141A),
+    secondaryContainer = palette.darkOutgoingBubble,
+    onSecondaryContainer = DarkTextPrimary,
+    background = DarkSurface,                       // #111B21
+    onBackground = DarkTextPrimary,                 // #E9EDEF
+    surface = DarkSurface,                          // #111B21
+    onSurface = DarkTextPrimary,                    // #E9EDEF
+    surfaceVariant = DarkSurfaceVariant,            // #202C33
+    onSurfaceVariant = DarkTextSecondary,           // #8696A0
     outline = DarkDivider,
     error = MissedCallRed,
 )
@@ -216,6 +238,16 @@ enum class ThemePreference {
     }
 }
 
+private const val THEME_ANIM_MS = 260
+
+@Composable
+private fun animateColor(target: Color, label: String): Color =
+    animateColorAsState(
+        targetValue = target,
+        animationSpec = tween(durationMillis = THEME_ANIM_MS),
+        label = label,
+    ).value
+
 @Composable
 fun VerdeChatTheme(
     themePreference: ThemePreference = ThemePreference.SYSTEM,
@@ -228,8 +260,52 @@ fun VerdeChatTheme(
         ThemePreference.DARK -> true
     }
     val palette = AccentThemePalette.fromId(accentColorId)
-    val colorScheme = if (darkTheme) buildDarkColorScheme(palette) else buildLightColorScheme(palette)
-    val verdeColors = if (darkTheme) buildDarkVerdeColors(palette) else buildLightVerdeColors(palette)
+    val rawColorScheme = if (darkTheme) buildDarkColorScheme(palette) else buildLightColorScheme(palette)
+    val rawVerdeColors = if (darkTheme) buildDarkVerdeColors(palette) else buildLightVerdeColors(palette)
+
+    val verdeColors = rawVerdeColors.copy(
+        accent = animateColor(rawVerdeColors.accent, "v_accent"),
+        chatBackground = animateColor(rawVerdeColors.chatBackground, "v_chatBg"),
+        outgoingBubble = animateColor(rawVerdeColors.outgoingBubble, "v_outBubble"),
+        incomingBubble = animateColor(rawVerdeColors.incomingBubble, "v_inBubble"),
+        textPrimary = animateColor(rawVerdeColors.textPrimary, "v_textPri"),
+        textSecondary = animateColor(rawVerdeColors.textSecondary, "v_textSec"),
+        divider = animateColor(rawVerdeColors.divider, "v_divider"),
+        inputBarContainer = animateColor(rawVerdeColors.inputBarContainer, "v_inputBar"),
+        composerBackground = animateColor(rawVerdeColors.composerBackground, "v_composer"),
+        chipSelectedBg = animateColor(rawVerdeColors.chipSelectedBg, "v_chipSelBg"),
+        chipSelectedText = animateColor(rawVerdeColors.chipSelectedText, "v_chipSelTxt"),
+        chipUnselectedBg = animateColor(rawVerdeColors.chipUnselectedBg, "v_chipUnselBg"),
+        quotedBar = animateColor(rawVerdeColors.quotedBar, "v_quotedBar"),
+        datePillBg = animateColor(rawVerdeColors.datePillBg, "v_datePill"),
+        topBarContainer = animateColor(rawVerdeColors.topBarContainer, "v_topBar"),
+        topBarContent = animateColor(rawVerdeColors.topBarContent, "v_topBarContent"),
+        topBarSecondaryContent = animateColor(rawVerdeColors.topBarSecondaryContent, "v_topBarSec"),
+        navBarContainer = animateColor(rawVerdeColors.navBarContainer, "v_navBar"),
+    )
+
+    val colorScheme: ColorScheme = rawColorScheme.copy(
+        primary = animateColor(rawColorScheme.primary, "m_primary"),
+        primaryContainer = animateColor(rawColorScheme.primaryContainer, "m_primaryContainer"),
+        background = animateColor(rawColorScheme.background, "m_background"),
+        onBackground = animateColor(rawColorScheme.onBackground, "m_onBackground"),
+        surface = animateColor(rawColorScheme.surface, "m_surface"),
+        onSurface = animateColor(rawColorScheme.onSurface, "m_onSurface"),
+        surfaceVariant = animateColor(rawColorScheme.surfaceVariant, "m_surfaceVariant"),
+        onSurfaceVariant = animateColor(rawColorScheme.onSurfaceVariant, "m_onSurfaceVariant"),
+        outline = animateColor(rawColorScheme.outline, "m_outline"),
+    )
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            // Both Light (#075E54) and Dark (#202C33) top headers are dark surfaces -> light status bar icons
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
 
     CompositionLocalProvider(LocalVerdeColors provides verdeColors) {
         MaterialTheme(

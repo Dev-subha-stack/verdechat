@@ -386,7 +386,7 @@ fun ThemeAndWallpaperDialog(
                                         Icon(
                                             Icons.Filled.DoneAll,
                                             contentDescription = null,
-                                            tint = Color(0xFF53BDEB),
+                                            tint = Color(0xFF34B7F1),
                                             modifier = Modifier.size(14.dp),
                                         )
                                     }

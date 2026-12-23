@@ -488,7 +488,7 @@ fun WhatsAppMessageBubble(
                     shape = bubbleShape,
                     border = bubbleBorder,
                     tonalElevation = 0.dp,
-                    shadowElevation = if (isFramelessSticker) 0.dp else if (verde.isDark) 0.5.dp else 1.dp,
+                    shadowElevation = if (isFramelessSticker) 0.dp else if (verde.isDark) 1.dp else 1.5.dp,
                     modifier = Modifier
                         .widthIn(min = 68.dp, max = 304.dp)
                         .clip(bubbleShape)
@@ -1351,10 +1351,11 @@ fun WhatsAppMessageBubble(
                                 }
 
                                 else -> {
-                                    val styledMessageText = remember(message.text, accent, currentUserDisplayName) {
+                                    val styledMessageText = remember(message.text, accent, verde.linkBlue, currentUserDisplayName) {
                                         buildHighlightedMessageText(
                                             text = message.text,
                                             accent = accent,
+                                            linkColor = verde.linkBlue,
                                             selfName = currentUserDisplayName,
                                         )
                                     }
@@ -1784,6 +1785,7 @@ private val messageMentionRegex = Regex("""(?<!\w)@[A-Za-z0-9_]+(?:\s[A-Za-z0-9_
 private fun buildHighlightedMessageText(
     text: String,
     accent: Color,
+    linkColor: Color,
     selfName: String,
 ): AnnotatedString {
     val trimmedSelf = selfName.trim()
@@ -1793,7 +1795,7 @@ private fun buildHighlightedMessageText(
         messageUrlRegex.findAll(text).forEach { match ->
             addStyle(
                 style = SpanStyle(
-                    color = accent,
+                    color = linkColor,
                     textDecoration = TextDecoration.Underline,
                     fontWeight = FontWeight.Medium,
                 ),

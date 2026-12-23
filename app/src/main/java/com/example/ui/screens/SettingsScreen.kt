@@ -185,7 +185,12 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = verde.topBarContainer,
+                    titleContentColor = verde.topBarContent,
+                    navigationIconContentColor = verde.topBarContent,
+                    actionIconContentColor = verde.topBarContent,
+                ),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -288,6 +293,10 @@ fun SettingsScreen(
                             Switch(
                                 checked = readReceipts,
                                 onCheckedChange = onReadReceiptsChanged,
+                                colors = androidx.compose.material3.SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = verde.brandGreen,
+                                ),
                                 modifier = Modifier.testTag("read_receipts_switch"),
                             )
                         },
@@ -314,6 +323,10 @@ fun SettingsScreen(
                                     if (enable) showPinSetupDialog = true
                                     else showDisablePinVerifyDialog = true
                                 },
+                                colors = androidx.compose.material3.SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = verde.brandGreen,
+                                ),
                                 modifier = Modifier.testTag("app_lock_switch"),
                             )
                         },
@@ -329,6 +342,10 @@ fun SettingsScreen(
                                 Switch(
                                     checked = appLockUseBiometric,
                                     onCheckedChange = onAppLockBiometricChanged,
+                                    colors = androidx.compose.material3.SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = verde.brandGreen,
+                                    ),
                                     modifier = Modifier.testTag("app_lock_biometric_switch"),
                                 )
                             },
@@ -451,6 +468,10 @@ fun SettingsScreen(
                                     }
                                     onBackgroundNotificationsChanged(enabled)
                                 },
+                                colors = androidx.compose.material3.SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = verde.brandGreen,
+                                ),
                                 modifier = Modifier.testTag("settings_background_notifications_switch"),
                             )
                         },
@@ -1134,7 +1155,12 @@ fun StarredMessagesScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = verde.topBarContainer,
+                    titleContentColor = verde.topBarContent,
+                    navigationIconContentColor = verde.topBarContent,
+                    actionIconContentColor = verde.topBarContent,
+                ),
                 navigationIcon = {
                     IconButton(onClick = {
                         if (searchOpen) {
@@ -1154,6 +1180,12 @@ fun StarredMessagesScreen(
                             onValueChange = { filterQuery = it },
                             placeholder = { Text("Search starred messages") },
                             singleLine = true,
+                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = verde.composerBackground,
+                                unfocusedContainerColor = verde.composerBackground,
+                                focusedTextColor = verde.textPrimary,
+                                unfocusedTextColor = verde.textPrimary,
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("starred_search_input"),
@@ -1165,7 +1197,7 @@ fun StarredMessagesScreen(
                                 Text(
                                     text = "${starredMessages.size} saved",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = verde.textSecondary,
+                                    color = verde.topBarSecondaryContent,
                                 )
                             }
                         }

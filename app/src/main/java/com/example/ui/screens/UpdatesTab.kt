@@ -103,6 +103,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -149,6 +150,8 @@ import com.example.data.UiState
 import com.example.data.UserPrivate
 import com.example.data.UserPublic
 import com.example.data.VoiceNotePlayer
+import com.example.data.expiresAtMillis
+import com.example.data.isExpiredAt
 import com.example.ui.components.AnimatedGifImage
 import com.example.ui.components.Base64Image
 import com.example.ui.components.TimestampFormatter
@@ -342,11 +345,30 @@ fun UpdatesTab(
     )
 
     val rawStatuses = (statusesState as? UiState.Success)?.data ?: emptyList()
-    val statuses = remember(rawStatuses, currentUserId) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(rawStatuses) {
+        while (true) {
+            val currentNow = System.currentTimeMillis()
+            nowMs = currentNow
+            val nextExpiry = rawStatuses
+                .mapNotNull { it.expiresAtMillis() }
+                .filter { it > currentNow }
+                .minOrNull()
+            val waitMs = if (nextExpiry != null) {
+                (nextExpiry - currentNow + 250L).coerceIn(1_000L, 60_000L)
+            } else {
+                60_000L
+            }
+            delay(waitMs)
+        }
+    }
+    val statuses = remember(rawStatuses, currentUserId, nowMs) {
         rawStatuses.filter { st ->
-            st.authorId == currentUserId ||
-                st.visibility == "PUBLIC" ||
-                currentUserId in st.allowedUids
+            !st.isExpiredAt(nowMs) && (
+                st.authorId == currentUserId ||
+                    st.visibility == "PUBLIC" ||
+                    currentUserId in st.allowedUids
+                )
         }
     }
     val channels = (channelsState as? UiState.Success)?.data ?: emptyList()
@@ -376,7 +398,12 @@ fun UpdatesTab(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = verde.topBarContainer),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = verde.topBarContainer,
+                    titleContentColor = verde.topBarContent,
+                    navigationIconContentColor = verde.topBarContent,
+                    actionIconContentColor = verde.topBarContent,
+                ),
                 title = {
                     Text(
                         text = "Updates",
@@ -386,7 +413,7 @@ fun UpdatesTab(
                 },
                 actions = {
                     Surface(
-                        color = if (statusAudienceMode == "ALL") verde.chipUnselectedBg else verde.chipSelectedBg,
+                        color = if (statusAudienceMode == "ALL") Color.White.copy(alpha = if (verde.isDark) 0.12f else 0.18f) else verde.accent,
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .padding(end = 12.dp)
@@ -407,13 +434,13 @@ fun UpdatesTab(
                             Icon(
                                 imageVector = if (statusAudienceMode == "ALL") Icons.Filled.People else Icons.Filled.Lock,
                                 contentDescription = "Status privacy",
-                                tint = if (statusAudienceMode == "ALL") verde.textSecondary else verde.chipSelectedText,
+                                tint = verde.topBarContent,
                                 modifier = Modifier.size(15.dp),
                             )
                             Text(
                                 text = privacyLabel,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (statusAudienceMode == "ALL") verde.textSecondary else verde.chipSelectedText,
+                                color = verde.topBarContent,
                                 fontWeight = FontWeight.Medium,
                             )
                         }
@@ -438,8 +465,8 @@ fun UpdatesTab(
                 }
                 FloatingActionButton(
                     onClick = { showPhotoSourceSheet = true },
-                    containerColor = verde.accent,
-                    contentColor = Color.White,
+                    containerColor = verde.brandGreen,
+                    contentColor = if (verde.isDark) Color(0xFF0B141A) else Color.White,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .pressScale()

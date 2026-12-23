@@ -649,9 +649,9 @@ fun ChatDetailScreen(
                         windowInsets = topBarInsets,
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = verde.topBarContainer,
-                            titleContentColor = verde.textPrimary,
-                            navigationIconContentColor = verde.textPrimary,
-                            actionIconContentColor = verde.textPrimary,
+                            titleContentColor = verde.topBarContent,
+                            navigationIconContentColor = verde.topBarContent,
+                            actionIconContentColor = verde.topBarContent,
                         ),
                         navigationIcon = {
                             IconButton(
@@ -786,6 +786,9 @@ fun ChatDetailScreen(
                         windowInsets = topBarInsets,
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = verde.topBarContainer,
+                            titleContentColor = verde.topBarContent,
+                            navigationIconContentColor = verde.topBarContent,
+                            actionIconContentColor = verde.topBarContent,
                         ),
                         navigationIcon = {
                             if (showBackButton) {
@@ -825,7 +828,7 @@ fun ChatDetailScreen(
                                         Text(
                                             text = sub,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (someoneTyping || peerOnline) verde.accent else verde.textSecondary,
+                                            color = if (someoneTyping || peerOnline) verde.brandGreen else verde.topBarSecondaryContent,
                                             fontWeight = if (someoneTyping) FontWeight.SemiBold else FontWeight.Normal,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -929,7 +932,7 @@ fun ChatDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Surface(
-                                color = verde.chipUnselectedBg,
+                                color = verde.composerBackground,
                                 shape = RoundedCornerShape(24.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -968,7 +971,7 @@ fun ChatDetailScreen(
                                     text = if (searchMatchIds.isEmpty()) "0 / 0" else "${activeSearchMatchPos + 1} / ${searchMatchIds.size}",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (searchMatchIds.isEmpty()) MaterialTheme.colorScheme.error else verde.textSecondary,
+                                    color = if (searchMatchIds.isEmpty()) Color(0xFFFFB4AB) else verde.topBarSecondaryContent,
                                     modifier = Modifier
                                         .padding(horizontal = 6.dp)
                                         .testTag("in_chat_search_counter"),
@@ -983,7 +986,11 @@ fun ChatDetailScreen(
                                     enabled = searchMatchIds.isNotEmpty(),
                                     modifier = Modifier.testTag("in_chat_search_prev"),
                                 ) {
-                                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous match")
+                                    Icon(
+                                        Icons.Filled.KeyboardArrowUp,
+                                        contentDescription = "Previous match",
+                                        tint = verde.topBarContent.copy(alpha = if (searchMatchIds.isNotEmpty()) 1f else 0.4f),
+                                    )
                                 }
                                 IconButton(
                                     onClick = {
@@ -995,7 +1002,11 @@ fun ChatDetailScreen(
                                     enabled = searchMatchIds.isNotEmpty(),
                                     modifier = Modifier.testTag("in_chat_search_next"),
                                 ) {
-                                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next match")
+                                    Icon(
+                                        Icons.Filled.KeyboardArrowDown,
+                                        contentDescription = "Next match",
+                                        tint = verde.topBarContent.copy(alpha = if (searchMatchIds.isNotEmpty()) 1f else 0.4f),
+                                    )
                                 }
                             }
                             IconButton(
@@ -1006,7 +1017,11 @@ fun ChatDetailScreen(
                                 },
                                 modifier = Modifier.testTag("in_chat_search_close"),
                             ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Close in-chat search")
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "Close in-chat search",
+                                    tint = verde.topBarContent,
+                                )
                             }
                         }
                     }
@@ -1015,8 +1030,8 @@ fun ChatDetailScreen(
                 // Pinned Message Banner
                 if (!chat.pinnedMessageId.isNullOrBlank()) {
                     Surface(
-                        color = verde.topBarContainer,
-                        tonalElevation = 1.5.dp,
+                        color = verde.navBarContainer,
+                        tonalElevation = 1.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
@@ -1524,7 +1539,7 @@ fun ChatDetailScreen(
 
                 if (isPeerBlocked && !isGroup) {
                     Surface(
-                        color = verde.topBarContainer,
+                        color = verde.inputBarContainer,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(0.5.dp, verde.divider),
                         modifier = Modifier
@@ -1558,7 +1573,7 @@ fun ChatDetailScreen(
                     }
                 } else if (!canSendMessages) {
                     Surface(
-                        color = verde.topBarContainer,
+                        color = verde.inputBarContainer,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(0.5.dp, verde.divider),
                         modifier = Modifier
@@ -1591,6 +1606,7 @@ fun ChatDetailScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .background(verde.inputBarContainer)
                             .padding(horizontal = 8.dp, vertical = 6.dp)
                             .testTag("locked_recorder_bar"),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1803,6 +1819,7 @@ fun ChatDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .background(verde.inputBarContainer)
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.Bottom,
                         ) {
