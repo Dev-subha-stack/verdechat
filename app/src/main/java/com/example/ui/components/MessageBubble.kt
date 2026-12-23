@@ -681,9 +681,12 @@ fun WhatsAppMessageBubble(
                         } else {
                             when (msgType) {
                                 MessageType.IMAGE -> {
-                                    if (!message.mediaData.isNullOrBlank()) {
-                                        Base64Image(
-                                            dataUrl = message.mediaData,
+                                    val hasLocalOrInline = remember(message.id, message.mediaData, message.mediaPurged, isMediaDownloaded) {
+                                        !message.mediaData.isNullOrBlank() || MediaHelper.findLocalMediaFile(context, message) != null
+                                    }
+                                    if (hasLocalOrInline) {
+                                        LocalOrBase64Image(
+                                            message = message,
                                             contentDescription = "Shared photo",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
@@ -692,10 +695,25 @@ fun WhatsAppMessageBubble(
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .clickable {
                                                     onOpenMediaPlayer()
-                                                    onTapImage(message.mediaData)
+                                                    onTapImage(message.mediaData.orEmpty())
                                                 }
                                                 .testTag("downloaded_image_${message.id}"),
                                         )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(120.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(verde.quotedBg),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = if (message.mediaPurged) "Delivered & cleared from cloud" else "Photo unavailable",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = verde.textSecondary,
+                                            )
+                                        }
                                     }
                                     if (message.text.isNotBlank()) {
                                         Spacer(Modifier.height(6.dp))
@@ -763,11 +781,12 @@ fun WhatsAppMessageBubble(
                                     var videoThumb by remember(message.id, message.mediaData) {
                                         mutableStateOf<Bitmap?>(null)
                                     }
-                                    LaunchedEffect(message.id, message.mediaData) {
+                                    LaunchedEffect(message.id, message.mediaData, message.mediaPurged, isMediaDownloaded) {
                                         videoThumb = MediaHelper.extractVideoThumbnailFromDataUrl(
                                             context = context,
                                             messageId = message.id,
                                             dataUrl = message.mediaData,
+                                            fileName = message.mediaFileName,
                                         )
                                     }
                                     Box(
@@ -1264,13 +1283,18 @@ fun WhatsAppMessageBubble(
                                         Spacer(Modifier.width(10.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = message.text.ifBlank { "Document.pdf" },
+                                                text = message.mediaFileName?.takeIf { it.isNotBlank() } ?: message.text.ifBlank { "Document" },
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.Medium,
                                                 color = verde.textPrimary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
-                                                text = "${MediaHelper.estimateMediaSizeLabel(message)} • Ready",
+                                                text = buildString {
+                                                    append(MediaHelper.estimateMediaSizeLabel(message))
+                                                    append(if (message.mediaPurged) " • Saved on device" else " • Ready")
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = verde.textSecondary,
                                             )
@@ -1572,14 +1596,18 @@ private fun WhatsAppDownloadGateCard(
     onDownloadClick: () -> Unit,
 ) {
     val verde = LocalVerdeColors.current
-    val sizeLabel = remember(message.id, message.mediaData, message.text) {
+    val isPurgedUnavailable = message.mediaPurged &&
+        message.mediaData.isNullOrBlank() &&
+        message.isChunkedMedia()
+    val cloudCleared = message.mediaPurged && message.mediaData.isNullOrBlank()
+    val sizeLabel = remember(message.id, message.mediaSizeBytes, message.mediaData, message.text) {
         MediaHelper.estimateMediaSizeLabel(message)
     }
     val typeLabel = when (msgType) {
         MessageType.IMAGE -> "Photo"
         MessageType.VIDEO -> "Video • 0:${(message.mediaDurationSec ?: 0L).toString().padStart(2, '0')}"
         MessageType.AUDIO -> "Audio • 0:${(message.mediaDurationSec ?: 0L).toString().padStart(2, '0')}"
-        MessageType.DOCUMENT -> message.text.ifBlank { "Document" }
+        MessageType.DOCUMENT -> message.mediaFileName?.takeIf { it.isNotBlank() } ?: message.text.ifBlank { "Document" }
         else -> "Media"
     }
     val typeIcon = when (msgType) {
@@ -1602,7 +1630,7 @@ private fun WhatsAppDownloadGateCard(
                         else listOf(Color(0xFFD5E2E8), Color(0xFFC3D5DE)),
                     ),
                 )
-                .clickable(enabled = downloadProgress == null) { onDownloadClick() }
+                .clickable(enabled = downloadProgress == null && !cloudCleared) { onDownloadClick() }
                 .testTag("download_gate_${message.id}"),
             contentAlignment = Alignment.Center,
         ) {
@@ -1625,33 +1653,52 @@ private fun WhatsAppDownloadGateCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (downloadProgress != null) {
-                            CircularProgressIndicator(
-                                progress = { downloadProgress },
-                                color = accent,
-                                trackColor = Color.White.copy(alpha = 0.25f),
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = "Downloading ${(downloadProgress * 100).roundToInt()}%",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.Download,
-                                contentDescription = "Download media",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "$typeLabel • $sizeLabel",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                        when {
+                            downloadProgress != null -> {
+                                CircularProgressIndicator(
+                                    progress = { downloadProgress },
+                                    color = accent,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = "Downloading ${(downloadProgress * 100).roundToInt()}%",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            cloudCleared && !isPurgedUnavailable -> {
+                                Text(
+                                    text = "Cleared from cloud",
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            cloudCleared -> {
+                                Text(
+                                    text = "Delivered & cleared from cloud",
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            else -> {
+                                Icon(
+                                    imageVector = Icons.Filled.Download,
+                                    contentDescription = "Download media",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "$typeLabel • $sizeLabel",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
                 }
@@ -1664,7 +1711,7 @@ private fun WhatsAppDownloadGateCard(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
                 .background(verde.quotedBg)
-                .clickable(enabled = downloadProgress == null) { onDownloadClick() }
+                .clickable(enabled = downloadProgress == null && !cloudCleared) { onDownloadClick() }
                 .padding(horizontal = 10.dp, vertical = 10.dp)
                 .testTag("download_gate_${message.id}"),
         ) {
@@ -1683,9 +1730,9 @@ private fun WhatsAppDownloadGateCard(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Filled.Download,
-                            contentDescription = "Download $typeLabel",
-                            tint = accent,
+                            imageVector = if (cloudCleared) typeIcon else Icons.Filled.Download,
+                            contentDescription = if (cloudCleared) typeLabel else "Download $typeLabel",
+                            tint = if (cloudCleared) verde.textSecondary else accent,
                             modifier = Modifier.size(22.dp),
                         )
                     }
@@ -1702,10 +1749,10 @@ private fun WhatsAppDownloadGateCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (downloadProgress != null) {
-                        "Downloading ${(downloadProgress * 100).roundToInt()}%..."
-                    } else {
-                        "$sizeLabel • Tap to download"
+                    text = when {
+                        downloadProgress != null -> "Downloading ${(downloadProgress * 100).roundToInt()}%..."
+                        cloudCleared -> "$sizeLabel • Cleared from cloud"
+                        else -> "$sizeLabel • Tap to download"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = verde.textSecondary,

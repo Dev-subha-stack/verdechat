@@ -143,10 +143,11 @@ fun NativeMediaPlayerDialog(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Base64Image(
-                        dataUrl = message.mediaData,
+                    LocalOrBase64Image(
+                        message = message,
                         contentDescription = "Full screen image",
                         contentScale = ContentScale.Fit,
+                        maxDimPx = 2048,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
@@ -159,8 +160,16 @@ fun NativeMediaPlayerDialog(
                 }
             } else {
                 // Native Jetpack Media3 ExoPlayer for Video & Audio
-                val localFile = remember(message.id, message.mediaData) {
-                    MediaHelper.getOrCreateTempFileFromData(context, message.id, msgType, message.mediaData)
+                val localFile = remember(message.id, message.mediaData, message.mediaFileName, message.mediaMimeType) {
+                    MediaHelper.findLocalMediaFile(context, message)
+                        ?: MediaHelper.getOrCreateTempFileFromData(
+                            context = context,
+                            messageId = message.id,
+                            type = msgType,
+                            dataUrl = message.mediaData,
+                            fileName = message.mediaFileName,
+                            mimeType = message.mediaMimeType,
+                        )
                 }
                 val exoPlayer = remember(localFile?.absolutePath) {
                     ExoPlayer.Builder(context).build().apply {

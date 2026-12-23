@@ -226,6 +226,12 @@ data class ChatMessage(
     val messageType: String = "TEXT",
     val text: String = "",
     val mediaData: String? = null,
+    val mediaChunkCount: Int = 0,
+    val mediaSizeBytes: Long = 0L,
+    val mediaMimeType: String? = null,
+    val mediaFileName: String? = null,
+    val mediaDownloadedBy: List<String> = emptyList(),
+    val mediaPurged: Boolean = false,
     val mediaDurationSec: Long? = null,
     val waveform: List<Long>? = null,
     val replyToMessageId: String? = null,
@@ -251,6 +257,22 @@ data class ChatMessage(
     val deletedForUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    fun isChunkedMedia(): Boolean = mediaChunkCount > 0
+}
+
+@Keep
+@IgnoreExtraProperties
+data class MediaChunk(
+    @DocumentId val id: String = "",
+    val chatId: String = "",
+    val messageId: String = "",
+    val senderId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val chunkIndex: Int = 0,
+    val totalChunks: Int = 1,
+    val data: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
 fun parsePollVoteIndices(raw: String?): Set<Int> {

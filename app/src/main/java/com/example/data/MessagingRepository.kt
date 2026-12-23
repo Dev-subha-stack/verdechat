@@ -1,6 +1,8 @@
 package com.example.data
 
 import android.content.Context
+import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import com.example.R
 import com.google.firebase.Firebase
@@ -12,6 +14,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -21,11 +25,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -34,10 +43,32 @@ class MessagingRepository(
     private val auth: FirebaseAuth = Firebase.auth,
 ) {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        createConfiguredFirestore(context)
     )
+
+    companion object {
+        private const val FIRESTORE_CACHE_SIZE_BYTES = 50L * 1024L * 1024L // 50 MB local disk cache
+
+        private fun createConfiguredFirestore(context: Context): FirebaseFirestore {
+            val instance = FirebaseFirestore.getInstance(
+                context.applicationContext.getString(R.string.firestore_database_id)
+            )
+            try {
+                val settings = FirebaseFirestoreSettings.Builder()
+                    .setLocalCacheSettings(
+                        PersistentCacheSettings.newBuilder()
+                            .setSizeBytes(FIRESTORE_CACHE_SIZE_BYTES)
+                            .build()
+                    )
+                    .build()
+                instance.firestoreSettings = settings
+            } catch (_: IllegalStateException) {
+                // Instance already started; keep existing settings.
+            } catch (_: Exception) {
+            }
+            return instance
+        }
+    }
 
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val purgedExpiredStatusIds = ConcurrentHashMap.newKeySet<String>()
@@ -188,6 +219,7 @@ class MessagingRepository(
                     snap.toObjects(UserPublic::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedBy { it.displayName.lowercase() }
                 }
+                .distinctUntilChanged()
                 .wrapFirestoreFlow(path)
         )
     }
@@ -207,6 +239,7 @@ class MessagingRepository(
                                 .thenByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
                         )
                 }
+                .distinctUntilChanged()
                 .wrapFirestoreFlow(path)
         )
     }
@@ -224,6 +257,7 @@ class MessagingRepository(
                         .filter { uid !in it.deletedForUids }
                         .sortedBy { it.createdAt ?: Timestamp(0, 0) }
                 }
+                .distinctUntilChanged()
                 .wrapFirestoreFlow(path)
         )
     }
@@ -590,6 +624,326 @@ class MessagingRepository(
         }
     }
 
+    /**
+     * Store-and-forward chunked media relay:
+     * - Saves a full copy locally on the sender's device immediately so sender always sees it.
+     * - For multi-user chats, streams the file in ~400 KB raw chunks into
+     *   `chats/{chatId}/messages/{messageId}/media_chunks/{chunk_XXXX}` (bypassing Firestore's 1 MB doc cap).
+     * - For self-chat, skips uploading chunks to Firestore completely (zero cloud storage wasted).
+     * - Commits only lightweight metadata (<2 KB) in the parent message document.
+     */
+    suspend fun sendChunkedMediaMessage(
+        context: Context,
+        chat: ChatThread,
+        senderName: String,
+        messageType: MessageType,
+        text: String,
+        sourceUri: Uri,
+        replyTo: ChatMessage? = null,
+        mediaDurationSec: Long? = null,
+        waveform: List<Long>? = null,
+        onProgress: (Float) -> Unit = {},
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val msgId = "m_${UUID.randomUUID().toString().replace("-", "").take(18)}"
+        val path = "chats/${chat.id}/messages/$msgId"
+        val uploadedChunkRefs = mutableListOf<com.google.firebase.firestore.DocumentReference>()
+        try {
+            val uid = requireUserId()
+            val cleanSender = senderName.ifBlank { "You" }.take(80)
+            val meta = MediaHelper.readUriMetadata(context, sourceUri, messageType)
+            val effectiveDuration = mediaDurationSec ?: meta.durationSec
+            val effectiveFileName = meta.displayName.take(200)
+            val effectiveMime = meta.mimeType.take(100)
+            val cleanText = text.trim().ifBlank {
+                if (messageType == MessageType.DOCUMENT) effectiveFileName else ""
+            }.take(4000)
+
+            onProgress(0.04f)
+            val localFile = MediaHelper.copyUriToLocalCache(
+                context = context,
+                uri = sourceUri,
+                messageId = msgId,
+                type = messageType,
+                fileName = effectiveFileName,
+                mimeType = effectiveMime,
+            ) ?: return@withContext Result.failure(IllegalStateException("Could not read selected file."))
+
+            val fileSizeBytes = localFile.length()
+            val members = chat.memberUids.distinct().take(50)
+            val hasRemoteRecipients = members.any { it != uid }
+            val chunkCount: Int
+
+            val msgRef = db.collection("chats").document(chat.id).collection("messages").document(msgId)
+            val chunksCol = msgRef.collection("media_chunks")
+
+            if (!hasRemoteRecipients) {
+                // Self-chat: already saved on device, zero Firestore relay bytes needed
+                chunkCount = 0
+                onProgress(0.9f)
+            } else {
+                val rawChunkSize = MediaHelper.CHUNK_RAW_BYTES
+                val totalChunks = ((fileSizeBytes + rawChunkSize - 1L) / rawChunkSize).toInt().coerceAtLeast(1)
+                require(totalChunks <= 500) { "File exceeds maximum supported chunk limit." }
+
+                val buffer = ByteArray(rawChunkSize)
+                var chunkIndex = 0
+                FileInputStream(localFile).use { fis ->
+                    while (true) {
+                        var filled = 0
+                        while (filled < rawChunkSize) {
+                            val r = fis.read(buffer, filled, rawChunkSize - filled)
+                            if (r <= 0) break
+                            filled += r
+                        }
+                        if (filled <= 0) break
+                        val b64 = Base64.encodeToString(buffer, 0, filled, Base64.NO_WRAP)
+                        val chunkId = "c_${chunkIndex.toString().padStart(4, '0')}"
+                        val chunkRef = chunksCol.document(chunkId)
+                        val chunkPayload = mapOf(
+                            "chatId" to chat.id,
+                            "messageId" to msgId,
+                            "senderId" to uid,
+                            "memberUids" to members,
+                            "chunkIndex" to chunkIndex,
+                            "totalChunks" to totalChunks,
+                            "data" to b64,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        )
+                        chunkRef.set(chunkPayload).await()
+                        uploadedChunkRefs.add(chunkRef)
+                        chunkIndex++
+                        val frac = 0.08f + (chunkIndex.toFloat() / totalChunks.toFloat()) * 0.82f
+                        onProgress(frac.coerceIn(0.08f, 0.9f))
+                    }
+                }
+                chunkCount = chunkIndex
+            }
+
+            val replyPreview = replyTo?.let {
+                when (MessageType.fromRaw(it.messageType)) {
+                    MessageType.IMAGE -> "Photo"
+                    MessageType.GIF -> "GIF"
+                    MessageType.STICKER -> "Sticker"
+                    MessageType.VIDEO -> "Video (${it.mediaDurationSec ?: 0}s)"
+                    MessageType.AUDIO -> "Voice message (${it.mediaDurationSec ?: 0}s)"
+                    MessageType.POLL -> "Poll: ${it.pollQuestion.orEmpty()}"
+                    MessageType.LOCATION -> "Location: ${it.locationName.orEmpty()}"
+                    MessageType.DOCUMENT -> "Document: ${it.mediaFileName ?: it.text}"
+                    MessageType.SPLIT_BILL -> "Split bill: ${it.text}"
+                    else -> it.text
+                }.take(180)
+            }
+
+            val payload = mapOf(
+                "chatId" to chat.id,
+                "senderId" to uid,
+                "senderName" to cleanSender,
+                "memberUids" to members,
+                "messageType" to messageType.name,
+                "text" to cleanText,
+                "mediaChunkCount" to chunkCount,
+                "mediaSizeBytes" to fileSizeBytes,
+                "mediaMimeType" to effectiveMime,
+                "mediaFileName" to effectiveFileName,
+                "mediaDownloadedBy" to listOf(uid),
+                "mediaPurged" to !hasRemoteRecipients,
+                "mediaDurationSec" to effectiveDuration?.coerceIn(0L, 3600L),
+                "waveform" to waveform?.take(40),
+                "replyToMessageId" to replyTo?.id?.takeIf { it.isNotBlank() },
+                "replyToSenderName" to replyTo?.senderName?.take(80),
+                "replyToPreview" to replyPreview,
+                "reactions" to emptyMap<String, String>(),
+                "starredBy" to emptyList<String>(),
+                "readBy" to listOf(uid),
+                "forwarded" to false,
+                "edited" to false,
+                "deletedForEveryone" to false,
+                "burnAfterRead" to false,
+                "deletedForUids" to emptyList<String>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null }
+
+            msgRef.set(payload).await()
+
+            val previewSummary = when (messageType) {
+                MessageType.IMAGE -> if (cleanText.isBlank()) "Photo" else "Photo: $cleanText"
+                MessageType.VIDEO -> if (cleanText.isBlank()) "Video (${effectiveDuration ?: 0}s)" else "Video: $cleanText"
+                MessageType.AUDIO -> "Voice message (${effectiveDuration ?: 0}s)"
+                MessageType.DOCUMENT -> "Document: $effectiveFileName"
+                else -> cleanText
+            }.take(500)
+
+            db.collection("chats").document(chat.id).update(
+                mapOf(
+                    "lastMessageText" to previewSummary,
+                    "lastMessageType" to messageType.name,
+                    "lastMessageSenderId" to uid,
+                    "lastMessageSenderName" to cleanSender,
+                    "lastMessageReadBy" to listOf(uid),
+                    "typingUids" to FieldValue.arrayRemove(uid),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+
+            onProgress(1f)
+            Result.success(msgId)
+        } catch (e: CancellationException) {
+            // Best-effort cleanup of partially uploaded relay chunks
+            uploadedChunkRefs.forEach { ref -> runCatching { ref.delete().await() } }
+            throw e
+        } catch (e: Exception) {
+            uploadedChunkRefs.forEach { ref -> runCatching { ref.delete().await() } }
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Downloads a media message (either reassembling chunked relay docs or decoding legacy inline base64)
+     * into device-local storage, records delivery in `mediaDownloadedBy`, and automatically deletes
+     * the cloud chunks + inline `mediaData` once every non-sender recipient has downloaded it.
+     */
+    suspend fun downloadChunkedMediaAndPurgeIfDelivered(
+        context: Context,
+        message: ChatMessage,
+        onProgress: (Float) -> Unit,
+    ): File? = withContext(Dispatchers.IO) {
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return@withContext null
+        val type = MessageType.fromRaw(message.messageType)
+
+        // Already cached locally? Ensure receipt/purge is synced and return right away.
+        MediaHelper.findLocalMediaFile(context, message)?.let { existing ->
+            onProgress(1f)
+            cleanupScope.launch { markMediaDownloadedAndMaybePurge(message, uid) }
+            return@withContext existing
+        }
+
+        val savedFile: File? = if (message.isChunkedMedia() && !message.mediaPurged) {
+            val outFile = MediaHelper.getDownloadedMediaFile(
+                context = context,
+                messageId = message.id,
+                type = type,
+                fileName = message.mediaFileName,
+                mimeType = message.mediaMimeType,
+            )
+            val tmpFile = File(outFile.parentFile, "${outFile.name}.part")
+            try {
+                onProgress(0.06f)
+                val snap = db.collection("chats").document(message.chatId)
+                    .collection("messages").document(message.id)
+                    .collection("media_chunks")
+                    .whereArrayContains("memberUids", uid)
+                    .get()
+                    .await()
+
+                val chunks = snap.documents
+                    .mapNotNull { doc -> doc.toObject(MediaChunk::class.java) }
+                    .sortedBy { it.chunkIndex }
+
+                if (chunks.isEmpty() || (message.mediaChunkCount > 0 && chunks.size < message.mediaChunkCount)) {
+                    tmpFile.delete()
+                    return@withContext null
+                }
+
+                FileOutputStream(tmpFile).use { fos ->
+                    chunks.forEachIndexed { idx, chunk ->
+                        val bytes = Base64.decode(chunk.data, Base64.DEFAULT)
+                        fos.write(bytes)
+                        val frac = 0.1f + ((idx + 1).toFloat() / chunks.size.toFloat()) * 0.85f
+                        onProgress(frac.coerceIn(0.1f, 0.95f))
+                    }
+                    fos.flush()
+                }
+                if (outFile.exists()) outFile.delete()
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                onProgress(1f)
+                outFile
+            } catch (e: CancellationException) {
+                tmpFile.delete()
+                throw e
+            } catch (e: Exception) {
+                tmpFile.delete()
+                Log.w("MessagingRepository", "Chunked media download failed for ${message.id}", e)
+                null
+            }
+        } else {
+            // Legacy inline base64 or document placeholder fallback
+            MediaHelper.downloadMediaToCache(context, message, onProgress)
+        }
+
+        if (savedFile != null && savedFile.exists() && savedFile.length() > 0L) {
+            markMediaDownloadedAndMaybePurge(message, uid)
+        }
+        savedFile
+    }
+
+    private suspend fun markMediaDownloadedAndMaybePurge(message: ChatMessage, uid: String) {
+        if (message.chatId.isBlank() || message.id.isBlank()) return
+        val msgRef = db.collection("chats").document(message.chatId)
+            .collection("messages").document(message.id)
+        try {
+            val updatedDownloadedBy = (message.mediaDownloadedBy + uid).distinct().take(50)
+            val requiredRecipients = message.memberUids.filter { it != message.senderId }
+            val allRecipientsDelivered = requiredRecipients.all { it in updatedDownloadedBy }
+
+            if (allRecipientsDelivered && !message.mediaPurged) {
+                // Delete all temporary cloud relay chunks in batches
+                purgeMediaChunks(message.chatId, message.id, uid)
+                val purgeUpdates = mutableMapOf<String, Any>(
+                    "mediaDownloadedBy" to FieldValue.arrayUnion(uid),
+                    "mediaPurged" to true,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                if (!message.mediaData.isNullOrBlank()) {
+                    purgeUpdates["mediaData"] = FieldValue.delete()
+                }
+                msgRef.update(purgeUpdates).await()
+            } else if (uid !in message.mediaDownloadedBy) {
+                msgRef.update(
+                    mapOf(
+                        "mediaDownloadedBy" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("MessagingRepository", "Failed to record delivery/purge for ${message.id}", e)
+        }
+    }
+
+    private suspend fun purgeMediaChunks(chatId: String, messageId: String, uid: String) {
+        try {
+            val snap = db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .collection("media_chunks")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            if (snap.isEmpty) return
+            val docs = snap.documents
+            var idx = 0
+            while (idx < docs.size) {
+                val batch = db.batch()
+                val end = (idx + 400).coerceAtMost(docs.size)
+                for (i in idx until end) {
+                    batch.delete(docs[i].reference)
+                }
+                batch.commit().await()
+                idx = end
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("MessagingRepository", "Failed to purge media chunks for $messageId", e)
+        }
+    }
+
     suspend fun toggleReaction(chatId: String, message: ChatMessage, emoji: String): Result<Unit> {
         val path = "chats/$chatId/messages/${message.id}"
         return try {
@@ -732,6 +1086,12 @@ class MessagingRepository(
                     "edited" to false,
                     "burnAfterRead" to false,
                     "mediaData" to FieldValue.delete(),
+                    "mediaChunkCount" to FieldValue.delete(),
+                    "mediaSizeBytes" to FieldValue.delete(),
+                    "mediaMimeType" to FieldValue.delete(),
+                    "mediaFileName" to FieldValue.delete(),
+                    "mediaDownloadedBy" to FieldValue.delete(),
+                    "mediaPurged" to FieldValue.delete(),
                     "mediaDurationSec" to FieldValue.delete(),
                     "waveform" to FieldValue.delete(),
                     "replyToMessageId" to FieldValue.delete(),
@@ -752,6 +1112,9 @@ class MessagingRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
+
+            // Remove any lingering relay chunks from Firestore so deleted media never wastes storage
+            cleanupScope.launch { purgeMediaChunks(chatId, messageId, uid) }
 
             // Also scrub chat list preview and pinned banner so other users never see deleted text
             try {

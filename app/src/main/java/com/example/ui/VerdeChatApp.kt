@@ -1379,6 +1379,23 @@ private fun ChatDetailHost(
         onToggleFavoriteSticker = { url, title, makeFav -> vm.toggleStickerFavorite(url, title, makeFav) },
         onSendVideo = { caption, data, dur, reply -> vm.sendVideo(chat, caption, data, dur, reply) },
         onSendVoiceNote = { data, dur, wave, reply -> vm.sendVoiceNote(chat, data, dur, wave, reply) },
+        onSendMediaUri = { uri, type, caption, dur, wave, reply, onProg, onDone ->
+            vm.sendMediaFromUri(
+                context = context,
+                chat = chat,
+                caption = caption,
+                sourceUri = uri,
+                messageType = type,
+                durationSec = dur,
+                waveform = wave,
+                replyTo = reply,
+                onUploaded = { uploadedMsgId ->
+                    scope.launch { prefs.markMediaDownloaded(uploadedMsgId) }
+                },
+                onProgress = onProg,
+                onFinished = onDone,
+            )
+        },
         onDownloadMedia = { mediaMsg ->
             vm.downloadMedia(context, mediaMsg) { downloadedId ->
                 scope.launch { prefs.markMediaDownloaded(downloadedId) }

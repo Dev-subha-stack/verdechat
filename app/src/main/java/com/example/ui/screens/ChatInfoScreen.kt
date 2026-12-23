@@ -108,6 +108,7 @@ import com.example.data.MessageType
 import com.example.data.UserPublic
 import com.example.ui.components.AnimatedGifImage
 import com.example.ui.components.Base64Image
+import com.example.ui.components.LocalOrBase64Image
 import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.extractAllUrls
@@ -610,10 +611,11 @@ fun ChatInfoSheet(
                                                                 )
                                                             }
                                                             !isVideo -> {
-                                                                Base64Image(
-                                                                    dataUrl = msg.mediaData,
+                                                                LocalOrBase64Image(
+                                                                    message = msg,
                                                                     contentDescription = msg.text.ifBlank { "Shared photo" },
                                                                     contentScale = ContentScale.Crop,
+                                                                    maxDimPx = 400,
                                                                     modifier = Modifier.fillMaxSize(),
                                                                 )
                                                             }

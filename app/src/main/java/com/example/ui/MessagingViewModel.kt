@@ -784,6 +784,43 @@ class MessagingViewModel(
         }
     }
 
+    fun sendMediaFromUri(
+        context: Context,
+        chat: ChatThread,
+        caption: String,
+        sourceUri: android.net.Uri,
+        messageType: MessageType,
+        durationSec: Long? = null,
+        waveform: List<Long>? = null,
+        replyTo: ChatMessage? = null,
+        onUploaded: (String) -> Unit = {},
+        onProgress: (Float) -> Unit = {},
+        onFinished: (Boolean, String?) -> Unit = { _, _ -> },
+    ) {
+        typingStateByChat[chat.id] = false
+        viewModelScope.launch {
+            repository.sendChunkedMediaMessage(
+                context = context,
+                chat = chat,
+                senderName = currentDisplayName(),
+                messageType = messageType,
+                text = caption,
+                sourceUri = sourceUri,
+                replyTo = replyTo,
+                mediaDurationSec = durationSec,
+                waveform = waveform,
+                onProgress = onProgress,
+            ).onSuccess { msgId ->
+                onUploaded(msgId)
+                onFinished(true, null)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Failed to upload media"
+                _events.tryEmit(msg)
+                onFinished(false, msg)
+            }
+        }
+    }
+
     fun downloadMedia(
         context: Context,
         message: ChatMessage,
@@ -792,14 +829,21 @@ class MessagingViewModel(
         if (_downloadingProgress.value.containsKey(message.id)) return
         _downloadingProgress.value = _downloadingProgress.value + (message.id to 0.05f)
         viewModelScope.launch {
-            val file = MediaHelper.downloadMediaToCache(context, message) { progress ->
+            val file = repository.downloadChunkedMediaAndPurgeIfDelivered(context, message) { progress ->
                 _downloadingProgress.value = _downloadingProgress.value + (message.id to progress)
             }
             _downloadingProgress.value = _downloadingProgress.value - message.id
             if (file != null) {
                 onCompleted(message.id)
+                val remaining = message.memberUids.filter { it != message.senderId && it !in (message.mediaDownloadedBy + currentUserId) }
+                if (remaining.isEmpty() && !message.mediaPurged) {
+                    _events.tryEmit("Saved to device & cleared from cloud")
+                }
             } else {
-                _events.tryEmit("Unable to download media")
+                _events.tryEmit(
+                    if (message.mediaPurged) "Media was already delivered and cleared from cloud"
+                    else "Unable to download media"
+                )
             }
         }
     }

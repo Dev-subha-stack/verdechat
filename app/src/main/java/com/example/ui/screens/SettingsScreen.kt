@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fingerprint
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
@@ -91,6 +93,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.ChatMessage
+import com.example.data.MediaHelper
 import com.example.data.NotificationHelper
 import com.example.data.UserPrivate
 import com.example.data.UserPublic
@@ -489,6 +492,63 @@ fun SettingsScreen(
                                 }
                             }
                             .testTag("test_notification_button"),
+                    )
+                }
+            }
+
+            item(key = "storage_cache_section") {
+                var cacheStats by remember { mutableStateOf<com.example.data.LocalMediaCacheStats?>(null) }
+                var clearedMessage by remember { mutableStateOf<String?>(null) }
+                androidx.compose.runtime.LaunchedEffect(Unit) {
+                    cacheStats = MediaHelper.getLocalCacheStats(context)
+                }
+                Column {
+                    HorizontalDivider(color = verde.divider, thickness = 0.5.dp, modifier = Modifier.padding(top = 8.dp))
+                    Text(
+                        text = "Storage & data",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = verde.accent,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                    val stats = cacheStats
+                    ListItem(
+                        headlineContent = { Text("Saved media on device") },
+                        supportingContent = {
+                            Text(
+                                if (stats == null) "Calculating local storage..."
+                                else "${MediaHelper.formatByteSize(stats.downloadedBytes)} across ${stats.downloadedFileCount} file(s) • auto-cleared from cloud after delivery"
+                            )
+                        },
+                        leadingContent = {
+                            Icon(Icons.Filled.Storage, contentDescription = null, tint = verde.accent)
+                        },
+                        modifier = Modifier.testTag("settings_storage_stats_item"),
+                    )
+                    ListItem(
+                        headlineContent = { Text("Clear temporary cache") },
+                        supportingContent = {
+                            Text(
+                                clearedMessage ?: if (stats == null) {
+                                    "Removes temp camera captures & in-memory thumbnails"
+                                } else {
+                                    "${MediaHelper.formatByteSize(stats.tempBytes)} temp files • keeps your saved chat media"
+                                }
+                            )
+                        },
+                        leadingContent = {
+                            Icon(Icons.Filled.CleaningServices, contentDescription = null, tint = verde.textSecondary)
+                        },
+                        modifier = Modifier
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                scope.launch {
+                                    val freed = MediaHelper.clearTempMediaCache(context)
+                                    cacheStats = MediaHelper.getLocalCacheStats(context)
+                                    clearedMessage = "Cleared ${MediaHelper.formatByteSize(freed)} of temp cache"
+                                }
+                            }
+                            .testTag("settings_clear_temp_cache_item"),
                     )
                 }
             }

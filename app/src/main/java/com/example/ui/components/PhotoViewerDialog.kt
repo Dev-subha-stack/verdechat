@@ -89,9 +89,9 @@ fun PhotoViewerDialog(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
 
-    var bitmap by remember(message.mediaData) { mutableStateOf<Bitmap?>(null) }
-    var rawBytes by remember(message.mediaData) { mutableStateOf<ByteArray?>(null) }
-    var loadFailed by remember(message.mediaData) { mutableStateOf(false) }
+    var bitmap by remember(message.id, message.mediaData) { mutableStateOf<Bitmap?>(null) }
+    var rawBytes by remember(message.id, message.mediaData) { mutableStateOf<ByteArray?>(null) }
+    var loadFailed by remember(message.id, message.mediaData) { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var showChrome by remember { mutableStateOf(true) }
 
@@ -99,17 +99,21 @@ fun PhotoViewerDialog(
     var offset by remember(message.id) { mutableStateOf(Offset.Zero) }
     var dismissDragY by remember(message.id) { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(message.mediaData) {
+    LaunchedEffect(message.id, message.mediaData, message.mediaPurged) {
         loadFailed = false
         bitmap = null
         rawBytes = null
-        val src = message.mediaData
-        if (src.isNullOrBlank()) {
-            loadFailed = true
-            return@LaunchedEffect
-        }
         val result = withContext(Dispatchers.IO) {
             try {
+                // Prefer device-local cached file so media stays viewable even after cloud purge
+                val localFile = MediaHelper.findLocalMediaFile(context, message)
+                if (localFile != null && localFile.exists() && localFile.length() > 0L) {
+                    val bmp = MediaHelper.decodeSampledBitmapFromFile(localFile, maxDimPx = 2048)
+                    val bytes = localFile.readBytes()
+                    if (bmp != null) return@withContext (bmp to bytes)
+                }
+                val src = message.mediaData
+                if (src.isNullOrBlank()) return@withContext null
                 val bytes = if (src.startsWith("https://") || src.startsWith("http://")) {
                     val conn = (URL(src).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 8_000

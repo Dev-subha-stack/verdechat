@@ -232,6 +232,16 @@ fun ChatDetailScreen(
     onToggleFavoriteSticker: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onSendVideo: (String, String, Long, ChatMessage?) -> Unit = { _, _, _, _ -> },
     onSendVoiceNote: (String?, Long, List<Long>, ChatMessage?) -> Unit,
+    onSendMediaUri: (
+        uri: Uri,
+        messageType: MessageType,
+        caption: String,
+        durationSec: Long?,
+        waveform: List<Long>?,
+        replyTo: ChatMessage?,
+        onProgress: (Float) -> Unit,
+        onFinished: (Boolean, String?) -> Unit,
+    ) -> Unit = { _, _, _, _, _, _, _, done -> done(false, "Upload unavailable") },
     onDownloadMedia: (ChatMessage) -> Unit = {},
     onSendPoll: (String, List<String>, Boolean) -> Unit,
     onSendLocation: (String, Double, Double) -> Unit,
@@ -500,15 +510,50 @@ fun ChatDetailScreen(
         ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            scope.launch {
-                val (encodedAudio, dur) = MediaHelper.encodeAudioUriToDataUrl(context, uri)
-                if (encodedAudio != null) {
-                    onSendVoiceNote(encodedAudio, dur, listOf(28L, 62L, 48L, 84L, 52L, 74L, 38L, 66L), replyTarget)
-                    replyTarget = null
-                } else {
-                    micNotice = "Selected audio file exceeds 630 KB limit."
-                }
-            }
+            micNotice = "Uploading audio..."
+            val targetReply = replyTarget
+            onSendMediaUri(
+                uri,
+                MessageType.AUDIO,
+                "Audio",
+                null,
+                listOf(28L, 62L, 48L, 84L, 52L, 74L, 38L, 66L),
+                targetReply,
+                { pct -> micNotice = "Uploading audio ${(pct * 100).toInt()}%..." },
+                { ok, err ->
+                    if (ok) {
+                        replyTarget = null
+                        micNotice = "Audio sent • clears from cloud after download"
+                    } else {
+                        micNotice = err ?: "Could not upload audio file."
+                    }
+                },
+            )
+        }
+    }
+
+    val documentPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            micNotice = "Uploading file..."
+            onSendMediaUri(
+                uri,
+                MessageType.DOCUMENT,
+                "",
+                null,
+                null,
+                replyTarget,
+                { pct -> micNotice = "Uploading file ${(pct * 100).toInt()}%..." },
+                { ok, err ->
+                    if (ok) {
+                        replyTarget = null
+                        micNotice = "File sent • clears from cloud after download"
+                    } else {
+                        micNotice = err ?: "Could not upload selected file."
+                    }
+                },
+            )
         }
     }
 
@@ -1192,13 +1237,9 @@ fun ChatDetailScreen(
                                         }
                                     }
 
-                                    val isMediaReady = msg.senderId == currentUserId ||
-                                        msg.id in downloadedMediaIds ||
-                                        MediaHelper.getDownloadedMediaFile(
-                                            context,
-                                            msg.id,
-                                            MessageType.fromRaw(msg.messageType),
-                                        ).let { it.exists() && it.length() > 0L }
+                                    val isMediaReady = msg.id in downloadedMediaIds ||
+                                        MediaHelper.findLocalMediaFile(context, msg) != null ||
+                                        (msg.senderId == currentUserId && !msg.mediaData.isNullOrBlank())
 
                                     val selfDisplayName = publicUsers
                                         .firstOrNull { it.userId == currentUserId }
@@ -1255,8 +1296,15 @@ fun ChatDetailScreen(
                                                 audioPlayer.stop()
                                                 playingMsgId = null
                                             } else {
-                                                val started = audioPlayer.play(msg.mediaData, audioSpeed) {
-                                                    playingMsgId = null
+                                                val localAudio = MediaHelper.findLocalMediaFile(context, msg)
+                                                val started = if (localAudio != null) {
+                                                    audioPlayer.playFile(localAudio, audioSpeed) {
+                                                        playingMsgId = null
+                                                    }
+                                                } else {
+                                                    audioPlayer.play(msg.mediaData, audioSpeed) {
+                                                        playingMsgId = null
+                                                    }
                                                 }
                                                 playingMsgId = if (started) msg.id else null
                                             }
@@ -1266,8 +1314,15 @@ fun ChatDetailScreen(
                                                 audioPlayer.seekTo(frac)
                                                 audioProgress = frac
                                             } else {
-                                                val started = audioPlayer.play(msg.mediaData, audioSpeed) {
-                                                    playingMsgId = null
+                                                val localAudio = MediaHelper.findLocalMediaFile(context, msg)
+                                                val started = if (localAudio != null) {
+                                                    audioPlayer.playFile(localAudio, audioSpeed) {
+                                                        playingMsgId = null
+                                                    }
+                                                } else {
+                                                    audioPlayer.play(msg.mediaData, audioSpeed) {
+                                                        playingMsgId = null
+                                                    }
                                                 }
                                                 if (started) {
                                                     playingMsgId = msg.id
@@ -2240,7 +2295,7 @@ fun ChatDetailScreen(
             },
             onOpenPoll = { showPollDialog = true },
             onOpenLocation = { showLocationDialog = true },
-            onOpenDocument = { showDocumentDialog = true },
+            onOpenDocument = { documentPicker.launch(arrayOf("*/*")) },
             onOpenSplitBill = { showSplitBillDialog = true },
             onOpenSchedule = { showScheduleDialog = true },
             burnActive = burnAfterReadMode,
@@ -2261,36 +2316,33 @@ fun ChatDetailScreen(
                 if (!isUploadingMedia) pendingMediaUri = null
             },
             onSend = { caption ->
-                scope.launch {
-                    isUploadingMedia = true
-                    if (pendingMediaIsVideo) {
-                        val (encodedVideo, dur) = MediaHelper.encodeVideoToDataUrl(context, uri)
+                isUploadingMedia = true
+                val mediaType = if (pendingMediaIsVideo) MessageType.VIDEO else MessageType.IMAGE
+                val currentReply = replyTarget
+                micNotice = if (pendingMediaIsVideo) "Uploading video..." else "Uploading photo..."
+                onSendMediaUri(
+                    uri,
+                    mediaType,
+                    caption,
+                    null,
+                    null,
+                    currentReply,
+                    { pct ->
+                        micNotice = "Uploading ${(pct * 100).toInt()}%..."
+                    },
+                    { ok, err ->
                         isUploadingMedia = false
-                        if (encodedVideo != null) {
-                            onSendVideo(caption, encodedVideo, dur, replyTarget)
+                        pendingMediaUri = null
+                        if (ok) {
                             inputState.clearText()
                             replyTarget = null
                             onTypingChanged(false)
-                            pendingMediaUri = null
+                            micNotice = "Sent • clears from cloud after download"
                         } else {
-                            pendingMediaUri = null
-                            micNotice = "Video clip is too large for chat upload. Try a shorter clip."
+                            micNotice = err ?: "Could not upload selected media."
                         }
-                    } else {
-                        val encoded = MediaHelper.encodeUriToDataUrl(context, uri)
-                        isUploadingMedia = false
-                        if (encoded != null) {
-                            onSendImage(caption, encoded, replyTarget)
-                            inputState.clearText()
-                            replyTarget = null
-                            onTypingChanged(false)
-                            pendingMediaUri = null
-                        } else {
-                            pendingMediaUri = null
-                            micNotice = "Could not compress selected image."
-                        }
-                    }
-                }
+                    },
+                )
             },
         )
     }

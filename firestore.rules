@@ -111,6 +111,12 @@ service cloud.firestore {
              data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'GIF', 'STICKER', 'POLL', 'LOCATION', 'DOCUMENT', 'SPLIT_BILL', 'SYSTEM'] &&
              data.text is string && data.text.size() <= 4000 &&
              (!('mediaData' in data) || (data.mediaData is string && data.mediaData.size() <= 900000)) &&
+             (!('mediaChunkCount' in data) || (data.mediaChunkCount is int && data.mediaChunkCount >= 0 && data.mediaChunkCount <= 500)) &&
+             (!('mediaSizeBytes' in data) || (data.mediaSizeBytes is int && data.mediaSizeBytes >= 0 && data.mediaSizeBytes <= 250000000)) &&
+             (!('mediaMimeType' in data) || (data.mediaMimeType is string && data.mediaMimeType.size() <= 100)) &&
+             (!('mediaFileName' in data) || (data.mediaFileName is string && data.mediaFileName.size() <= 200)) &&
+             (!('mediaDownloadedBy' in data) || isBoundedStringList(data.mediaDownloadedBy, 50)) &&
+             (!('mediaPurged' in data) || data.mediaPurged is bool) &&
              (!('mediaDurationSec' in data) || (data.mediaDurationSec is int && data.mediaDurationSec >= 0 && data.mediaDurationSec <= 3600)) &&
              (!('waveform' in data) || (data.waveform is list && data.waveform.size() <= 40)) &&
              (!('replyToMessageId' in data) || (data.replyToMessageId is string && data.replyToMessageId.size() <= 128)) &&
@@ -136,6 +142,18 @@ service cloud.firestore {
              isBoundedStringList(data.deletedForUids, 50) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMediaChunk(data) {
+      return data.chatId is string && data.chatId.size() >= 1 && data.chatId.size() <= 128 &&
+             data.messageId is string && data.messageId.size() >= 1 && data.messageId.size() <= 128 &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             isBoundedStringList(data.memberUids, 50) && data.memberUids.size() >= 1 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 500 &&
+             data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 500 &&
+             data.chunkIndex < data.totalChunks &&
+             data.data is string && data.data.size() >= 1 && data.data.size() <= 700000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
     function isValidStatusUpdate(data) {
@@ -389,7 +407,7 @@ service cloud.firestore {
                          incoming().senderId == request.auth.uid &&
                          (request.auth.uid in incoming().memberUids) &&
                          incoming().keys().hasAll(['chatId', 'senderId', 'senderName', 'memberUids', 'messageType', 'text', 'reactions', 'starredBy', 'readBy', 'forwarded', 'edited', 'deletedForEveryone', 'deletedForUids', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['chatId', 'senderId', 'senderName', 'memberUids', 'messageType', 'text', 'mediaData', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'readBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'pollAllowMultiple', 'locationName', 'latitude', 'longitude', 'forwarded', 'edited', 'deletedForEveryone', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'deletedForUids', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['chatId', 'senderId', 'senderName', 'memberUids', 'messageType', 'text', 'mediaData', 'mediaChunkCount', 'mediaSizeBytes', 'mediaMimeType', 'mediaFileName', 'mediaDownloadedBy', 'mediaPurged', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'readBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'pollAllowMultiple', 'locationName', 'latitude', 'longitude', 'forwarded', 'edited', 'deletedForEveryone', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'deletedForUids', 'createdAt', 'updatedAt']) &&
                          isValidChatMessage(incoming()) &&
                          exists(/databases/$(database)/documents/chats/$(chatId)) &&
                          (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberUids);
@@ -405,16 +423,40 @@ service cloud.firestore {
                              incoming().deletedForEveryone == true &&
                              incoming().text == 'This message was deleted' &&
                              incoming().messageType == 'TEXT' &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'deletedForEveryone', 'messageType', 'mediaData', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'pollAllowMultiple', 'locationName', 'latitude', 'longitude', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'updatedAt'])) ||
+                             incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'deletedForEveryone', 'messageType', 'mediaData', 'mediaChunkCount', 'mediaSizeBytes', 'mediaMimeType', 'mediaFileName', 'mediaDownloadedBy', 'mediaPurged', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'pollAllowMultiple', 'locationName', 'latitude', 'longitude', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'updatedAt'])) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'starredBy', 'readBy', 'pollVotes', 'splitPaidUids', 'deletedForUids', 'updatedAt']) ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['mediaDownloadedBy', 'mediaPurged', 'mediaData', 'updatedAt']) &&
+                             (!('mediaData' in incoming()) || (('mediaData' in existing()) && incoming().mediaData == existing().mediaData)) &&
+                             (!('mediaPurged' in incoming()) || incoming().mediaPurged == true)) ||
                            (('burnAfterRead' in existing()) &&
                              existing().burnAfterRead == true &&
                              incoming().deletedForEveryone == true &&
                              incoming().text == 'This message was deleted' &&
                              incoming().messageType == 'TEXT' &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['deletedForEveryone', 'text', 'edited', 'messageType', 'mediaData', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'pollAllowMultiple', 'locationName', 'latitude', 'longitude', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'updatedAt']))
+                             incoming().diff(existing()).affectedKeys().hasOnly(['deletedForEveryone', 'text', 'edited', 'messageType', 'mediaData', 'mediaChunkCount', 'mediaSizeBytes', 'mediaMimeType', 'mediaFileName', 'mediaDownloadedBy', 'mediaPurged', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'pollAllowMultiple', 'locationName', 'latitude', 'longitude', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'updatedAt']))
                          );
         allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && (request.auth.uid == existing().senderId);
+
+        // Temporary media relay chunks (store-and-forward: deleted from Firestore once all recipients download)
+        match /media_chunks/{chunkId} {
+          allow get: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && isValidId(chunkId) &&
+                        resource != null && (request.auth.uid in existing().memberUids);
+          allow list: if isSignedIn() && isValidId(chatId) && isValidId(messageId) &&
+                         (request.auth.uid in resource.data.memberUids);
+          allow create: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && isValidId(chunkId) &&
+                           incoming().chatId == chatId &&
+                           incoming().messageId == messageId &&
+                           incoming().senderId == request.auth.uid &&
+                           (request.auth.uid in incoming().memberUids) &&
+                           incoming().keys().hasAll(['chatId', 'messageId', 'senderId', 'memberUids', 'chunkIndex', 'totalChunks', 'data', 'createdAt']) &&
+                           incoming().keys().hasOnly(['chatId', 'messageId', 'senderId', 'memberUids', 'chunkIndex', 'totalChunks', 'data', 'createdAt']) &&
+                           isValidMediaChunk(incoming()) &&
+                           exists(/databases/$(database)/documents/chats/$(chatId)) &&
+                           (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberUids);
+          allow update: if false;
+          allow delete: if isSignedIn() && isValidId(chatId) && isValidId(messageId) && isValidId(chunkId) &&
+                           (request.auth.uid in existing().memberUids);
+        }
       }
     }
 

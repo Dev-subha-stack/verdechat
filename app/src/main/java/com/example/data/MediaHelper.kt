@@ -17,13 +17,16 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.LruCache
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.util.Locale
@@ -31,12 +34,86 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+data class MediaUriMetadata(
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val durationSec: Long? = null,
+)
+
+data class LocalMediaCacheStats(
+    val downloadedBytes: Long,
+    val downloadedFileCount: Int,
+    val tempBytes: Long,
+)
+
 object MediaHelper {
     private const val MAX_IMAGE_DIM = 1600
     private const val MAX_BASE64_LENGTH = 880_000
     private const val MAX_AVATAR_DIM = 360
     private const val MAX_AVATAR_BASE64_LENGTH = 180_000
     private const val MAX_RAW_MEDIA_BYTES = 630_000
+    const val CHUNK_RAW_BYTES = 400 * 1024 // ~400 KB raw -> ~534 KB base64 (< 700 KB rule cap)
+    const val MAX_CHUNKED_MEDIA_BYTES = 40L * 1024L * 1024L // 40 MB safety cap per relay file
+
+    private val bitmapCache: LruCache<String, Bitmap> = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    fun getCachedBitmap(key: String): Bitmap? = bitmapCache.get(key)
+
+    fun putCachedBitmap(key: String, bitmap: Bitmap) {
+        if (!bitmap.isRecycled && bitmap.byteCount <= 8 * 1024 * 1024) {
+            bitmapCache.put(key, bitmap)
+        }
+    }
+
+    fun decodeSampledBitmapFromFile(file: File, maxDimPx: Int = 1280): Bitmap? {
+        if (!file.exists() || file.length() <= 0L) return null
+        val cacheKey = "f:${file.absolutePath}:${file.lastModified()}:$maxDimPx"
+        bitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val maxSide = max(bounds.outWidth, bounds.outHeight)
+            var sampleSize = 1
+            while (maxSide / sampleSize > maxDimPx) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize.coerceAtLeast(1)
+            }
+            BitmapFactory.decodeFile(file.absolutePath, opts)?.also { putCachedBitmap(cacheKey, it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun decodeSampledBitmapFromDataUrl(dataUrl: String?, maxDimPx: Int = 1280): Bitmap? {
+        if (dataUrl.isNullOrBlank()) return null
+        val cacheKey = "b:${dataUrl.length}:${dataUrl.hashCode()}:$maxDimPx"
+        bitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
+        val bytes = decodeBase64Bytes(dataUrl) ?: return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val maxSide = max(bounds.outWidth, bounds.outHeight)
+            var sampleSize = 1
+            while (maxSide / sampleSize > maxDimPx) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize.coerceAtLeast(1)
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { putCachedBitmap(cacheKey, it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun evictMemoryBitmapCache() {
+        bitmapCache.evictAll()
+    }
 
     fun createCameraPhotoUri(context: Context): Uri {
         val dir = File(context.cacheDir, "camera_photos").apply { mkdirs() }
@@ -116,13 +193,19 @@ object MediaHelper {
         context: Context,
         messageId: String,
         dataUrl: String?,
+        fileName: String? = null,
     ): Bitmap? = withContext(Dispatchers.IO) {
-        val file = getOrCreateTempFileFromData(context, messageId, MessageType.VIDEO, dataUrl)
+        val cacheKey = "vthumb:$messageId"
+        bitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return@withContext it }
+        val localExisting = findLocalMediaFileById(context, messageId, MessageType.VIDEO, fileName)
+        val file = localExisting ?: getOrCreateTempFileFromData(context, messageId, MessageType.VIDEO, dataUrl)
             ?: return@withContext null
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(file.absolutePath)
-            retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.also {
+                putCachedBitmap(cacheKey, it)
+            }
         } catch (_: Exception) {
             null
         } finally {
@@ -819,6 +902,9 @@ object MediaHelper {
     }
 
     fun estimateMediaSizeLabel(message: ChatMessage): String {
+        if (message.mediaSizeBytes > 0L) {
+            return formatByteSize(message.mediaSizeBytes)
+        }
         val rawData = message.mediaData
         if (!rawData.isNullOrBlank()) {
             val commaIdx = rawData.indexOf(',')
@@ -830,7 +916,7 @@ object MediaHelper {
             val sizeBytes = max(14_200L, message.text.length * 420L)
             return formatByteSize(sizeBytes)
         }
-        return "24 KB"
+        return "Media"
     }
 
     fun formatByteSize(bytes: Long): String {
@@ -841,16 +927,227 @@ object MediaHelper {
         }
     }
 
-    fun getDownloadedMediaFile(context: Context, messageId: String, type: MessageType): File {
-        val dir = File(context.filesDir, "downloaded_media").apply { mkdirs() }
-        val ext = when (type) {
+    private fun resolveExtension(type: MessageType, fileName: String? = null, mimeType: String? = null): String {
+        val fromName = fileName?.substringAfterLast('.', "")
+            ?.lowercase(Locale.US)
+            ?.filter { it.isLetterOrDigit() }
+            ?.take(8)
+        if (!fromName.isNullOrBlank() && fromName.length in 1..6) return fromName
+        val fromMime = when (mimeType?.lowercase(Locale.US)?.substringBefore(';')?.trim()) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "video/mp4" -> "mp4"
+            "video/webm" -> "webm"
+            "audio/mp4", "audio/m4a", "audio/x-m4a" -> "m4a"
+            "audio/mpeg" -> "mp3"
+            "audio/ogg" -> "ogg"
+            "application/pdf" -> "pdf"
+            "application/zip" -> "zip"
+            "text/plain" -> "txt"
+            else -> null
+        }
+        if (!fromMime.isNullOrBlank()) return fromMime
+        return when (type) {
             MessageType.IMAGE -> "jpg"
             MessageType.VIDEO -> "mp4"
             MessageType.AUDIO -> "m4a"
-            MessageType.DOCUMENT -> "txt"
+            MessageType.DOCUMENT -> "bin"
             else -> "bin"
         }
+    }
+
+    fun getDownloadedMediaFile(
+        context: Context,
+        messageId: String,
+        type: MessageType,
+        fileName: String? = null,
+        mimeType: String? = null,
+    ): File {
+        val dir = File(context.filesDir, "downloaded_media").apply { mkdirs() }
+        val ext = if (fileName == null && mimeType == null) {
+            when (type) {
+                MessageType.IMAGE -> "jpg"
+                MessageType.VIDEO -> "mp4"
+                MessageType.AUDIO -> "m4a"
+                MessageType.DOCUMENT -> "txt"
+                else -> "bin"
+            }
+        } else {
+            resolveExtension(type, fileName, mimeType)
+        }
         return File(dir, "media_${messageId}.$ext")
+    }
+
+    fun findLocalMediaFileById(
+        context: Context,
+        messageId: String,
+        type: MessageType,
+        fileName: String? = null,
+        mimeType: String? = null,
+    ): File? {
+        if (messageId.isBlank()) return null
+        val preferred = getDownloadedMediaFile(context, messageId, type, fileName, mimeType)
+        if (preferred.exists() && preferred.length() > 0L) return preferred
+        val legacy = getDownloadedMediaFile(context, messageId, type)
+        if (legacy.exists() && legacy.length() > 0L) return legacy
+        val dir = File(context.filesDir, "downloaded_media")
+        if (!dir.exists()) return null
+        val prefix = "media_${messageId}."
+        return dir.listFiles()?.firstOrNull { it.isFile && it.name.startsWith(prefix) && it.length() > 0L }
+    }
+
+    fun findLocalMediaFile(context: Context, message: ChatMessage): File? {
+        return findLocalMediaFileById(
+            context = context,
+            messageId = message.id,
+            type = MessageType.fromRaw(message.messageType),
+            fileName = message.mediaFileName,
+            mimeType = message.mediaMimeType,
+        )
+    }
+
+    suspend fun readUriMetadata(
+        context: Context,
+        uri: Uri,
+        type: MessageType,
+    ): MediaUriMetadata = withContext(Dispatchers.IO) {
+        val cr = context.contentResolver
+        var displayName = when (type) {
+            MessageType.IMAGE -> "Photo_${System.currentTimeMillis()}.jpg"
+            MessageType.VIDEO -> "Video_${System.currentTimeMillis()}.mp4"
+            MessageType.AUDIO -> "Audio_${System.currentTimeMillis()}.m4a"
+            else -> "File_${System.currentTimeMillis()}"
+        }
+        var sizeBytes = 0L
+        try {
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) c.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) sizeBytes = c.getLong(sizeIdx).coerceAtLeast(0L)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        val mimeType = cr.getType(uri)?.takeIf { it.isNotBlank() } ?: when (type) {
+            MessageType.IMAGE -> "image/jpeg"
+            MessageType.VIDEO -> "video/mp4"
+            MessageType.AUDIO -> "audio/mp4"
+            else -> "application/octet-stream"
+        }
+        var durationSec: Long? = null
+        if (type == MessageType.VIDEO || type == MessageType.AUDIO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                if (durMs != null && durMs > 0L) {
+                    durationSec = (durMs / 1000L).coerceIn(1L, 3600L)
+                }
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+        MediaUriMetadata(
+            displayName = displayName.take(200),
+            mimeType = mimeType.take(100),
+            sizeBytes = sizeBytes,
+            durationSec = durationSec,
+        )
+    }
+
+    suspend fun copyUriToLocalCache(
+        context: Context,
+        uri: Uri,
+        messageId: String,
+        type: MessageType,
+        fileName: String? = null,
+        mimeType: String? = null,
+    ): File? = withContext(Dispatchers.IO) {
+        val outFile = getDownloadedMediaFile(context, messageId, type, fileName, mimeType)
+        val tmpFile = File(outFile.parentFile, "${outFile.name}.part")
+        try {
+            val input = context.contentResolver.openInputStream(uri) ?: return@withContext null
+            var total = 0L
+            input.use { ins ->
+                FileOutputStream(tmpFile).use { fos ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = ins.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_CHUNKED_MEDIA_BYTES) {
+                            throw IllegalStateException("File exceeds ${formatByteSize(MAX_CHUNKED_MEDIA_BYTES)} relay limit.")
+                        }
+                        fos.write(buffer, 0, read)
+                    }
+                    fos.flush()
+                }
+            }
+            if (total <= 0L) {
+                tmpFile.delete()
+                return@withContext null
+            }
+            if (outFile.exists()) outFile.delete()
+            if (!tmpFile.renameTo(outFile)) {
+                tmpFile.copyTo(outFile, overwrite = true)
+                tmpFile.delete()
+            }
+            outFile
+        } catch (e: Exception) {
+            tmpFile.delete()
+            throw e
+        }
+    }
+
+    suspend fun getLocalCacheStats(context: Context): LocalMediaCacheStats = withContext(Dispatchers.IO) {
+        val downloadedDir = File(context.filesDir, "downloaded_media")
+        var dlBytes = 0L
+        var dlCount = 0
+        if (downloadedDir.exists()) {
+            downloadedDir.listFiles()?.forEach { f ->
+                if (f.isFile && !f.name.endsWith(".part")) {
+                    dlBytes += f.length()
+                    dlCount++
+                }
+            }
+        }
+        var tempBytes = 0L
+        listOf("camera_photos", "camera_videos", "trimmed_videos").forEach { sub ->
+            val d = File(context.cacheDir, sub)
+            if (d.exists()) {
+                d.walkTopDown().filter { it.isFile }.forEach { tempBytes += it.length() }
+            }
+        }
+        LocalMediaCacheStats(
+            downloadedBytes = dlBytes,
+            downloadedFileCount = dlCount,
+            tempBytes = tempBytes,
+        )
+    }
+
+    suspend fun clearTempMediaCache(context: Context): Long = withContext(Dispatchers.IO) {
+        var cleared = 0L
+        listOf("camera_photos", "camera_videos", "trimmed_videos").forEach { sub ->
+            val d = File(context.cacheDir, sub)
+            if (d.exists()) {
+                d.walkBottomUp().forEach { f ->
+                    if (f.isFile) {
+                        val len = f.length()
+                        if (f.delete()) cleared += len
+                    }
+                }
+            }
+        }
+        evictMemoryBitmapCache()
+        cleared
     }
 
     fun getOrCreateTempFileFromData(
@@ -858,13 +1155,16 @@ object MediaHelper {
         messageId: String,
         type: MessageType,
         dataUrl: String?,
+        fileName: String? = null,
+        mimeType: String? = null,
     ): File? {
-        val cached = getDownloadedMediaFile(context, messageId, type)
-        if (cached.exists() && cached.length() > 0L) return cached
+        val cached = findLocalMediaFileById(context, messageId, type, fileName, mimeType)
+        if (cached != null && cached.exists() && cached.length() > 0L) return cached
         val bytes = decodeBase64Bytes(dataUrl) ?: return null
+        val target = getDownloadedMediaFile(context, messageId, type, fileName, mimeType)
         return try {
-            FileOutputStream(cached).use { it.write(bytes) }
-            cached
+            FileOutputStream(target).use { it.write(bytes) }
+            target
         } catch (_: Exception) {
             null
         }
@@ -876,7 +1176,11 @@ object MediaHelper {
         onProgress: (Float) -> Unit,
     ): File? = withContext(Dispatchers.IO) {
         val type = MessageType.fromRaw(message.messageType)
-        val outFile = getDownloadedMediaFile(context, message.id, type)
+        findLocalMediaFile(context, message)?.let { existing ->
+            onProgress(1f)
+            return@withContext existing
+        }
+        val outFile = getDownloadedMediaFile(context, message.id, type, message.mediaFileName, message.mediaMimeType)
         val payloadBytes = if (type == MessageType.DOCUMENT && message.mediaData.isNullOrBlank()) {
             "VerdeChat Shared Document: ${message.text}".toByteArray()
         } else {
@@ -894,7 +1198,7 @@ object MediaHelper {
                     fos.write(payloadBytes, offset, count)
                     offset += count
                     onProgress((offset.toFloat() / total.toFloat()).coerceIn(0.08f, 0.96f))
-                    delay(45L)
+                    delay(35L)
                 }
             }
             onProgress(1f)
@@ -910,39 +1214,44 @@ object MediaHelper {
         message: ChatMessage,
     ): Result<String> = withContext(Dispatchers.IO) {
         val type = MessageType.fromRaw(message.messageType)
-        val cached = getDownloadedMediaFile(context, message.id, type)
-        val bytes = if (cached.exists() && cached.length() > 0L) {
-            cached.readBytes()
-        } else if (type == MessageType.DOCUMENT && message.mediaData.isNullOrBlank()) {
-            "VerdeChat Shared Document: ${message.text}".toByteArray()
-        } else {
-            decodeBase64Bytes(message.mediaData)
-        } ?: return@withContext Result.failure(IllegalStateException("Media data is unavailable"))
+        val cached = findLocalMediaFile(context, message)
+        val fallbackBytes = if (cached == null) {
+            if (type == MessageType.DOCUMENT && message.mediaData.isNullOrBlank()) {
+                "VerdeChat Shared Document: ${message.text}".toByteArray()
+            } else {
+                decodeBase64Bytes(message.mediaData)
+            }
+        } else null
+        if (cached == null && fallbackBytes == null) {
+            return@withContext Result.failure(IllegalStateException("Media data is unavailable on this device"))
+        }
 
         try {
             val timestamp = System.currentTimeMillis()
+            val resolvedMime = message.mediaMimeType?.takeIf { it.isNotBlank() }
+            val resolvedFileName = message.mediaFileName?.takeIf { it.isNotBlank() }
             val (displayName, mimeType, collection, relPath) = when (type) {
                 MessageType.IMAGE -> Quad(
-                    "VerdeChat_$timestamp.jpg",
-                    "image/jpeg",
+                    resolvedFileName ?: "VerdeChat_$timestamp.jpg",
+                    resolvedMime ?: "image/jpeg",
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     Environment.DIRECTORY_PICTURES + "/VerdeChat",
                 )
                 MessageType.VIDEO -> Quad(
-                    "VerdeChat_$timestamp.mp4",
-                    "video/mp4",
+                    resolvedFileName ?: "VerdeChat_$timestamp.mp4",
+                    resolvedMime ?: "video/mp4",
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                     Environment.DIRECTORY_MOVIES + "/VerdeChat",
                 )
                 MessageType.AUDIO -> Quad(
-                    "VerdeChat_$timestamp.m4a",
-                    "audio/mp4",
+                    resolvedFileName ?: "VerdeChat_$timestamp.m4a",
+                    resolvedMime ?: "audio/mp4",
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                     Environment.DIRECTORY_MUSIC + "/VerdeChat",
                 )
                 else -> Quad(
-                    message.text.ifBlank { "VerdeChat_$timestamp.txt" },
-                    "text/plain",
+                    resolvedFileName ?: message.text.ifBlank { "VerdeChat_$timestamp.bin" },
+                    resolvedMime ?: "application/octet-stream",
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else null,
                     Environment.DIRECTORY_DOWNLOADS + "/VerdeChat",
                 )
@@ -957,7 +1266,13 @@ object MediaHelper {
                 }
                 val itemUri = context.contentResolver.insert(collection, values)
                     ?: return@withContext Result.failure(IllegalStateException("Unable to create media file"))
-                context.contentResolver.openOutputStream(itemUri)?.use { it.write(bytes) }
+                context.contentResolver.openOutputStream(itemUri)?.use { out ->
+                    if (cached != null) {
+                        FileInputStream(cached).use { it.copyTo(out) }
+                    } else if (fallbackBytes != null) {
+                        out.write(fallbackBytes)
+                    }
+                }
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 context.contentResolver.update(itemUri, values, null, null)
@@ -965,7 +1280,13 @@ object MediaHelper {
             } else {
                 val appDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "SavedMedia").apply { mkdirs() }
                 val dest = File(appDir, displayName)
-                FileOutputStream(dest).use { it.write(bytes) }
+                FileOutputStream(dest).use { out ->
+                    if (cached != null) {
+                        FileInputStream(cached).use { it.copyTo(out) }
+                    } else if (fallbackBytes != null) {
+                        out.write(fallbackBytes)
+                    }
+                }
                 Result.success("Saved to ${dest.name}")
             }
         } catch (e: Exception) {
@@ -1153,6 +1474,46 @@ class VoiceNotePlayer(private val context: Context) {
                 }
                 setOnCompletionListener {
                     if (!looping) {
+                        stop()
+                        onCompletion()
+                    }
+                }
+                start()
+            }
+            isPrepared = true
+            player = mp
+            true
+        } catch (_: Exception) {
+            stop()
+            false
+        }
+    }
+
+    fun playFile(
+        file: File,
+        speed: Float = 1.0f,
+        looping: Boolean = false,
+        muted: Boolean = false,
+        onCompletion: () -> Unit = {},
+    ): Boolean {
+        stop()
+        if (!file.exists() || file.length() <= 0L) return false
+        val sessionId = playSessionId + 1L
+        playSessionId = sessionId
+        desiredPaused = false
+        desiredMuted = muted
+        return try {
+            val mp = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                prepare()
+                isLooping = looping
+                val vol = if (muted) 0f else 1f
+                setVolume(vol, vol)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && speed != 1.0f) {
+                    playbackParams = playbackParams.setSpeed(speed)
+                }
+                setOnCompletionListener {
+                    if (!looping && playSessionId == sessionId) {
                         stop()
                         onCompletion()
                     }

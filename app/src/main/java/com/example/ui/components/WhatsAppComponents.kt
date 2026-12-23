@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.ChatMessage
 import com.example.data.MediaHelper
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.OnlineGreen
@@ -204,10 +205,10 @@ fun Base64Image(
     contentDescription: String,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    maxDimPx: Int = 1280,
 ) {
-    val bitmap: ImageBitmap? = remember(dataUrl) {
-        val bytes = MediaHelper.decodeBase64Bytes(dataUrl) ?: return@remember null
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    val bitmap: ImageBitmap? = remember(dataUrl, maxDimPx) {
+        MediaHelper.decodeSampledBitmapFromDataUrl(dataUrl, maxDimPx)?.asImageBitmap()
     }
     if (bitmap != null) {
         Image(
@@ -223,6 +224,44 @@ fun Base64Image(
         ) {
             Text(
                 text = "Media unavailable",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+fun LocalOrBase64Image(
+    message: ChatMessage,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    maxDimPx: Int = 1280,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val localFile = remember(message.id, message.mediaFileName, message.mediaMimeType, message.mediaPurged) {
+        MediaHelper.findLocalMediaFile(context, message)
+    }
+    val bitmap: ImageBitmap? = remember(localFile?.absolutePath, localFile?.lastModified(), message.mediaData, maxDimPx) {
+        val fromDisk = localFile?.let { MediaHelper.decodeSampledBitmapFromFile(it, maxDimPx) }
+        val resolved = fromDisk ?: MediaHelper.decodeSampledBitmapFromDataUrl(message.mediaData, maxDimPx)
+        resolved?.asImageBitmap()
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            modifier = modifier,
+        )
+    } else {
+        Box(
+            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (message.mediaPurged) "Cleared from cloud" else "Media unavailable",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
