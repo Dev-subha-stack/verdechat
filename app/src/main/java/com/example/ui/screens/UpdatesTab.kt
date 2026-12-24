@@ -59,6 +59,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -69,10 +70,17 @@ import androidx.compose.material.icons.filled.GifBox
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -201,9 +209,13 @@ private val statusQuickEmojis = listOf("❤️", "😂", "😮", "😢", "🙏",
 private data class FloatingStatusReaction(
     val id: Long,
     val emoji: String,
-    val xOffsetDp: Float,
-    val swayDp: Float,
-    val maxTilt: Float,
+    val isHeartIcon: Boolean = false,
+    val startDelayMs: Long = 0L,
+    val xOffsetDp: Float = 0f,
+    val swayDp: Float = 14f,
+    val maxTilt: Float = 14f,
+    val sizeDp: Float = 28f,
+    val travelDp: Float = 220f,
 )
 
 @Composable
@@ -328,6 +340,9 @@ fun UpdatesTab(
     var showCreateChannelDialog by remember { mutableStateOf(false) }
     var activeChannel by remember { mutableStateOf<Channel?>(null) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var statusAudienceMode by remember { mutableStateOf("ALL") }
     var statusAudienceUids by remember { mutableStateOf<List<String>>(emptyList()) }
 
@@ -372,17 +387,34 @@ fun UpdatesTab(
         }
     }
     val channels = (channelsState as? UiState.Success)?.data ?: emptyList()
+    val query = searchQuery.trim().lowercase()
     val myStatuses = statuses.filter { it.authorId == currentUserId }
-    val groupedPeerStatuses = statuses
-        .filter { it.authorId != currentUserId }
-        .groupBy { it.authorId }
-        .values
-        .toList()
-
-    val privacyLabel = when (statusAudienceMode) {
-        "ONLY" -> "Only (${statusAudienceUids.size})"
-        "EXCEPT" -> "Except (${statusAudienceUids.size})"
-        else -> "Everyone"
+    val groupedPeerStatuses = remember(statuses, currentUserId, publicUsers, query) {
+        statuses
+            .filter { it.authorId != currentUserId }
+            .groupBy { it.authorId }
+            .values
+            .map { group -> group.sortedBy { it.createdAt?.toDate()?.time ?: 0L } }
+            .filter { group ->
+                if (query.isEmpty()) true
+                else {
+                    val head = group.first()
+                    val liveName = publicUsers.firstOrNull { it.userId == head.authorId }?.displayName
+                        ?.takeIf { it.isNotBlank() } ?: head.authorName
+                    liveName.lowercase().contains(query)
+                }
+            }
+            .sortedByDescending { group -> group.lastOrNull()?.createdAt?.toDate()?.time ?: 0L }
+    }
+    val recentPeerGroups = remember(groupedPeerStatuses, currentUserId) {
+        groupedPeerStatuses.filter { group -> group.any { currentUserId !in it.viewedBy } }
+    }
+    val viewedPeerGroups = remember(groupedPeerStatuses, currentUserId) {
+        groupedPeerStatuses.filter { group -> group.all { currentUserId in it.viewedBy } }
+    }
+    val filteredChannels = remember(channels, query) {
+        if (query.isEmpty()) channels
+        else channels.filter { it.name.lowercase().contains(query) || it.description.lowercase().contains(query) }
     }
 
     // Always resolve active status group from live Firestore snapshot so viewer counts stay real-time
@@ -405,44 +437,96 @@ fun UpdatesTab(
                     actionIconContentColor = verde.topBarContent,
                 ),
                 title = {
-                    Text(
-                        text = "Updates",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 21.sp,
-                    )
+                    if (searchOpen) {
+                        Surface(
+                            color = if (verde.isDark) Color(0xFF202C33) else Color(0xFFF0F2F5),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Search,
+                                    contentDescription = null,
+                                    tint = verde.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Search updates...",
+                                            color = verde.textSecondary,
+                                            fontSize = 15.sp,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = verde.textPrimary, fontSize = 15.sp),
+                                        cursorBrush = SolidColor(verde.accent),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("search_updates_input"),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Updates",
+                            fontWeight = FontWeight.Normal,
+                            fontSize = 23.sp,
+                            letterSpacing = (-0.2).sp,
+                        )
+                    }
                 },
                 actions = {
-                    Surface(
-                        color = if (statusAudienceMode == "ALL") Color.White.copy(alpha = if (verde.isDark) 0.12f else 0.18f) else verde.accent,
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier
-                            .padding(end = 12.dp)
-                            .minimumInteractiveComponentSize()
-                            .pressScale(0.95f)
-                            .clip(RoundedCornerShape(18.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showPrivacyDialog = true
-                            }
-                            .testTag("status_privacy_button"),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    if (searchOpen) {
+                        IconButton(onClick = {
+                            searchQuery = ""
+                            searchOpen = false
+                        }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Close search")
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { searchOpen = true },
+                            modifier = Modifier.testTag("search_updates_button"),
                         ) {
-                            Icon(
-                                imageVector = if (statusAudienceMode == "ALL") Icons.Filled.People else Icons.Filled.Lock,
-                                contentDescription = "Status privacy",
-                                tint = verde.topBarContent,
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = privacyLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = verde.topBarContent,
-                                fontWeight = FontWeight.Medium,
-                            )
+                            Icon(Icons.Filled.Search, contentDescription = "Search updates")
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.testTag("updates_overflow_button"),
+                            ) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "More options")
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Status privacy") },
+                                    leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showPrivacyDialog = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Create channel") },
+                                    leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showCreateChannelDialog = true
+                                    },
+                                )
+                            }
                         }
                     }
                 },
@@ -450,18 +534,24 @@ fun UpdatesTab(
         },
         floatingActionButton = {
             Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 SmallFloatingActionButton(
                     onClick = { showTextStatusComposer = true },
-                    containerColor = verde.composerBackground,
+                    containerColor = if (verde.isDark) Color(0xFF202C33) else Color(0xFFF0F2F5),
                     contentColor = verde.textPrimary,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
+                        .size(46.dp)
                         .pressScale()
                         .testTag("text_status_fab"),
                 ) {
-                    Icon(Icons.Filled.Edit, contentDescription = "Text status")
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "Text status",
+                        modifier = Modifier.size(21.dp),
+                    )
                 }
                 FloatingActionButton(
                     onClick = { showPhotoSourceSheet = true },
@@ -472,7 +562,7 @@ fun UpdatesTab(
                         .pressScale()
                         .testTag("photo_status_fab"),
                 ) {
-                    Icon(Icons.Filled.PhotoCamera, contentDescription = "Photo status")
+                    Icon(Icons.Filled.AddAPhoto, contentDescription = "Add status")
                 }
             }
         },
@@ -481,240 +571,232 @@ fun UpdatesTab(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 110.dp),
+            contentPadding = PaddingValues(bottom = 116.dp),
         ) {
             item(key = "status_header") {
-                Text(
-                    text = "Status",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                )
-            }
-
-            item(key = "status_tray") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // My status card
-                    item(key = "my_status") {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                    Text(
+                        text = "Status",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 20.sp,
+                        color = verde.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    // WhatsApp-style circular lock privacy icon button
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showPrivacyDialog = true
+                        },
+                        modifier = Modifier.testTag("status_privacy_button"),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .width(74.dp)
-                                .clickable {
-                                    if (myStatuses.isNotEmpty()) {
-                                        activeStatusAuthorId = currentUserId
-                                    } else {
-                                        showTextStatusComposer = true
-                                    }
-                                }
-                                .testTag("my_status_card"),
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (statusAudienceMode != "ALL") verde.accent.copy(alpha = 0.2f)
+                                    else if (verde.isDark) Color(0xFF1F2C34)
+                                    else Color(0xFFF0F2F5)
+                                ),
                         ) {
-                            Box(contentAlignment = Alignment.BottomEnd) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.size(66.dp),
-                                ) {
-                                    if (myStatuses.isNotEmpty()) {
-                                        SegmentedStatusRing(
-                                            segmentCount = myStatuses.size,
-                                            unseenFlags = myStatuses.map { true },
-                                            hasAnyUnseen = true,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    }
-                                    UserAvatar(
-                                        name = userPrivate?.displayName ?: "You",
-                                        photoUrl = userPrivate?.photoUrl,
-                                        size = 56.dp,
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(verde.accent)
-                                        .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Add,
-                                        contentDescription = "Add status",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                                if (myStatuses.any { !it.songData.isNullOrBlank() || !it.songTitle.isNullOrBlank() }) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF1E88E5))
-                                            .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.MusicNote,
-                                            contentDescription = "Contains song",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(11.dp),
-                                        )
-                                    }
-                                }
-                                if (myStatuses.any { it.visibility != "PUBLIC" || it.audienceMode != "ALL" }) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(verde.accent)
-                                            .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Lock,
-                                            contentDescription = "Custom audience privacy",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(11.dp),
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "My status",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (myStatuses.isNotEmpty()) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    if (myStatuses.isEmpty() && groupedPeerStatuses.isEmpty()) {
-                        item(key = "empty_status_hint") {
-                            Box(
-                                contentAlignment = Alignment.CenterStart,
-                                modifier = Modifier
-                                    .height(78.dp)
-                                    .padding(start = 4.dp, end = 16.dp),
-                            ) {
-                                Text(
-                                    text = "No statuses yet.\nTap My status or the camera button to post one.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = verde.textSecondary,
-                                )
-                            }
-                        }
-                    }
-
-                    items(groupedPeerStatuses, key = { it.first().authorId }) { group ->
-                        val head = group.first()
-                        val unseenFlags = group.map { currentUserId !in it.viewedBy }
-                        val hasUnseen = unseenFlags.any { it }
-                        val livePhotoUrl = resolveStatusAvatarUrl(
-                            authorId = head.authorId,
-                            fallbackPhotoUrl = head.authorPhotoUrl,
-                            currentUserId = currentUserId,
-                            userPrivate = userPrivate,
-                            publicUsers = publicUsers,
-                        )
-                        val liveName = publicUsers.firstOrNull { it.userId == head.authorId }?.displayName
-                            ?.takeIf { it.isNotBlank() }
-                            ?: head.authorName
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .width(76.dp)
-                                .animateItem()
-                                .pressScale(0.93f)
-                                .clickable { activeStatusAuthorId = head.authorId }
-                                .testTag("peer_status_${head.authorId}"),
-                        ) {
-                            Box(contentAlignment = Alignment.TopEnd) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.size(66.dp),
-                                ) {
-                                    SegmentedStatusRing(
-                                        segmentCount = group.size,
-                                        unseenFlags = unseenFlags,
-                                        hasAnyUnseen = hasUnseen,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                    UserAvatar(
-                                        name = liveName,
-                                        photoUrl = livePhotoUrl,
-                                        size = 56.dp,
-                                    )
-                                }
-                                if (group.any { !it.songData.isNullOrBlank() || !it.songTitle.isNullOrBlank() }) {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFF1E88E5))
-                                            .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.MusicNote,
-                                            contentDescription = "Contains song",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(11.dp),
-                                        )
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = liveName,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (hasUnseen) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Status privacy",
+                                tint = if (statusAudienceMode != "ALL") verde.accent else verde.textPrimary,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
                 }
             }
 
+            // My status / Add status vertical row
+            item(key = "my_status_row") {
+                val latestMyStatus = myStatuses.maxByOrNull { it.createdAt?.toDate()?.time ?: 0L }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (myStatuses.isNotEmpty()) {
+                                activeStatusAuthorId = currentUserId
+                            } else {
+                                showPhotoSourceSheet = true
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag("my_status_card"),
+                ) {
+                    Box(contentAlignment = Alignment.BottomEnd) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(58.dp),
+                        ) {
+                            if (myStatuses.isNotEmpty()) {
+                                SegmentedStatusRing(
+                                    segmentCount = myStatuses.size,
+                                    unseenFlags = myStatuses.map { true },
+                                    hasAnyUnseen = true,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            UserAvatar(
+                                name = userPrivate?.displayName ?: "You",
+                                photoUrl = userPrivate?.photoUrl,
+                                size = if (myStatuses.isNotEmpty()) 48.dp else 54.dp,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(verde.brandGreen)
+                                .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "Add status",
+                                tint = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (myStatuses.isNotEmpty()) "My status" else "Add status",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = verde.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (latestMyStatus != null) {
+                                val countPart = if (myStatuses.size == 1) "" else " • ${myStatuses.size} updates"
+                                "${TimestampFormatter.formatStatusTime(latestMyStatus.createdAt)}$countPart"
+                            } else {
+                                "Tap to add status update"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = verde.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (myStatuses.isNotEmpty()) {
+                        IconButton(
+                            onClick = { showPhotoSourceSheet = true },
+                            modifier = Modifier.testTag("add_more_status_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "Add another status",
+                                tint = verde.textSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (recentPeerGroups.isNotEmpty()) {
+                item(key = "recent_updates_header") {
+                    Text(
+                        text = "Recent updates",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = verde.textSecondary,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+                    )
+                }
+                items(recentPeerGroups, key = { "recent_${it.first().authorId}" }) { group ->
+                    StatusContactListRow(
+                        group = group,
+                        currentUserId = currentUserId,
+                        userPrivate = userPrivate,
+                        publicUsers = publicUsers,
+                        onClick = { activeStatusAuthorId = group.first().authorId },
+                        modifier = Modifier.animateItem(),
+                    )
+                }
+            }
+
+            if (viewedPeerGroups.isNotEmpty()) {
+                item(key = "viewed_updates_header") {
+                    Text(
+                        text = "Viewed updates",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = verde.textSecondary,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+                    )
+                }
+                items(viewedPeerGroups, key = { "viewed_${it.first().authorId}" }) { group ->
+                    StatusContactListRow(
+                        group = group,
+                        currentUserId = currentUserId,
+                        userPrivate = userPrivate,
+                        publicUsers = publicUsers,
+                        onClick = { activeStatusAuthorId = group.first().authorId },
+                        modifier = Modifier.animateItem(),
+                    )
+                }
+            }
+
             item(key = "channels_divider") {
-                Spacer(Modifier.height(16.dp))
-                HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                Spacer(Modifier.height(14.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "Channels",
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 20.sp,
+                        color = verde.textPrimary,
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
                         onClick = { showCreateChannelDialog = true },
                         modifier = Modifier.testTag("create_channel_button"),
                     ) {
-                        Text("+ Create", color = verde.accent)
+                        Text(
+                            text = "Create",
+                            color = verde.accent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }
 
-            if (channels.isEmpty()) {
+            if (filteredChannels.isEmpty()) {
                 item(key = "empty_channels") {
                     Text(
-                        text = "Create a public channel to broadcast updates and announcements to followers.",
+                        text = if (query.isNotEmpty()) {
+                            "No updates or channels match \"$searchQuery\"."
+                        } else {
+                            "Stay updated on topics that matter to you. The channels you follow will appear here."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = verde.textSecondary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     )
                 }
             } else {
-                items(channels, key = { it.id }) { channel ->
+                items(filteredChannels, key = { it.id }) { channel ->
                     val isFollowing = currentUserId in channel.followerUids
                     ListItem(
                         headlineContent = {
@@ -730,7 +812,7 @@ fun UpdatesTab(
                         leadingContent = {
                             Box(
                                 modifier = Modifier
-                                    .size(46.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .background(verde.accent.copy(alpha = 0.15f)),
                                 contentAlignment = Alignment.Center,
@@ -746,7 +828,7 @@ fun UpdatesTab(
                             } else {
                                 Button(
                                     onClick = { onToggleFollowChannel(channel) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = verde.accent),
+                                    colors = ButtonDefaults.buttonColors(containerColor = verde.chipSelectedBg, contentColor = verde.chipSelectedText),
                                 ) {
                                     Text("Follow")
                                 }
@@ -760,49 +842,18 @@ fun UpdatesTab(
     }
 
     if (showPhotoSourceSheet) {
-        ModalBottomSheet(onDismissRequest = { showPhotoSourceSheet = false }) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
-                Text(
-                    text = "Share status",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+        AddStatusSheet(
+            onDismiss = { showPhotoSourceSheet = false },
+            onOpenTextStatus = { showTextStatusComposer = true },
+            onOpenGifStatus = { showGifStatusPicker = true },
+            onPickFromGallery = {
+                photoStatusPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
-                ListItem(
-                    headlineContent = { Text("Take photo") },
-                    leadingContent = {
-                        Icon(Icons.Filled.PhotoCamera, contentDescription = null, tint = verde.accent)
-                    },
-                    modifier = Modifier.clickable {
-                        showPhotoSourceSheet = false
-                        launchCameraForStatus()
-                    },
-                )
-                ListItem(
-                    headlineContent = { Text("Choose from gallery") },
-                    leadingContent = {
-                        Icon(Icons.Filled.Image, contentDescription = null, tint = verde.accent)
-                    },
-                    modifier = Modifier.clickable {
-                        showPhotoSourceSheet = false
-                        photoStatusPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                )
-                ListItem(
-                    headlineContent = { Text("Share GIF status") },
-                    leadingContent = {
-                        Icon(Icons.Filled.GifBox, contentDescription = null, tint = verde.accent)
-                    },
-                    modifier = Modifier
-                        .clickable {
-                            showPhotoSourceSheet = false
-                            showGifStatusPicker = true
-                        }
-                        .testTag("share_gif_status_option"),
-                )
-            }
-        }
+            },
+            onOpenCamera = { launchCameraForStatus() },
+            onSelectRecentPhoto = { uri -> pendingStatusPhotoUri = uri },
+        )
     }
 
     if (showGifStatusPicker) {
@@ -952,6 +1003,96 @@ fun UpdatesTab(
 }
 
 @Composable
+private fun StatusContactListRow(
+    group: List<StatusUpdate>,
+    currentUserId: String,
+    userPrivate: UserPrivate?,
+    publicUsers: List<UserPublic>,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val verde = LocalVerdeColors.current
+    val head = group.first()
+    val latest = group.lastOrNull() ?: head
+    val unseenFlags = group.map { currentUserId !in it.viewedBy }
+    val hasUnseen = unseenFlags.any { it }
+    val livePhotoUrl = resolveStatusAvatarUrl(
+        authorId = head.authorId,
+        fallbackPhotoUrl = head.authorPhotoUrl,
+        currentUserId = currentUserId,
+        userPrivate = userPrivate,
+        publicUsers = publicUsers,
+    )
+    val liveName = publicUsers.firstOrNull { it.userId == head.authorId }?.displayName
+        ?.takeIf { it.isNotBlank() }
+        ?: head.authorName
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag("peer_status_${head.authorId}"),
+    ) {
+        Box(contentAlignment = Alignment.TopEnd) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(58.dp),
+            ) {
+                SegmentedStatusRing(
+                    segmentCount = group.size,
+                    unseenFlags = unseenFlags,
+                    hasAnyUnseen = hasUnseen,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                UserAvatar(
+                    name = liveName,
+                    photoUrl = livePhotoUrl,
+                    size = 48.dp,
+                )
+            }
+            if (group.any { !it.songData.isNullOrBlank() || !it.songTitle.isNullOrBlank() }) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1E88E5))
+                        .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MusicNote,
+                        contentDescription = "Contains song",
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = liveName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (hasUnseen) FontWeight.SemiBold else FontWeight.Medium,
+                color = verde.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = TimestampFormatter.formatStatusTime(latest.createdAt),
+                style = MaterialTheme.typography.bodyMedium,
+                color = verde.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun TextStatusComposerDialog(
     onDismiss: () -> Unit,
     onPost: (String, Long, MediaHelper.AudioTrackInfo?) -> Unit,
@@ -961,8 +1102,13 @@ private fun TextStatusComposerDialog(
     val haptic = LocalHapticFeedback.current
     var text by remember { mutableStateOf("") }
     var colorIdx by remember { mutableIntStateOf(0) }
+    var fontIdx by remember { mutableIntStateOf(0) }
     var attachedSong by remember { mutableStateOf<MediaHelper.AudioTrackInfo?>(null) }
     var showMusicSheet by remember { mutableStateOf(false) }
+
+    val fontFamilies = listOf(FontFamily.SansSerif, FontFamily.Serif, FontFamily.Monospace, FontFamily.Cursive)
+    val fontWeights = listOf(FontWeight.SemiBold, FontWeight.Medium, FontWeight.Bold, FontWeight.SemiBold)
+    val fontStyles = listOf(FontStyle.Normal, FontStyle.Italic, FontStyle.Normal, FontStyle.Normal)
 
     val (targetTop, targetBottom) = statusGradientColors(statusBgPalette[colorIdx])
     val animTop by animateColorAsState(targetValue = targetTop, animationSpec = tween(320), label = "statusBgTop")
@@ -997,49 +1143,66 @@ private fun TextStatusComposerDialog(
                         onClick = onDismiss,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.24f)),
+                            .background(Color.Black.copy(alpha = 0.28f)),
                     ) {
                         Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
                     }
 
-                    val chipColor by animateColorAsState(
-                        targetValue = if (attachedSong != null) verde.accent.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.26f),
-                        animationSpec = tween(220),
-                        label = "textSongChipColor",
-                    )
-                    Surface(
-                        color = chipColor,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(24.dp))
-                            .clip(RoundedCornerShape(24.dp))
-                            .pressScale(0.95f)
-                            .clickable { showMusicSheet = true }
-                            .testTag("status_text_add_music_button"),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                        IconButton(
+                            onClick = { showMusicSheet = true },
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (attachedSong != null) verde.accent.copy(alpha = 0.9f)
+                                    else Color.Black.copy(alpha = 0.28f)
+                                )
+                                .testTag("status_text_add_music_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.MusicNote,
-                                contentDescription = null,
+                                contentDescription = if (attachedSong != null) "Change song" else "Add song",
                                 tint = Color.White,
-                                modifier = Modifier.size(18.dp),
                             )
-                            Spacer(Modifier.width(6.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                fontIdx = (fontIdx + 1) % fontFamilies.size
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.28f))
+                                .testTag("status_text_font_button"),
+                        ) {
                             Text(
-                                text = if (attachedSong != null) "Change song" else "Add song",
+                                text = "Aa",
                                 color = Color.White,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                fontFamily = fontFamilies[fontIdx],
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                colorIdx = (colorIdx + 1) % statusBgPalette.size
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.28f))
+                                .testTag("status_text_palette_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Palette,
+                                contentDescription = "Change background color",
+                                tint = Color.White,
                             )
                         }
                     }
-
-                    // Keep layout balanced cleanly
-                    Spacer(Modifier.size(48.dp))
                 }
 
                 AnimatedVisibility(
@@ -1072,10 +1235,12 @@ private fun TextStatusComposerDialog(
             ) {
                 if (text.isEmpty()) {
                     Text(
-                        text = "Type a status...",
-                        color = Color.White.copy(alpha = 0.62f),
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Type a status",
+                        color = Color.White.copy(alpha = 0.52f),
+                        fontSize = 30.sp,
+                        fontFamily = fontFamilies[fontIdx],
+                        fontWeight = fontWeights[fontIdx],
+                        fontStyle = fontStyles[fontIdx],
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -1084,12 +1249,14 @@ private fun TextStatusComposerDialog(
                     onValueChange = { text = it.take(400) },
                     textStyle = TextStyle(
                         color = Color.White,
-                        fontSize = 28.sp,
-                        lineHeight = 36.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 30.sp,
+                        lineHeight = 38.sp,
+                        fontFamily = fontFamilies[fontIdx],
+                        fontWeight = fontWeights[fontIdx],
+                        fontStyle = fontStyles[fontIdx],
                         textAlign = TextAlign.Center,
                         shadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.25f),
+                            color = Color.Black.copy(alpha = 0.22f),
                             offset = Offset(0f, 3f),
                             blurRadius = 8f,
                         ),
@@ -1297,7 +1464,11 @@ private fun StatusViewerDialog(
     }
 
     val floatingReactions = remember { mutableStateListOf<FloatingStatusReaction>() }
-    val myReaction = current.reactions[currentUserId]
+    val remoteReaction = current.reactions[currentUserId]
+    var myReaction by remember(current.id) { mutableStateOf(remoteReaction) }
+    LaunchedEffect(current.id, remoteReaction) {
+        myReaction = remoteReaction
+    }
     val reactionCounts = remember(current.reactions) {
         current.reactions.values
             .filter { it.isNotBlank() }
@@ -1305,6 +1476,48 @@ private fun StatusViewerDialog(
             .eachCount()
             .entries
             .sortedByDescending { it.value }
+    }
+    val spawnHeartLikeBurst: () -> Unit = {
+        val baseId = System.nanoTime()
+        floatingReactions.add(
+            FloatingStatusReaction(
+                id = baseId,
+                emoji = "❤️",
+                isHeartIcon = true,
+                startDelayMs = 0L,
+                xOffsetDp = 0f,
+                swayDp = 12f,
+                maxTilt = 14f,
+                sizeDp = 30f,
+                travelDp = 210f,
+            )
+        )
+        floatingReactions.add(
+            FloatingStatusReaction(
+                id = baseId + 1,
+                emoji = "❤️",
+                isHeartIcon = true,
+                startDelayMs = 110L,
+                xOffsetDp = -12f,
+                swayDp = -16f,
+                maxTilt = -16f,
+                sizeDp = 24f,
+                travelDp = 190f,
+            )
+        )
+        floatingReactions.add(
+            FloatingStatusReaction(
+                id = baseId + 2,
+                emoji = "❤️",
+                isHeartIcon = true,
+                startDelayMs = 220L,
+                xOffsetDp = 6f,
+                swayDp = 15f,
+                maxTilt = 12f,
+                sizeDp = 26f,
+                travelDp = 240f,
+            )
+        )
     }
 
     val liveAuthorName = if (isCreator) {
@@ -1388,13 +1601,11 @@ private fun StatusViewerDialog(
                             if (!isCreator) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (myReaction != "❤️") {
+                                    myReaction = "❤️"
                                     onReact(current, "❤️")
                                 }
                                 doubleTapHeartTrigger += 1
-                                val baseId = System.nanoTime()
-                                floatingReactions.add(FloatingStatusReaction(baseId, "❤️", 0f, 16f, 14f))
-                                floatingReactions.add(FloatingStatusReaction(baseId + 1, "❤️", -34f, -18f, -18f))
-                                floatingReactions.add(FloatingStatusReaction(baseId + 2, "❤️", 34f, 20f, 18f))
+                                spawnHeartLikeBurst()
                             }
                         },
                         onTap = { offset ->
@@ -1612,42 +1823,63 @@ private fun StatusViewerDialog(
                 }
             }
 
-            // Floating swirling emoji burst overlay when viewers react
+            // Crisp staggered rising hearts/emoji overlay anchored cleanly above the bottom-right heart button
             floatingReactions.forEach { burst ->
                 androidx.compose.runtime.key(burst.id) {
                     val anim = remember { Animatable(0f) }
                     LaunchedEffect(burst.id) {
+                        if (burst.startDelayMs > 0L) delay(burst.startDelayMs)
                         anim.animateTo(
                             targetValue = 1f,
-                            animationSpec = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
+                            animationSpec = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
                         )
                         floatingReactions.remove(burst)
                     }
                     val p = anim.value
-                    val sway = sin(p * Math.PI * 2.0).toFloat() * burst.swayDp
-                    val tilt = sin(p * Math.PI * 2.5).toFloat() * burst.maxTilt
-                    val popScale = when {
-                        p < 0.18f -> 0.5f + (p / 0.18f) * 0.85f
-                        p < 0.45f -> 1.35f - ((p - 0.18f) / 0.27f) * 0.25f
-                        else -> 1.1f - ((p - 0.45f) / 0.55f) * 0.2f
-                    }
-                    Text(
-                        text = burst.emoji,
-                        fontSize = 36.sp,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .windowInsetsPadding(WindowInsets.safeDrawing)
-                            .padding(bottom = if (isCreator) 90.dp else 156.dp)
+                    if (p > 0.001f) {
+                        val sway = sin(p * Math.PI * 2.0).toFloat() * burst.swayDp
+                        val tilt = sin(p * Math.PI * 1.8).toFloat() * burst.maxTilt
+                        val popScale = when {
+                            p < 0.16f -> 0.35f + (p / 0.16f) * 0.85f
+                            p < 0.35f -> 1.2f - ((p - 0.16f) / 0.19f) * 0.2f
+                            else -> 1f - ((p - 0.35f) / 0.65f) * 0.12f
+                        }
+                        val fadeAlpha = when {
+                            p < 0.65f -> 1f
+                            else -> (1f - (p - 0.65f) / 0.35f).coerceIn(0f, 1f)
+                        }
+                        val baseModifier = Modifier
+                            .align(if (burst.isHeartIcon) Alignment.BottomEnd else Alignment.BottomCenter)
+                            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                            .padding(
+                                end = if (burst.isHeartIcon) 22.dp else 0.dp,
+                                bottom = if (isCreator) 84.dp else 72.dp,
+                            )
                             .offset {
                                 IntOffset(
                                     x = ((burst.xOffsetDp + sway) * density).roundToInt(),
-                                    y = (-p * 290f * density).roundToInt(),
+                                    y = (-p * burst.travelDp * density).roundToInt(),
                                 )
                             }
                             .rotate(tilt)
                             .scale(popScale)
-                            .alpha((1f - p * 0.95f).coerceIn(0f, 1f)),
-                    )
+                            .alpha(fadeAlpha)
+
+                        if (burst.isHeartIcon) {
+                            Icon(
+                                imageVector = Icons.Filled.Favorite,
+                                contentDescription = null,
+                                tint = Color(0xFFFF3B5C),
+                                modifier = baseModifier.size(burst.sizeDp.dp),
+                            )
+                        } else {
+                            Text(
+                                text = burst.emoji,
+                                fontSize = burst.sizeDp.sp,
+                                modifier = baseModifier,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1796,58 +2028,80 @@ private fun StatusViewerDialog(
                         }
                     }
 
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.54f),
-                        shape = RoundedCornerShape(30.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(0.5.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(30.dp))
-                            .testTag("status_reaction_bar"),
+                    val showQuickReactions = isReplyFocused || replyText.isNotBlank()
+                    AnimatedVisibility(
+                        visible = showQuickReactions,
+                        enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.94f, animationSpec = tween(180)),
+                        exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.94f, animationSpec = tween(120)),
                     ) {
-                        Row(
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.62f),
+                            shape = RoundedCornerShape(30.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
+                                .border(0.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(30.dp))
+                                .testTag("status_reaction_bar"),
                         ) {
-                            statusQuickEmojis.forEachIndexed { emojiIdx, emoji ->
-                                val selected = myReaction == emoji
-                                val scaleAnim by animateFloatAsState(
-                                    targetValue = if (selected) 1.24f else 1f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium,
-                                    ),
-                                    label = "statusEmojiScale",
-                                )
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .clip(CircleShape)
-                                        .background(if (selected) verde.accent.copy(alpha = 0.85f) else Color.Transparent)
-                                        .pressScale(0.86f)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onReact(current, emoji)
-                                            if (!selected) {
-                                                val baseId = System.nanoTime()
-                                                val xBase = (emojiIdx - 2.5f) * 32f
-                                                floatingReactions.add(FloatingStatusReaction(baseId, emoji, xBase, 14f, 16f))
-                                                floatingReactions.add(FloatingStatusReaction(baseId + 1, emoji, xBase - 28f, -18f, -20f))
-                                                floatingReactions.add(FloatingStatusReaction(baseId + 2, emoji, xBase + 26f, 20f, 18f))
-                                                floatingReactions.add(FloatingStatusReaction(baseId + 3, emoji, xBase - 8f, 10f, -12f))
-                                            }
-                                        }
-                                        .testTag("status_react_button_$emojiIdx"),
-                                ) {
-                                    Text(
-                                        text = emoji,
-                                        fontSize = 23.sp,
-                                        modifier = Modifier.scale(scaleAnim),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                statusQuickEmojis.forEachIndexed { emojiIdx, emoji ->
+                                    val selected = myReaction == emoji
+                                    val scaleAnim by animateFloatAsState(
+                                        targetValue = if (selected) 1.2f else 1f,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium,
+                                        ),
+                                        label = "statusEmojiScale",
                                     )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .clip(CircleShape)
+                                            .background(if (selected) Color.White.copy(alpha = 0.18f) else Color.Transparent)
+                                            .pressScale(0.86f)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                val wasSelected = myReaction == emoji
+                                                myReaction = if (wasSelected) null else emoji
+                                                onReact(current, emoji)
+                                                if (!wasSelected) {
+                                                    if (emoji == "❤️") {
+                                                        spawnHeartLikeBurst()
+                                                    } else {
+                                                        val baseId = System.nanoTime()
+                                                        val xBase = (emojiIdx - 2.5f) * 28f
+                                                        floatingReactions.add(
+                                                            FloatingStatusReaction(
+                                                                id = baseId,
+                                                                emoji = emoji,
+                                                                isHeartIcon = false,
+                                                                startDelayMs = 0L,
+                                                                xOffsetDp = xBase,
+                                                                swayDp = 12f,
+                                                                maxTilt = 14f,
+                                                                sizeDp = 32f,
+                                                                travelDp = 220f,
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            .testTag("status_react_button_$emojiIdx"),
+                                    ) {
+                                        Text(
+                                            text = emoji,
+                                            fontSize = 23.sp,
+                                            modifier = Modifier.scale(scaleAnim),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1859,11 +2113,11 @@ private fun StatusViewerDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Surface(
-                            color = Color.Black.copy(alpha = 0.6f),
+                            color = Color.Black.copy(alpha = 0.56f),
                             shape = RoundedCornerShape(28.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(28.dp)),
+                                .border(0.8.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(28.dp)),
                         ) {
                             Box(
                                 contentAlignment = Alignment.CenterStart,
@@ -1873,8 +2127,8 @@ private fun StatusViewerDialog(
                             ) {
                                 if (replyText.isEmpty()) {
                                     Text(
-                                        text = "Reply to $authorFirstName...",
-                                        color = Color.White.copy(alpha = 0.72f),
+                                        text = if (isReplyFocused) "Reply to $authorFirstName..." else "Reply",
+                                        color = Color.White.copy(alpha = 0.78f),
                                         style = MaterialTheme.typography.bodyLarge,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1884,7 +2138,7 @@ private fun StatusViewerDialog(
                                     value = replyText,
                                     onValueChange = { replyText = it.take(500) },
                                     textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
-                                    cursorBrush = SolidColor(verde.accent),
+                                    cursorBrush = SolidColor(verde.brandGreen),
                                     maxLines = 3,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1894,90 +2148,79 @@ private fun StatusViewerDialog(
                             }
                         }
 
-                        val isLiked = myReaction == "❤️"
-                        val likeScale by animateFloatAsState(
-                            targetValue = if (isLiked) 1.12f else 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium,
-                            ),
-                            label = "statusLikeScale",
-                        )
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .scale(likeScale)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isLiked) Color(0xFFFF3B5C).copy(alpha = 0.28f)
-                                    else Color.Black.copy(alpha = 0.45f)
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isLiked) Color(0xFFFF3B5C).copy(alpha = 0.7f) else Color.White.copy(alpha = 0.22f),
-                                    shape = CircleShape,
-                                )
-                                .pressScale(0.86f)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onReact(current, "❤️")
-                                    if (!isLiked) {
-                                        val baseId = System.nanoTime()
-                                        floatingReactions.add(FloatingStatusReaction(baseId, "❤️", 80f, 14f, 16f))
-                                        floatingReactions.add(FloatingStatusReaction(baseId + 1, "❤️", 56f, -16f, -18f))
-                                        floatingReactions.add(FloatingStatusReaction(baseId + 2, "❤️", 98f, 18f, 14f))
-                                    }
-                                }
-                                .testTag("status_like_button"),
-                        ) {
-                            Icon(
-                                imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                contentDescription = if (isLiked) "Unlike status" else "Like status",
-                                tint = if (isLiked) Color(0xFFFF3B5C) else Color.White,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-
                         val canSend = replyText.isNotBlank()
-                        val sendScale by animateFloatAsState(
-                            targetValue = if (canSend) 1.06f else 0.96f,
-                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                            label = "replySendMorph",
-                        )
-                        val sendBg by animateColorAsState(
-                            targetValue = if (canSend) verde.accent else Color.Black.copy(alpha = 0.45f),
-                            animationSpec = tween(200),
-                            label = "replySendBg",
-                        )
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .scale(sendScale)
-                                .clip(CircleShape)
-                                .background(sendBg)
-                                .border(
-                                    width = if (canSend) 0.dp else 1.dp,
-                                    color = if (canSend) Color.Transparent else Color.White.copy(alpha = 0.22f),
-                                    shape = CircleShape,
-                                )
-                                .pressScale(0.9f)
-                                .clickable(enabled = canSend) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val outgoing = replyText.trim()
-                                    replyText = ""
-                                    focusManager.clearFocus()
-                                    onReply(current, outgoing)
-                                }
-                                .testTag("status_reply_send_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Send status reply",
-                                tint = if (canSend) Color.White else Color.White.copy(alpha = 0.55f),
-                                modifier = Modifier.size(20.dp),
+                        if (canSend) {
+                            val sendScale by animateFloatAsState(
+                                targetValue = 1f,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                label = "replySendMorph",
                             )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .scale(sendScale)
+                                    .clip(CircleShape)
+                                    .background(verde.brandGreen)
+                                    .pressScale(0.9f)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val outgoing = replyText.trim()
+                                        replyText = ""
+                                        focusManager.clearFocus()
+                                        onReply(current, outgoing)
+                                    }
+                                    .testTag("status_reply_send_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Send status reply",
+                                    tint = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        } else {
+                            val isLiked = myReaction == "❤️"
+                            val likeScale by animateFloatAsState(
+                                targetValue = if (isLiked) 1.15f else 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium,
+                                ),
+                                label = "statusLikeScale",
+                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.5f))
+                                    .border(
+                                        width = 0.8.dp,
+                                        color = if (isLiked) Color(0xFFFF3B5C).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.22f),
+                                        shape = CircleShape,
+                                    )
+                                    .pressScale(0.84f)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val wasLiked = myReaction == "❤️"
+                                        myReaction = if (wasLiked) null else "❤️"
+                                        onReact(current, "❤️")
+                                        if (!wasLiked) {
+                                            spawnHeartLikeBurst()
+                                        }
+                                    }
+                                    .testTag("status_like_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                    contentDescription = if (isLiked) "Unlike status" else "Like status",
+                                    tint = if (isLiked) Color(0xFFFF3B5C) else Color.White,
+                                    modifier = Modifier
+                                        .size(23.dp)
+                                        .scale(likeScale),
+                                )
+                            }
                         }
                     }
                 }
@@ -2083,15 +2326,32 @@ private fun StatusViewerDialog(
                                 },
                                 trailingContent = reactionEmoji?.let { emoji ->
                                     {
-                                        Surface(
-                                            color = verde.accent.copy(alpha = 0.14f),
-                                            shape = CircleShape,
-                                        ) {
-                                            Text(
-                                                text = emoji,
-                                                fontSize = 18.sp,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                            )
+                                        if (emoji == "❤️") {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFFFF3B5C).copy(alpha = 0.14f)),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Favorite,
+                                                    contentDescription = "Liked",
+                                                    tint = Color(0xFFFF3B5C),
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        } else {
+                                            Surface(
+                                                color = verde.chipSelectedBg,
+                                                shape = CircleShape,
+                                            ) {
+                                                Text(
+                                                    text = emoji,
+                                                    fontSize = 18.sp,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 },

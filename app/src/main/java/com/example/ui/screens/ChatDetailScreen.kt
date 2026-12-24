@@ -857,7 +857,11 @@ fun ChatDetailScreen(
                                         Text(
                                             text = sub,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (someoneTyping || peerOnline) verde.brandGreen else verde.topBarSecondaryContent,
+                                            color = if (someoneTyping || peerOnline) {
+                                                if (verde.isDark) verde.brandGreen else verde.accent
+                                            } else {
+                                                verde.topBarSecondaryContent
+                                            },
                                             fontWeight = if (someoneTyping) FontWeight.SemiBold else FontWeight.Normal,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,

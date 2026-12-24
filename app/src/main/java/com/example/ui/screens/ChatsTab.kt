@@ -308,10 +308,10 @@ fun ChatsTab(
                     } else {
                         Text(
                             text = stringResource(id = R.string.app_name),
-                            color = verde.topBarContent,
+                            color = if (verde.isDark) verde.topBarContent else verde.accent,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 23.sp,
-                            letterSpacing = (-0.3).sp,
+                            fontSize = 24.sp,
+                            letterSpacing = (-0.4).sp,
                         )
                     }
                 },
@@ -1168,7 +1168,11 @@ internal fun SwipeableChatItem(
                         text = TimestampFormatter.formatChatListTime(chat.updatedAt ?: chat.createdAt),
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (isUnread) UnreadBadgeGreen else verde.textSecondary,
+                        color = if (isUnread) {
+                            if (verde.isDark) UnreadBadgeGreen else verde.accent
+                        } else {
+                            verde.textSecondary
+                        },
                     )
                 }
 

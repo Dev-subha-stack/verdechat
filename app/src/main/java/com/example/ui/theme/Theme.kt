@@ -137,6 +137,8 @@ data class VerdeChatColors(
     val topBarContent: Color,
     val topBarSecondaryContent: Color,
     val navBarContainer: Color,
+    val navIndicatorBg: Color = Color(0xFFD8FDD2),
+    val navIndicatorIcon: Color = Color(0xFF0E4B2E),
 )
 
 private fun buildLightVerdeColors(palette: AccentThemePalette) = VerdeChatColors(
@@ -152,16 +154,18 @@ private fun buildLightVerdeColors(palette: AccentThemePalette) = VerdeChatColors
     divider = LightDivider,                         // #E9EDEF
     inputBarContainer = LightInputBarBg,            // #F0F2F5
     composerBackground = LightInputPillBg,          // #FFFFFF
-    chipSelectedBg = palette.chipBgLight,           // #00A884 (Emerald)
-    chipSelectedText = palette.chipTextLight,       // #FFFFFF (Emerald)
+    chipSelectedBg = if (palette == AccentThemePalette.EMERALD) Color(0xFFD8FDD2) else palette.chipBgLight,
+    chipSelectedText = if (palette == AccentThemePalette.EMERALD) Color(0xFF0E4B2E) else palette.deepPrimary,
     chipUnselectedBg = LightSurfaceVariant,         // #F0F2F5
     quotedBar = palette.primary,
     quotedBg = Color(0x14000000),
     datePillBg = Color(0xFFFFFFFF),
-    topBarContainer = palette.deepPrimary,          // #075E54 (Emerald)
-    topBarContent = Color.White,                    // #FFFFFF
-    topBarSecondaryContent = Color.White.copy(alpha = 0.82f),
+    topBarContainer = LightBackground,              // #FFFFFF (modern WhatsApp)
+    topBarContent = LightTextPrimary,               // #111B21
+    topBarSecondaryContent = LightTextSecondary,    // #667781
     navBarContainer = LightBackground,              // #FFFFFF
+    navIndicatorBg = if (palette == AccentThemePalette.EMERALD) Color(0xFFD8FDD2) else palette.lightOutgoingBubble,
+    navIndicatorIcon = if (palette == AccentThemePalette.EMERALD) Color(0xFF103529) else palette.deepPrimary,
 )
 
 private fun buildDarkVerdeColors(palette: AccentThemePalette) = VerdeChatColors(
@@ -177,16 +181,18 @@ private fun buildDarkVerdeColors(palette: AccentThemePalette) = VerdeChatColors(
     divider = DarkDivider,                          // #222D34
     inputBarContainer = DarkSurfaceVariant,         // #202C33
     composerBackground = DarkInputBarBg,            // #2A3942
-    chipSelectedBg = palette.chipBgDark,            // #00A884 (Emerald)
-    chipSelectedText = palette.chipTextDark,        // #FFFFFF (Emerald)
+    chipSelectedBg = if (palette == AccentThemePalette.EMERALD) Color(0xFF103529) else palette.darkOutgoingBubble,
+    chipSelectedText = if (palette == AccentThemePalette.EMERALD) Color(0xFFD9FDD3) else Color.White,
     chipUnselectedBg = DarkSurfaceVariant,          // #202C33
     quotedBar = palette.primary,
     quotedBg = Color(0x28000000),
     datePillBg = Color(0xFF182229),
-    topBarContainer = DarkSurfaceVariant,           // #202C33
+    topBarContainer = DarkBackground,               // #0B141A (modern WhatsApp)
     topBarContent = DarkTextPrimary,                // #E9EDEF
     topBarSecondaryContent = DarkTextSecondary,     // #8696A0
-    navBarContainer = DarkSurface,                  // #111B21
+    navBarContainer = DarkBackground,               // #0B141A
+    navIndicatorBg = if (palette == AccentThemePalette.EMERALD) Color(0xFF103529) else palette.darkOutgoingBubble,
+    navIndicatorIcon = if (palette == AccentThemePalette.EMERALD) Color(0xFFD9FDD3) else Color.White,
 )
 
 val LocalVerdeColors = staticCompositionLocalOf { buildLightVerdeColors(AccentThemePalette.EMERALD) }
@@ -219,9 +225,9 @@ private fun buildDarkColorScheme(palette: AccentThemePalette) = darkColorScheme(
     onSecondary = Color(0xFF0B141A),
     secondaryContainer = palette.darkOutgoingBubble,
     onSecondaryContainer = DarkTextPrimary,
-    background = DarkSurface,                       // #111B21
+    background = DarkBackground,                    // #0B141A (modern WhatsApp seamless dark)
     onBackground = DarkTextPrimary,                 // #E9EDEF
-    surface = DarkSurface,                          // #111B21
+    surface = DarkBackground,                       // #0B141A
     onSurface = DarkTextPrimary,                    // #E9EDEF
     surfaceVariant = DarkSurfaceVariant,            // #202C33
     onSurfaceVariant = DarkTextSecondary,           // #8696A0
@@ -282,6 +288,8 @@ fun VerdeChatTheme(
         topBarContent = animateColor(rawVerdeColors.topBarContent, "v_topBarContent"),
         topBarSecondaryContent = animateColor(rawVerdeColors.topBarSecondaryContent, "v_topBarSec"),
         navBarContainer = animateColor(rawVerdeColors.navBarContainer, "v_navBar"),
+        navIndicatorBg = animateColor(rawVerdeColors.navIndicatorBg, "v_navIndBg"),
+        navIndicatorIcon = animateColor(rawVerdeColors.navIndicatorIcon, "v_navIndIcon"),
     )
 
     val colorScheme: ColorScheme = rawColorScheme.copy(
@@ -301,8 +309,8 @@ fun VerdeChatTheme(
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val controller = WindowCompat.getInsetsController(window, view)
-            // Both Light (#075E54) and Dark (#202C33) top headers are dark surfaces -> light status bar icons
-            controller.isAppearanceLightStatusBars = false
+            // Light mode uses clean white headers -> dark status bar icons; dark mode -> light icons
+            controller.isAppearanceLightStatusBars = !darkTheme
             controller.isAppearanceLightNavigationBars = !darkTheme
         }
     }

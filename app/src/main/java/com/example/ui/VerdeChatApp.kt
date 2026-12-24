@@ -847,11 +847,11 @@ private fun AuthenticatedApp(
                                         selected = selected,
                                         onClick = { activeTab = tab },
                                         colors = NavigationBarItemDefaults.colors(
-                                            indicatorColor = verde.chipSelectedBg,
-                                            selectedIconColor = verde.chipSelectedText,
+                                            indicatorColor = verde.navIndicatorBg,
+                                            selectedIconColor = verde.navIndicatorIcon,
                                             selectedTextColor = verde.textPrimary,
-                                            unselectedIconColor = verde.textSecondary,
-                                            unselectedTextColor = verde.textSecondary,
+                                            unselectedIconColor = verde.textPrimary.copy(alpha = 0.78f),
+                                            unselectedTextColor = verde.textPrimary.copy(alpha = 0.78f),
                                         ),
                                         icon = {
                                             val icon = when (tab) {
@@ -863,8 +863,14 @@ private fun AuthenticatedApp(
                                             if (tab == HomeTab.CHATS && unreadChatCount > 0) {
                                                 BadgedBox(
                                                     badge = {
-                                                        Badge(containerColor = UnreadBadgeGreen, contentColor = Color.White) {
-                                                            Text(unreadChatCount.toString())
+                                                        Badge(
+                                                            containerColor = UnreadBadgeGreen,
+                                                            contentColor = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                                                        ) {
+                                                            Text(
+                                                                text = unreadChatCount.toString(),
+                                                                fontWeight = FontWeight.Bold,
+                                                            )
                                                         }
                                                     },
                                                 ) {
@@ -877,7 +883,7 @@ private fun AuthenticatedApp(
                                         label = {
                                             Text(
                                                 text = label,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             )
                                         },
                                         modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
@@ -908,8 +914,8 @@ private fun AuthenticatedApp(
                                     selected = selected,
                                     onClick = { activeTab = tab },
                                     colors = NavigationRailItemDefaults.colors(
-                                        indicatorColor = verde.chipSelectedBg,
-                                        selectedIconColor = verde.chipSelectedText,
+                                        indicatorColor = verde.navIndicatorBg,
+                                        selectedIconColor = verde.navIndicatorIcon,
                                     ),
                                     icon = {
                                         val icon = when (tab) {

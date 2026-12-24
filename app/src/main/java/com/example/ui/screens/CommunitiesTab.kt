@@ -117,8 +117,9 @@ fun CommunitiesTab(
                 title = {
                     Text(
                         text = "Communities",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 23.sp,
+                        letterSpacing = (-0.2).sp,
                     )
                 },
             )

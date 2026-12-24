@@ -165,8 +165,9 @@ fun CallsTab(
                 title = {
                     Text(
                         text = "Calls",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 23.sp,
+                        letterSpacing = (-0.2).sp,
                     )
                 },
             )

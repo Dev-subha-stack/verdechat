@@ -450,6 +450,29 @@ object TimestampFormatter {
             else -> fullDateFormat.format(date).uppercase(Locale.getDefault())
         }
     }
+
+    fun formatStatusTime(ts: Timestamp?): String {
+        val date = ts?.toDate() ?: return "Just now"
+        val nowMs = System.currentTimeMillis()
+        val diffMs = (nowMs - date.time).coerceAtLeast(0L)
+        val minutes = diffMs / 60_000L
+        return when {
+            diffMs < 60_000L -> "Just now"
+            minutes == 1L -> "1 minute ago"
+            minutes < 60L -> "$minutes minutes ago"
+            else -> {
+                val cal = Calendar.getInstance()
+                val msgCal = Calendar.getInstance().apply { time = date }
+                val sameDay = cal.get(Calendar.YEAR) == msgCal.get(Calendar.YEAR) &&
+                    cal.get(Calendar.DAY_OF_YEAR) == msgCal.get(Calendar.DAY_OF_YEAR)
+                if (sameDay) {
+                    timeFormat.format(date).lowercase(Locale.getDefault())
+                } else {
+                    "Yesterday, ${timeFormat.format(date).lowercase(Locale.getDefault())}"
+                }
+            }
+        }
+    }
 }
 
 fun Modifier.pressScale(
