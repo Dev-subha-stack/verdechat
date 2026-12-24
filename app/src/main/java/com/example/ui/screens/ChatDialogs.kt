@@ -1633,6 +1633,7 @@ fun MessageInfoSheet(
             MessageType.DOCUMENT -> "Document"
             MessageType.SPLIT_BILL -> "Split bill"
             MessageType.SYSTEM -> "System message"
+            MessageType.CALL -> "Call"
             MessageType.TEXT -> "Text message"
         }
     }

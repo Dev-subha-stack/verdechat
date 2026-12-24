@@ -107,6 +107,7 @@ import com.example.data.signOut
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.rememberCameraCaptureLauncher
 import com.example.ui.screens.ActiveCallSession
+import com.example.ui.screens.AdminFeedbackPanelScreen
 import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.ArchivedChatsScreen
 import com.example.ui.screens.AuthScreen
@@ -146,6 +147,7 @@ private sealed interface SubRoute {
     data object Starred : SubRoute
     data object Archived : SubRoute
     data object LockedChats : SubRoute
+    data object AdminPanel : SubRoute
 }
 
 @Composable
@@ -167,7 +169,7 @@ fun VerdeChatRoot(
     val appLockEnabled by prefs.appLockEnabled.collectAsStateWithLifecycle(initialValue = false)
     val appLockPinHash by prefs.appLockPinHash.collectAsStateWithLifecycle(initialValue = null)
     val appLockUseBiometric by prefs.appLockUseBiometric.collectAsStateWithLifecycle(initialValue = false)
-    val backgroundNotificationsEnabled by prefs.backgroundNotificationsEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val backgroundNotificationsEnabled by prefs.backgroundNotificationsEnabled.collectAsStateWithLifecycle(initialValue = false)
     val downloadedMediaIds by prefs.downloadedMediaIds.collectAsStateWithLifecycle(initialValue = emptySet())
     val chatWallpapers by prefs.chatWallpapers.collectAsStateWithLifecycle(initialValue = emptyMap())
     val lockedChatIds by prefs.lockedChatIds.collectAsStateWithLifecycle(initialValue = emptySet())
@@ -343,6 +345,11 @@ private fun AuthenticatedApp(
     val incomingCall by vm.incomingCall.collectAsStateWithLifecycle()
     val downloadingProgress by vm.downloadingProgress.collectAsStateWithLifecycle()
     val chatLists by vm.chatLists.collectAsStateWithLifecycle()
+    val myFeedbackReports by vm.myFeedbackReports.collectAsStateWithLifecycle()
+    val adminFeedbackReports by vm.adminFeedbackReports.collectAsStateWithLifecycle()
+    val adminOpenReportCount = remember(adminFeedbackReports) {
+        adminFeedbackReports.count { com.example.data.FeedbackStatus.fromRaw(it.status) == com.example.data.FeedbackStatus.OPEN }
+    }
 
     val userPrivate = (userPrivateState as? UiState.Success)?.data
     val allChats = (chatsState as? UiState.Success)?.data ?: emptyList()
@@ -645,10 +652,30 @@ private fun AuthenticatedApp(
                         scope.launch { snackbarHostState.showSnackbar("Notification posted — pull down the shade to reply!") }
                     }
                 },
+                isAdmin = vm.isAdmin,
+                myFeedbackReports = myFeedbackReports,
+                adminOpenReportCount = adminOpenReportCount,
+                onSubmitFeedback = { cat, sub, msg, ver, dev, done ->
+                    vm.submitFeedback(cat, sub, msg, ver, dev, done)
+                },
+                onOpenAdminPanel = {
+                    if (vm.isAdmin) subRoute = SubRoute.AdminPanel
+                },
                 onSignOut = {
                     MessageListenerService.stop(context)
                     MessageNotificationState.clearAll(context)
                     signOut(credentialManager, scope)
+                },
+            )
+        } else if (route is SubRoute.AdminPanel && vm.isAdmin) {
+            AdminFeedbackPanelScreen(
+                reports = adminFeedbackReports,
+                onBack = { subRoute = SubRoute.Settings },
+                onUpdateStatus = { reportId, status, note ->
+                    vm.updateFeedbackStatus(reportId, status, note)
+                },
+                onDeleteReport = { reportId ->
+                    vm.deleteFeedbackReport(reportId)
                 },
             )
         } else if (route is SubRoute.Archived) {

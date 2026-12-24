@@ -27,7 +27,7 @@ class PreferencesManager(private val context: Context) {
     private val appLockPinHashKey = stringPreferencesKey("app_lock_pin_hash")
     private val appLockUseBiometricKey = booleanPreferencesKey("app_lock_use_biometric")
     private val musicCountryCodeKey = stringPreferencesKey("music_country_code")
-    private val backgroundNotificationsEnabledKey = booleanPreferencesKey("background_notifications_enabled")
+    private val backgroundNotificationsEnabledKey = booleanPreferencesKey("always_on_background_listener_v2")
     private val lockedChatIdsKey = stringSetPreferencesKey("locked_chat_ids")
     private val hideLockedChatsKey = booleanPreferencesKey("hide_locked_chats")
     private val lockedChatsSecretCodeHashKey = stringPreferencesKey("locked_chats_secret_code_hash")
@@ -77,7 +77,7 @@ class PreferencesManager(private val context: Context) {
     }
 
     val backgroundNotificationsEnabled: Flow<Boolean> = context.verdeDataStore.data.map { prefs ->
-        prefs[backgroundNotificationsEnabledKey] ?: true
+        prefs[backgroundNotificationsEnabledKey] ?: false
     }
 
     val lockedChatIds: Flow<Set<String>> = context.verdeDataStore.data.map { prefs ->

@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -13,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,16 +33,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -93,10 +100,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.ChatMessage
+import com.example.data.FeedbackCategory
+import com.example.data.FeedbackReport
+import com.example.data.FeedbackStatus
 import com.example.data.MediaHelper
 import com.example.data.NotificationHelper
 import com.example.data.UserPrivate
 import com.example.data.UserPublic
+import com.example.data.VERDE_ADMIN_EMAIL
 import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.rememberCameraCaptureLauncher
@@ -118,7 +129,7 @@ fun SettingsScreen(
     appLockEnabled: Boolean = false,
     appLockPinHash: String? = null,
     appLockUseBiometric: Boolean = false,
-    backgroundNotificationsEnabled: Boolean = true,
+    backgroundNotificationsEnabled: Boolean = false,
     publicUsers: List<UserPublic> = emptyList(),
     lockedChatsCount: Int = 0,
     onBack: () -> Unit,
@@ -140,6 +151,18 @@ fun SettingsScreen(
     onAppLockBiometricChanged: (Boolean) -> Unit = {},
     onBackgroundNotificationsChanged: (Boolean) -> Unit = {},
     onTestNotification: () -> Unit = {},
+    isAdmin: Boolean = false,
+    myFeedbackReports: List<FeedbackReport> = emptyList(),
+    adminOpenReportCount: Int = 0,
+    onSubmitFeedback: (
+        category: FeedbackCategory,
+        subject: String,
+        message: String,
+        appVersion: String,
+        deviceInfo: String,
+        onFinished: (Boolean, String?) -> Unit,
+    ) -> Unit = { _, _, _, _, _, done -> done(false, "Unavailable") },
+    onOpenAdminPanel: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -159,6 +182,7 @@ fun SettingsScreen(
     var showChangePinVerifyDialog by remember { mutableStateOf(false) }
     var showLastSeenDialog by remember { mutableStateOf(false) }
     var showBlockedContactsDialog by remember { mutableStateOf(false) }
+    var showFeedbackSheet by remember { mutableStateOf(false) }
     val biometricSupported = remember(context) { isBiometricAvailable(context) }
 
     val avatarGalleryPicker = rememberLauncherForActivityResult(
@@ -174,9 +198,14 @@ fun SettingsScreen(
         onError = { msg -> avatarError = msg },
     )
 
+    var hasNotifPermission by remember(context) {
+        mutableStateOf(NotificationHelper.hasNotificationPermission(context))
+    }
+
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        hasNotifPermission = granted || NotificationHelper.hasNotificationPermission(context)
         if (granted) onTestNotification()
     }
 
@@ -185,7 +214,11 @@ fun SettingsScreen(
         com.example.ui.components.WallpaperCatalog.displayLabel(wallpaperId)
     }
 
+    val settingsBg = if (verde.isDark) verde.chatBackground else Color(0xFFF2F4F7)
+    val cardBg = if (verde.isDark) Color(0xFF1C272E) else Color.White
+
     Scaffold(
+        containerColor = settingsBg,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -195,7 +228,7 @@ fun SettingsScreen(
                     actionIconContentColor = verde.topBarContent,
                 ),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -207,292 +240,291 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "profile_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showProfileDialog = true }
-                        .padding(horizontal = 16.dp, vertical = 16.dp)
-                        .testTag("settings_profile_row"),
-                    verticalAlignment = Alignment.CenterVertically,
+                Surface(
+                    color = cardBg,
+                    shape = RoundedCornerShape(18.dp),
+                    tonalElevation = 0.dp,
+                    shadowElevation = if (verde.isDark) 0.dp else 1.dp,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .clickable { showAvatarSheet = true }
-                            .testTag("settings_avatar_picker_button"),
+                            .fillMaxWidth()
+                            .clickable { showProfileDialog = true }
+                            .padding(horizontal = 16.dp, vertical = 16.dp)
+                            .testTag("settings_profile_row"),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        UserAvatar(
-                            name = userPrivate?.displayName ?: "You",
-                            photoUrl = userPrivate?.photoUrl,
-                            size = 66.dp,
-                        )
-                        Surface(
-                            color = verde.accent,
-                            shape = CircleShape,
-                            shadowElevation = 2.dp,
+                        Box(
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .size(24.dp)
-                                .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                                .clickable { showAvatarSheet = true }
+                                .testTag("settings_avatar_picker_button"),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.CameraAlt,
-                                    contentDescription = "Change profile photo",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(13.dp),
+                            UserAvatar(
+                                name = userPrivate?.displayName ?: "You",
+                                photoUrl = userPrivate?.photoUrl,
+                                size = 64.dp,
+                            )
+                            Surface(
+                                color = verde.accent,
+                                shape = CircleShape,
+                                shadowElevation = 2.dp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(24.dp)
+                                    .border(2.dp, cardBg, CircleShape),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CameraAlt,
+                                        contentDescription = "Change profile photo",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = userPrivate?.displayName ?: "VerdeChat User",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = verde.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = userPrivate?.about ?: "Hey there! I am using VerdeChat.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = verde.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!userPrivate?.email.isNullOrBlank()) {
+                                Text(
+                                    text = userPrivate?.email ?: "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = verde.textSecondary.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-                    }
-                    Spacer(Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = userPrivate?.displayName ?: "VerdeChat User",
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        Text(
-                            text = userPrivate?.about ?: "Hey there! I am using VerdeChat.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = verde.textSecondary,
-                        )
-                        if (!userPrivate?.email.isNullOrBlank()) {
-                            Text(
-                                text = userPrivate?.email ?: "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = verde.textSecondary,
-                            )
+                        Spacer(Modifier.width(4.dp))
+                        IconButton(
+                            onClick = { showProfileDialog = true },
+                            modifier = Modifier.testTag("edit_profile_button"),
+                        ) {
+                            Icon(Icons.Filled.Edit, contentDescription = "Edit profile", tint = verde.accent)
                         }
                     }
-                    IconButton(
-                        onClick = { showProfileDialog = true },
-                        modifier = Modifier.testTag("edit_profile_button"),
-                    ) {
-                        Icon(Icons.Filled.Edit, contentDescription = "Edit profile", tint = verde.accent)
-                    }
                 }
-                HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
-            }
-
-            item(key = "change_pfp") {
-                ListItem(
-                    headlineContent = { Text("Custom profile photo") },
-                    supportingContent = { Text("Set a custom avatar from gallery or camera") },
-                    leadingContent = { Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = verde.accent) },
-                    modifier = Modifier
-                        .clickable { showAvatarSheet = true }
-                        .testTag("settings_change_pfp_item"),
-                )
             }
 
             item(key = "privacy") {
+                val lastSeenLabel = when (userPrivate?.lastSeenVisibility) {
+                    "CONTACTS" -> "My contacts"
+                    "NOBODY" -> "Nobody"
+                    else -> "Everyone"
+                }
+                val onlineLabel = when (userPrivate?.onlineVisibility) {
+                    "SAME_AS_LAST_SEEN" -> "Same as last seen"
+                    else -> "Everyone"
+                }
+                val blockedCount = userPrivate?.blockedUids?.size ?: 0
+                val lockNote = if (lockedChatsCount > 0) " • $lockedChatsCount locked hidden" else ""
+
                 Column {
-                    ListItem(
-                        headlineContent = { Text("Read receipts") },
-                        supportingContent = { Text("If turned off, you won't send blue ticks for incoming messages") },
-                        leadingContent = { Icon(Icons.Filled.Lock, contentDescription = null, tint = verde.textSecondary) },
-                        trailingContent = {
-                            Switch(
-                                checked = readReceipts,
-                                onCheckedChange = onReadReceiptsChanged,
-                                colors = androidx.compose.material3.SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = verde.brandGreen,
-                                ),
-                                modifier = Modifier.testTag("read_receipts_switch"),
-                            )
-                        },
-                    )
-                    ListItem(
-                        headlineContent = { Text("App lock") },
-                        supportingContent = {
-                            Text(
-                                if (appLockEnabled) "Protected with 4-digit PIN${if (appLockUseBiometric && biometricSupported) " & biometrics" else ""}"
-                                else "Require a PIN or fingerprint to open VerdeChat"
-                            )
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Filled.Pin,
-                                contentDescription = null,
-                                tint = if (appLockEnabled) verde.accent else verde.textSecondary,
-                            )
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = appLockEnabled,
-                                onCheckedChange = { enable ->
-                                    if (enable) showPinSetupDialog = true
-                                    else showDisablePinVerifyDialog = true
-                                },
-                                colors = androidx.compose.material3.SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = verde.brandGreen,
-                                ),
-                                modifier = Modifier.testTag("app_lock_switch"),
-                            )
-                        },
-                    )
-                    if (appLockEnabled && biometricSupported) {
-                        ListItem(
-                            headlineContent = { Text("Unlock with biometrics") },
-                            supportingContent = { Text("Use fingerprint or face unlock with PIN fallback") },
-                            leadingContent = {
-                                Icon(Icons.Filled.Fingerprint, contentDescription = null, tint = verde.accent)
-                            },
-                            trailingContent = {
-                                Switch(
-                                    checked = appLockUseBiometric,
-                                    onCheckedChange = onAppLockBiometricChanged,
-                                    colors = androidx.compose.material3.SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = verde.brandGreen,
-                                    ),
-                                    modifier = Modifier.testTag("app_lock_biometric_switch"),
-                                )
-                            },
+                    SettingsSectionHeader("Privacy & Security")
+                    SettingsGroupCard(cardBg = cardBg) {
+                        SettingsToggleRow(
+                            icon = Icons.Filled.Lock,
+                            iconTint = verde.accent,
+                            title = "Read receipts",
+                            subtitle = "Show blue ticks when messages are read",
+                            checked = readReceipts,
+                            onCheckedChange = onReadReceiptsChanged,
+                            switchTestTag = "read_receipts_switch",
                         )
-                    }
-                    if (appLockEnabled) {
-                        ListItem(
-                            headlineContent = { Text("Change PIN") },
-                            supportingContent = { Text("Update your 4-digit app lock PIN") },
-                            leadingContent = {
-                                Icon(Icons.Filled.Lock, contentDescription = null, tint = verde.textSecondary)
+                        SettingsRowDivider()
+                        SettingsToggleRow(
+                            icon = Icons.Filled.Pin,
+                            iconTint = if (appLockEnabled) verde.accent else verde.textSecondary,
+                            title = "App lock",
+                            subtitle = if (appLockEnabled) {
+                                "4-digit PIN${if (appLockUseBiometric && biometricSupported) " & biometrics" else ""}"
+                            } else {
+                                "Lock VerdeChat with a PIN or fingerprint"
                             },
-                            modifier = Modifier
-                                .clickable { showChangePinVerifyDialog = true }
-                                .testTag("app_lock_change_pin_item"),
+                            checked = appLockEnabled,
+                            onCheckedChange = { enable ->
+                                if (enable) showPinSetupDialog = true
+                                else showDisablePinVerifyDialog = true
+                            },
+                            switchTestTag = "app_lock_switch",
                         )
-                    }
-                    val lastSeenLabel = when (userPrivate?.lastSeenVisibility) {
-                        "CONTACTS" -> "My contacts"
-                        "NOBODY" -> "Nobody"
-                        else -> "Everyone"
-                    }
-                    val onlineLabel = when (userPrivate?.onlineVisibility) {
-                        "SAME_AS_LAST_SEEN" -> "Same as last seen"
-                        else -> "Everyone"
-                    }
-                    ListItem(
-                        headlineContent = { Text("Last seen & online") },
-                        supportingContent = { Text("$lastSeenLabel • Online: $onlineLabel") },
-                        leadingContent = {
-                            Icon(Icons.Filled.Visibility, contentDescription = null, tint = verde.textSecondary)
-                        },
-                        modifier = Modifier
-                            .clickable {
+                        if (appLockEnabled && biometricSupported) {
+                            SettingsRowDivider()
+                            SettingsToggleRow(
+                                icon = Icons.Filled.Fingerprint,
+                                iconTint = verde.accent,
+                                title = "Unlock with biometrics",
+                                subtitle = "Fingerprint or face unlock fallback",
+                                checked = appLockUseBiometric,
+                                onCheckedChange = onAppLockBiometricChanged,
+                                switchTestTag = "app_lock_biometric_switch",
+                            )
+                        }
+                        if (appLockEnabled) {
+                            SettingsRowDivider()
+                            SettingsNavRow(
+                                icon = Icons.Filled.Lock,
+                                iconTint = verde.textSecondary,
+                                title = "Change PIN",
+                                subtitle = "Update your 4-digit passcode",
+                                onClick = { showChangePinVerifyDialog = true },
+                                testTag = "app_lock_change_pin_item",
+                            )
+                        }
+                        SettingsRowDivider()
+                        SettingsNavRow(
+                            icon = Icons.Filled.Visibility,
+                            iconTint = verde.textSecondary,
+                            title = "Last seen & online",
+                            subtitle = "$lastSeenLabel • Online: $onlineLabel",
+                            onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showLastSeenDialog = true
-                            }
-                            .testTag("settings_last_seen_online_item"),
-                    )
-                    val blockedCount = userPrivate?.blockedUids?.size ?: 0
-                    ListItem(
-                        headlineContent = { Text("Blocked contacts") },
-                        supportingContent = {
-                            Text(if (blockedCount == 0) "None" else "$blockedCount blocked")
-                        },
-                        leadingContent = {
-                            Icon(Icons.Filled.Block, contentDescription = null, tint = verde.textSecondary)
-                        },
-                        modifier = Modifier
-                            .clickable {
+                            },
+                            testTag = "settings_last_seen_online_item",
+                        )
+                        SettingsRowDivider()
+                        SettingsNavRow(
+                            icon = Icons.Filled.Block,
+                            iconTint = Color(0xFFE53935),
+                            title = "Blocked contacts",
+                            subtitle = if (blockedCount == 0) "None" else "$blockedCount blocked",
+                            onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showBlockedContactsDialog = true
-                            }
-                            .testTag("settings_blocked_contacts_item"),
-                    )
-                    ListItem(
-                        headlineContent = { Text("Starred messages") },
-                        supportingContent = {
-                            val lockNote = if (lockedChatsCount > 0) " • $lockedChatsCount locked chat(s) hidden" else ""
-                            Text("View saved messages across chats$lockNote")
-                        },
-                        leadingContent = {
-                            Icon(Icons.Filled.Star, contentDescription = null, tint = verde.textSecondary)
-                        },
-                        modifier = Modifier
-                            .clickable {
+                            },
+                            testTag = "settings_blocked_contacts_item",
+                        )
+                        SettingsRowDivider()
+                        SettingsNavRow(
+                            icon = Icons.Filled.Star,
+                            iconTint = Color(0xFFF59E0B),
+                            title = "Starred messages",
+                            subtitle = "Saved messages across chats$lockNote",
+                            onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onOpenStarredMessages()
-                            }
-                            .testTag("settings_starred_messages_item"),
-                    )
+                            },
+                            testTag = "settings_starred_messages_item",
+                        )
+                    }
                 }
             }
 
-            item(key = "theme") {
-                ListItem(
-                    headlineContent = { Text("App theme & accent") },
-                    supportingContent = {
-                        Text("${themePreference.name.lowercase().replaceFirstChar { it.uppercase() }} • $currentAccentLabel")
-                    },
-                    leadingContent = { Icon(Icons.Filled.Palette, contentDescription = null, tint = verde.accent) },
-                    modifier = Modifier
-                        .clickable {
-                            themeStudioFocusWallpaper = false
-                            showThemeStudio = true
-                        }
-                        .testTag("settings_theme_studio_item"),
-                )
-            }
-
-            item(key = "wallpaper") {
-                ListItem(
-                    headlineContent = { Text("Chat background & wallpaper") },
-                    supportingContent = { Text("$currentWallpaperLabel • Patterns, solid colors & photo") },
-                    leadingContent = { Icon(Icons.Filled.Wallpaper, contentDescription = null, tint = verde.textSecondary) },
-                    modifier = Modifier
-                        .clickable {
-                            themeStudioFocusWallpaper = true
-                            showThemeStudio = true
-                        }
-                        .testTag("settings_wallpaper_studio_item"),
-                )
+            item(key = "chats_appearance") {
+                Column {
+                    SettingsSectionHeader("Chats")
+                    SettingsGroupCard(cardBg = cardBg) {
+                        SettingsNavRow(
+                            icon = Icons.Filled.Palette,
+                            iconTint = verde.accent,
+                            title = "Theme & accent",
+                            subtitle = "${themePreference.name.lowercase().replaceFirstChar { it.uppercase() }} • $currentAccentLabel",
+                            onClick = {
+                                themeStudioFocusWallpaper = false
+                                showThemeStudio = true
+                            },
+                            testTag = "settings_theme_studio_item",
+                        )
+                        SettingsRowDivider()
+                        SettingsNavRow(
+                            icon = Icons.Filled.Wallpaper,
+                            iconTint = Color(0xFF0288D1),
+                            title = "Chat wallpaper",
+                            subtitle = "$currentWallpaperLabel • Patterns & photo",
+                            onClick = {
+                                themeStudioFocusWallpaper = true
+                                showThemeStudio = true
+                            },
+                            testTag = "settings_wallpaper_studio_item",
+                        )
+                    }
+                }
             }
 
             item(key = "notifications") {
                 Column {
-                    ListItem(
-                        headlineContent = { Text("Background message alerts") },
-                        supportingContent = { Text("Keep incoming notifications & direct reply active outside the app") },
-                        leadingContent = { Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = verde.accent) },
-                        trailingContent = {
-                            Switch(
-                                checked = backgroundNotificationsEnabled,
-                                onCheckedChange = { enabled ->
-                                    if (enabled &&
-                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                        !NotificationHelper.hasNotificationPermission(context)
-                                    ) {
-                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    SettingsSectionHeader("Notifications")
+                    SettingsGroupCard(cardBg = cardBg) {
+                        SettingsNavRow(
+                            icon = Icons.Filled.Notifications,
+                            iconTint = if (hasNotifPermission) verde.brandGreen else Color(0xFFF59E0B),
+                            title = "Notification permission",
+                            subtitle = if (hasNotifPermission) {
+                                "Allowed • Manage sounds & alerts in system settings"
+                            } else {
+                                "Tap to allow message & call alerts"
+                            },
+                            trailingBadgeText = if (hasNotifPermission) "Allowed" else "Allow",
+                            trailingBadgeTint = if (hasNotifPermission) verde.brandGreen else Color(0xFFF59E0B),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                                     }
-                                    onBackgroundNotificationsChanged(enabled)
-                                },
-                                colors = androidx.compose.material3.SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = verde.brandGreen,
-                                ),
-                                modifier = Modifier.testTag("settings_background_notifications_switch"),
-                            )
-                        },
-                    )
-                    ListItem(
-                        headlineContent = { Text("Test direct-reply notification") },
-                        supportingContent = { Text("Post an interactive message notification so you can reply from the shade") },
-                        leadingContent = { Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = verde.textSecondary) },
-                        modifier = Modifier
-                            .clickable {
+                                    runCatching { context.startActivity(intent) }
+                                }
+                            },
+                            testTag = "settings_notification_permission_item",
+                        )
+                        SettingsRowDivider()
+                        SettingsToggleRow(
+                            icon = Icons.Filled.NotificationsActive,
+                            iconTint = if (backgroundNotificationsEnabled) verde.accent else verde.textSecondary,
+                            title = "Always-on listener",
+                            subtitle = "Optional • shows a quiet status notification when closed",
+                            checked = backgroundNotificationsEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !NotificationHelper.hasNotificationPermission(context)
+                                ) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                onBackgroundNotificationsChanged(enabled)
+                            },
+                            switchTestTag = "settings_background_notifications_switch",
+                        )
+                        SettingsRowDivider()
+                        SettingsNavRow(
+                            icon = Icons.Filled.NotificationsActive,
+                            iconTint = verde.textSecondary,
+                            title = "Send test notification",
+                            subtitle = "Preview direct reply in the shade",
+                            onClick = {
                                 if (NotificationHelper.hasNotificationPermission(context)) {
+                                    hasNotifPermission = true
                                     onTestNotification()
                                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                     notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 }
-                            }
-                            .testTag("test_notification_button"),
-                    )
+                            },
+                            testTag = "test_notification_button",
+                        )
+                    }
                 }
             }
 
@@ -502,54 +534,79 @@ fun SettingsScreen(
                 androidx.compose.runtime.LaunchedEffect(Unit) {
                     cacheStats = MediaHelper.getLocalCacheStats(context)
                 }
+                val stats = cacheStats
                 Column {
-                    HorizontalDivider(color = verde.divider, thickness = 0.5.dp, modifier = Modifier.padding(top = 8.dp))
-                    Text(
-                        text = "Storage & data",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = verde.accent,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    )
-                    val stats = cacheStats
-                    ListItem(
-                        headlineContent = { Text("Saved media on device") },
-                        supportingContent = {
-                            Text(
-                                if (stats == null) "Calculating local storage..."
-                                else "${MediaHelper.formatByteSize(stats.downloadedBytes)} across ${stats.downloadedFileCount} file(s) • auto-cleared from cloud after delivery"
-                            )
-                        },
-                        leadingContent = {
-                            Icon(Icons.Filled.Storage, contentDescription = null, tint = verde.accent)
-                        },
-                        modifier = Modifier.testTag("settings_storage_stats_item"),
-                    )
-                    ListItem(
-                        headlineContent = { Text("Clear temporary cache") },
-                        supportingContent = {
-                            Text(
-                                clearedMessage ?: if (stats == null) {
-                                    "Removes temp camera captures & in-memory thumbnails"
-                                } else {
-                                    "${MediaHelper.formatByteSize(stats.tempBytes)} temp files • keeps your saved chat media"
-                                }
-                            )
-                        },
-                        leadingContent = {
-                            Icon(Icons.Filled.CleaningServices, contentDescription = null, tint = verde.textSecondary)
-                        },
-                        modifier = Modifier
-                            .clickable {
+                    SettingsSectionHeader("Storage & Data")
+                    SettingsGroupCard(cardBg = cardBg) {
+                        SettingsNavRow(
+                            icon = Icons.Filled.Storage,
+                            iconTint = verde.accent,
+                            title = "Saved media on device",
+                            subtitle = if (stats == null) "Calculating..."
+                            else "${MediaHelper.formatByteSize(stats.downloadedBytes)} • ${stats.downloadedFileCount} file(s)",
+                            showChevron = false,
+                            onClick = {},
+                            testTag = "settings_storage_stats_item",
+                        )
+                        SettingsRowDivider()
+                        SettingsNavRow(
+                            icon = Icons.Filled.CleaningServices,
+                            iconTint = verde.textSecondary,
+                            title = "Clear temporary cache",
+                            subtitle = clearedMessage ?: if (stats == null) {
+                                "Keeps your saved chat media"
+                            } else {
+                                "${MediaHelper.formatByteSize(stats.tempBytes)} temp • keeps saved media"
+                            },
+                            onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 scope.launch {
                                     val freed = MediaHelper.clearTempMediaCache(context)
                                     cacheStats = MediaHelper.getLocalCacheStats(context)
-                                    clearedMessage = "Cleared ${MediaHelper.formatByteSize(freed)} of temp cache"
+                                    clearedMessage = "Cleared ${MediaHelper.formatByteSize(freed)}"
                                 }
-                            }
-                            .testTag("settings_clear_temp_cache_item"),
-                    )
+                            },
+                            testTag = "settings_clear_temp_cache_item",
+                        )
+                    }
+                }
+            }
+
+            item(key = "feedback_help_section") {
+                Column {
+                    SettingsSectionHeader("Help & Feedback")
+                    SettingsGroupCard(cardBg = cardBg) {
+                        SettingsNavRow(
+                            icon = Icons.Filled.Feedback,
+                            iconTint = verde.accent,
+                            title = "Feedback & bug reports",
+                            subtitle = if (myFeedbackReports.isEmpty()) "Report an issue or suggest a feature"
+                            else "${myFeedbackReports.size} submitted report(s)",
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showFeedbackSheet = true
+                            },
+                            testTag = "settings_feedback_item",
+                        )
+                        if (isAdmin) {
+                            SettingsRowDivider()
+                            SettingsNavRow(
+                                icon = Icons.Filled.AdminPanelSettings,
+                                iconTint = verde.brandGreen,
+                                title = "Admin Panel",
+                                subtitle = if (adminOpenReportCount > 0) "$adminOpenReportCount open • $VERDE_ADMIN_EMAIL"
+                                else "Manage all user reports",
+                                trailingBadgeText = if (adminOpenReportCount > 0) adminOpenReportCount.toString() else null,
+                                trailingBadgeTint = verde.brandGreen,
+                                solidBadge = true,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenAdminPanel()
+                                },
+                                testTag = "settings_admin_panel_item",
+                            )
+                        }
+                    }
                 }
             }
 
@@ -559,38 +616,35 @@ fun SettingsScreen(
                 var showTerms by remember { mutableStateOf(false) }
 
                 Column {
-                    HorizontalDivider(color = verde.divider, thickness = 0.5.dp, modifier = Modifier.padding(top = 8.dp))
-                    Text(
-                        text = "About & Legal",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = verde.accent,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                    )
-                    ListItem(
-                        headlineContent = { Text("About Us") },
-                        supportingContent = { Text("VerdeChat v${BuildConfig.VERSION_NAME} • Designed & developed by Subhajit Roy") },
-                        leadingContent = { Icon(Icons.Filled.Info, contentDescription = null, tint = verde.accent) },
-                        modifier = Modifier
-                            .clickable { showAboutUs = true }
-                            .testTag("settings_about_us_item"),
-                    )
-                    ListItem(
-                        headlineContent = { Text("Privacy Policy") },
-                        supportingContent = { Text("Data protection, message privacy & account security") },
-                        leadingContent = { Icon(Icons.Filled.PrivacyTip, contentDescription = null, tint = verde.textSecondary) },
-                        modifier = Modifier
-                            .clickable { showPrivacyPolicy = true }
-                            .testTag("settings_privacy_policy_item"),
-                    )
-                    ListItem(
-                        headlineContent = { Text("Terms & Conditions") },
-                        supportingContent = { Text("Acceptable use, community guidelines & responsibilities") },
-                        leadingContent = { Icon(Icons.Filled.Gavel, contentDescription = null, tint = verde.textSecondary) },
-                        modifier = Modifier
-                            .clickable { showTerms = true }
-                            .testTag("settings_terms_item"),
-                    )
+                    SettingsSectionHeader("About")
+                    SettingsGroupCard(cardBg = cardBg) {
+                        SettingsNavRow(
+                            icon = Icons.Filled.Info,
+                            iconTint = verde.accent,
+                            title = "About VerdeChat",
+                            subtitle = "Version ${BuildConfig.VERSION_NAME} • By Subhajit Roy",
+                            onClick = { showAboutUs = true },
+                            testTag = "settings_about_us_item",
+                        )
+                        SettingsRowDivider()
+                        SettingsNavRow(
+                            icon = Icons.Filled.PrivacyTip,
+                            iconTint = verde.textSecondary,
+                            title = "Privacy Policy",
+                            subtitle = "Data protection & security",
+                            onClick = { showPrivacyPolicy = true },
+                            testTag = "settings_privacy_policy_item",
+                        )
+                        SettingsRowDivider()
+                        SettingsNavRow(
+                            icon = Icons.Filled.Gavel,
+                            iconTint = verde.textSecondary,
+                            title = "Terms & Conditions",
+                            subtitle = "Usage & community guidelines",
+                            onClick = { showTerms = true },
+                            testTag = "settings_terms_item",
+                        )
+                    }
                 }
 
                 if (showAboutUs) {
@@ -694,17 +748,54 @@ fun SettingsScreen(
             }
 
             item(key = "sign_out") {
-                HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
-                ListItem(
-                    headlineContent = {
-                        Text("Sign out", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Medium)
-                    },
-                    leadingContent = {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                    },
+                Spacer(Modifier.height(4.dp))
+                Surface(
+                    color = cardBg,
+                    shape = RoundedCornerShape(16.dp),
+                    tonalElevation = 0.dp,
+                    shadowElevation = if (verde.isDark) 0.dp else 1.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSignOut() }
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("sign_out_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Text(
+                            text = "Sign out",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "VerdeChat v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = verde.textSecondary.copy(alpha = 0.7f),
                     modifier = Modifier
-                        .clickable { onSignOut() }
-                        .testTag("sign_out_button"),
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
         }
@@ -824,6 +915,14 @@ fun SettingsScreen(
                 ) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showProfileDialog = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (showFeedbackSheet) {
+        FeedbackBottomSheet(
+            myReports = myFeedbackReports,
+            onDismiss = { showFeedbackSheet = false },
+            onSubmit = onSubmitFeedback,
         )
     }
 
@@ -1388,5 +1487,194 @@ fun StarredMessagesScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsSectionHeader(title: String) {
+    val verde = LocalVerdeColors.current
+    Text(
+        text = title.uppercase(),
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = verde.accent,
+        modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 6.dp),
+    )
+}
+
+@Composable
+private fun SettingsGroupCard(
+    cardBg: Color,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 0.dp,
+        shadowElevation = if (verde.isDark) 0.dp else 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+private fun SettingsRowDivider() {
+    val verde = LocalVerdeColors.current
+    HorizontalDivider(
+        color = verde.divider.copy(alpha = 0.65f),
+        thickness = 0.5.dp,
+        modifier = Modifier.padding(start = 66.dp, end = 16.dp),
+    )
+}
+
+@Composable
+private fun SettingsNavRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    showChevron: Boolean = true,
+    trailingBadgeText: String? = null,
+    trailingBadgeTint: Color = iconTint,
+    solidBadge: Boolean = false,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    val verde = LocalVerdeColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = showChevron || trailingBadgeText != null, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(iconTint.copy(alpha = if (verde.isDark) 0.18f else 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = verde.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = verde.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (trailingBadgeText != null) {
+            Spacer(Modifier.width(8.dp))
+            Surface(
+                color = if (solidBadge) trailingBadgeTint else trailingBadgeTint.copy(alpha = 0.15f),
+                shape = CircleShape,
+            ) {
+                Text(
+                    text = trailingBadgeText,
+                    color = if (solidBadge) Color.White else trailingBadgeTint,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            }
+        }
+        if (showChevron) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Filled.ChevronRight,
+                contentDescription = null,
+                tint = verde.textSecondary.copy(alpha = 0.55f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    switchTestTag: String,
+) {
+    val verde = LocalVerdeColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(iconTint.copy(alpha = if (verde.isDark) 0.18f else 0.12f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = verde.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = verde.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = androidx.compose.material3.SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = verde.brandGreen,
+            ),
+            modifier = Modifier.testTag(switchTestTag),
+        )
     }
 }

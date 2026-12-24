@@ -16,7 +16,7 @@ enum class ChatType {
 }
 
 enum class MessageType {
-    TEXT, IMAGE, VIDEO, AUDIO, GIF, STICKER, POLL, LOCATION, DOCUMENT, SPLIT_BILL, SYSTEM;
+    TEXT, IMAGE, VIDEO, AUDIO, GIF, STICKER, POLL, LOCATION, DOCUMENT, SPLIT_BILL, SYSTEM, CALL;
 
     companion object {
         fun fromRaw(raw: String?): MessageType =
@@ -422,6 +422,49 @@ data class SavedSticker(
     val title: String = "",
     val isFavorite: Boolean = false,
     val lastUsedMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+const val VERDE_ADMIN_EMAIL = "romendraroy4@gmail.com"
+
+enum class FeedbackCategory(val label: String) {
+    BUG("Bug Report"),
+    FEATURE("Feature Request"),
+    FEEDBACK("Feedback"),
+    OTHER("Other");
+
+    companion object {
+        fun fromRaw(raw: String?): FeedbackCategory =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: FEEDBACK
+    }
+}
+
+enum class FeedbackStatus(val label: String) {
+    OPEN("Open"),
+    IN_REVIEW("In Review"),
+    RESOLVED("Resolved");
+
+    companion object {
+        fun fromRaw(raw: String?): FeedbackStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: OPEN
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FeedbackReport(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userEmail: String = "",
+    val category: String = FeedbackCategory.FEEDBACK.name,
+    val subject: String = "",
+    val message: String = "",
+    val status: String = FeedbackStatus.OPEN.name,
+    val adminNote: String? = null,
+    val appVersion: String = "",
+    val deviceInfo: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )

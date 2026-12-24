@@ -15,6 +15,14 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() &&
+             ('email' in request.auth.token) &&
+             request.auth.token.email is string &&
+             request.auth.token.email.lower() == 'romendraroy4@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -108,7 +116,7 @@ service cloud.firestore {
              data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
              isBoundedStringList(data.memberUids, 50) && data.memberUids.size() >= 1 &&
-             data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'GIF', 'STICKER', 'POLL', 'LOCATION', 'DOCUMENT', 'SPLIT_BILL', 'SYSTEM'] &&
+             data.messageType in ['TEXT', 'IMAGE', 'VIDEO', 'AUDIO', 'GIF', 'STICKER', 'POLL', 'LOCATION', 'DOCUMENT', 'SPLIT_BILL', 'SYSTEM', 'CALL'] &&
              data.text is string && data.text.size() <= 4000 &&
              (!('mediaData' in data) || (data.mediaData is string && data.mediaData.size() <= 900000)) &&
              (!('mediaChunkCount' in data) || (data.mediaChunkCount is int && data.mediaChunkCount >= 0 && data.mediaChunkCount <= 500)) &&
@@ -589,6 +597,44 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(sessionId) && isValidId(candidateId) && (request.auth.uid in existing().memberUids);
       }
+    }
+
+    // 8. User Feedback & Bug Reports (visible to author for their own reports & strictly to admin romendraroy4@gmail.com for all reports)
+    function isValidFeedbackReport(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+             (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 200)) &&
+             data.category in ['BUG', 'FEATURE', 'FEEDBACK', 'OTHER'] &&
+             data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 2000 &&
+             data.status in ['OPEN', 'IN_REVIEW', 'RESOLVED'] &&
+             (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 1000)) &&
+             (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 40)) &&
+             (!('deviceInfo' in data) || (data.deviceInfo is string && data.deviceInfo.size() <= 120)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /feedback_reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && resource != null && (
+                   isAdmin() || existing().userId == request.auth.uid
+                 );
+      allow list: if isSignedIn() && (
+                    isAdmin() || resource.data.userId == request.auth.uid
+                  );
+      allow create: if isSignedIn() && isValidId(reportId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       !('adminNote' in incoming()) &&
+                       incoming().keys().hasAll(['userId', 'userName', 'category', 'subject', 'message', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'userName', 'userEmail', 'category', 'subject', 'message', 'status', 'appVersion', 'deviceInfo', 'createdAt', 'updatedAt']) &&
+                       isValidFeedbackReport(incoming());
+      allow update: if isAdmin() && isValidId(reportId) &&
+                       isValidFeedbackReport(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(reportId);
     }
   }
 }

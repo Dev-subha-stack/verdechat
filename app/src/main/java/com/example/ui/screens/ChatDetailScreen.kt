@@ -1369,6 +1369,12 @@ fun ChatDetailScreen(
                                             moreReactionTarget = msg
                                             selectedMessageIds = emptySet()
                                         },
+                                        onForwardClick = {
+                                            showForwardTargets = listOf(msg)
+                                        },
+                                        onCallBack = { callType ->
+                                            onStartCall(callType)
+                                        },
                                         isSearchMatch = msg.id in searchMatchIdSet,
                                         isActiveSearchMatch = msg.id == activeSearchMatchId,
                                     )

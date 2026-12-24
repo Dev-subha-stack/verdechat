@@ -81,7 +81,7 @@ class MessageListenerService : Service() {
         serviceScope.launch {
             val enabled = runCatching {
                 PreferencesManager(applicationContext).backgroundNotificationsEnabled.first()
-            }.getOrDefault(true)
+            }.getOrDefault(false)
             val user = Firebase.auth.currentUser
             if (!enabled || user == null) {
                 stopListeners()
@@ -316,6 +316,8 @@ class MessageListenerService : Service() {
             }
             try {
                 appContext.stopService(intent)
+                val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(SERVICE_NOTIFICATION_ID)
             } catch (e: Exception) {
                 Log.w(TAG, "Error stopping MessageListenerService: ${e.message}")
             }

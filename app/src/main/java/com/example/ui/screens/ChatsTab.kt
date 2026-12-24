@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -1197,6 +1198,8 @@ internal fun SwipeableChatItem(
                             )
                         }
                         val isDeletedPreview = chat.lastMessageText == "This message was deleted"
+                        val isMissedCallPreview = MessageType.fromRaw(chat.lastMessageType) == MessageType.CALL &&
+                            chat.lastMessageText.startsWith("Missed", ignoreCase = true)
                         val previewIcon = when {
                             isDeletedPreview -> Icons.Filled.Block
                             MessageType.fromRaw(chat.lastMessageType) == MessageType.IMAGE -> Icons.Filled.Image
@@ -1205,13 +1208,14 @@ internal fun SwipeableChatItem(
                             MessageType.fromRaw(chat.lastMessageType) == MessageType.POLL -> Icons.Filled.Poll
                             MessageType.fromRaw(chat.lastMessageType) == MessageType.LOCATION -> Icons.Filled.LocationOn
                             MessageType.fromRaw(chat.lastMessageType) == MessageType.STICKER -> Icons.Filled.StickyNote2
+                            MessageType.fromRaw(chat.lastMessageType) == MessageType.CALL -> Icons.Filled.Call
                             else -> null
                         }
                         if (previewIcon != null) {
                             Icon(
                                 imageVector = previewIcon,
                                 contentDescription = null,
-                                tint = verde.textSecondary,
+                                tint = if (isMissedCallPreview) Color(0xFFE53935) else verde.textSecondary,
                                 modifier = Modifier
                                     .padding(end = 4.dp)
                                     .size(15.dp),

@@ -50,6 +50,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallMade
+import androidx.compose.material.icons.filled.CallMissed
+import androidx.compose.material.icons.filled.CallReceived
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CheckCircle
@@ -76,6 +80,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -161,6 +166,8 @@ fun WhatsAppMessageBubble(
     isSearchMatch: Boolean = false,
     isActiveSearchMatch: Boolean = false,
     currentUserDisplayName: String = "",
+    onForwardClick: () -> Unit = {},
+    onCallBack: (com.example.data.CallType) -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -277,6 +284,19 @@ fun WhatsAppMessageBubble(
             msgType == MessageType.VIDEO ||
             msgType == MessageType.AUDIO ||
             msgType == MessageType.DOCUMENT)
+    val showInlineForwardButton = !message.deletedForEveryone &&
+        !message.burnAfterRead &&
+        msgType != MessageType.SYSTEM &&
+        msgType != MessageType.CALL &&
+        (msgType == MessageType.IMAGE ||
+            msgType == MessageType.VIDEO ||
+            msgType == MessageType.GIF ||
+            msgType == MessageType.STICKER ||
+            msgType == MessageType.AUDIO ||
+            msgType == MessageType.DOCUMENT ||
+            msgType == MessageType.LOCATION ||
+            firstUrl != null ||
+            message.forwarded)
     val useInlineTextFooter = msgType == MessageType.TEXT &&
         firstUrl == null &&
         !message.deletedForEveryone &&
@@ -465,13 +485,22 @@ fun WhatsAppMessageBubble(
             }
 
             Row(
-                verticalAlignment = Alignment.Top,
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(if (isSelected) accent.copy(alpha = 0.15f) else Color.Transparent)
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
+                if (isMine && showInlineForwardButton) {
+                    InlineForwardButton(
+                        messageId = message.id,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onForwardClick()
+                        },
+                    )
+                }
                 if (!isMine && !isFramelessSticker) {
                     Canvas(modifier = Modifier.size(width = 7.dp, height = 10.dp)) {
                         val path = Path().apply {
@@ -1302,6 +1331,78 @@ fun WhatsAppMessageBubble(
                                     }
                                 }
 
+                                MessageType.CALL -> {
+                                    val cType = com.example.data.CallType.fromRaw(message.mediaMimeType)
+                                    val cDir = com.example.data.CallDirection.fromRaw(message.mediaFileName)
+                                    val isMissed = cDir == com.example.data.CallDirection.MISSED
+                                    val isVideo = cType == com.example.data.CallType.VIDEO
+                                    val callBadgeTint = if (isMissed) Color(0xFFE53935) else accent
+                                    val titleText = when {
+                                        isMissed && isVideo -> "Missed video call"
+                                        isMissed -> "Missed voice call"
+                                        isVideo -> "Video call"
+                                        else -> "Voice call"
+                                    }
+                                    val durSec = message.mediaDurationSec ?: 0L
+                                    val subtitleText = when {
+                                        isMissed -> "Tap to call back"
+                                        durSec > 0L -> {
+                                            val mins = durSec / 60L
+                                            val secs = durSec % 60L
+                                            if (mins > 0L) "$mins min ${secs} sec" else "$secs sec"
+                                        }
+                                        cDir == com.example.data.CallDirection.OUTGOING -> "No answer • Tap to call back"
+                                        else -> "Tap to call back"
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .widthIn(min = 210.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(verde.quotedBg.copy(alpha = 0.65f))
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onCallBack(cType)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                                            .testTag("call_bubble_${message.id}"),
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = callBadgeTint.copy(alpha = 0.16f),
+                                            modifier = Modifier.size(40.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = when {
+                                                        isMissed -> Icons.Filled.CallMissed
+                                                        isVideo -> Icons.Filled.Videocam
+                                                        isMine -> Icons.Filled.CallMade
+                                                        else -> Icons.Filled.CallReceived
+                                                    },
+                                                    contentDescription = titleText,
+                                                    tint = callBadgeTint,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = titleText,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isMissed) Color(0xFFE53935) else verde.textPrimary,
+                                            )
+                                            Text(
+                                                text = subtitleText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = verde.textSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+
                                 MessageType.SPLIT_BILL -> {
                                     val total = message.splitTotal ?: 0.0
                                     val count = message.memberUids.size.coerceAtLeast(1)
@@ -1555,6 +1656,15 @@ fun WhatsAppMessageBubble(
                         drawPath(path, color = bubbleColor)
                     }
                 }
+                if (!isMine && showInlineForwardButton) {
+                    InlineForwardButton(
+                        messageId = message.id,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onForwardClick()
+                        },
+                    )
+                }
             }
 
             // Overlapping Reactions Pill
@@ -1582,6 +1692,38 @@ fun WhatsAppMessageBubble(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineForwardButton(
+    messageId: String,
+    onClick: () -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .testTag("inline_forward_button_$messageId"),
+    ) {
+        Surface(
+            color = if (verde.isDark) Color(0xFF202C33).copy(alpha = 0.88f) else Color.Black.copy(alpha = 0.32f),
+            shape = CircleShape,
+            modifier = Modifier.size(30.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Forward,
+                    contentDescription = "Forward message",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }

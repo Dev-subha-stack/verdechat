@@ -1828,22 +1828,100 @@ class MessagingRepository(
         callType: CallType,
         direction: CallDirection,
         durationSeconds: Long,
+        postInChat: Boolean = (direction != CallDirection.INCOMING),
     ): Result<Unit> {
         val callId = "call_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         return try {
             val uid = requireUserId()
+            val safePeerUid = peerUid.ifBlank { uid }.take(128)
+            val safeDuration = durationSeconds.coerceIn(0L, 86400L)
             val path = "users/$uid/calls/$callId"
             val payload = mapOf(
                 "userId" to uid,
-                "peerUid" to peerUid.ifBlank { uid }.take(128),
+                "peerUid" to safePeerUid,
                 "peerName" to peerName.ifBlank { "Contact" }.take(80),
                 "peerPhotoUrl" to peerPhotoUrl?.take(245_000),
                 "callType" to callType.name,
                 "direction" to direction.name,
-                "durationSeconds" to durationSeconds.coerceIn(0L, 86400L),
+                "durationSeconds" to safeDuration,
                 "createdAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
             db.document(path).set(payload).await()
+
+            // Also add a WhatsApp-style call log bubble inside the direct chat thread
+            if (postInChat && safePeerUid != uid) {
+                try {
+                    val myChats = db.collection("chats")
+                        .whereArrayContains("memberUids", uid)
+                        .get()
+                        .await()
+                    val directChatDoc = myChats.documents.firstOrNull { doc ->
+                        @Suppress("UNCHECKED_CAST")
+                        val members = doc.get("memberUids") as? List<String> ?: emptyList()
+                        doc.getString("chatType") == ChatType.DIRECT.name &&
+                            members.size == 2 && safePeerUid in members
+                    }
+                    if (directChatDoc != null) {
+                        val chatId = directChatDoc.id
+                        @Suppress("UNCHECKED_CAST")
+                        val members = (directChatDoc.get("memberUids") as? List<String> ?: listOf(uid, safePeerUid)).distinct().take(50)
+                        val senderName = auth.currentUser?.displayName?.takeIf { it.isNotBlank() }
+                            ?: (directChatDoc.get("memberNames") as? Map<*, *>)?.get(uid) as? String
+                            ?: "You"
+                        val kindLabel = if (callType == CallType.VIDEO) "Video call" else "Voice call"
+                        val summaryText = when {
+                            direction == CallDirection.MISSED -> "Missed ${kindLabel.lowercase()}"
+                            safeDuration > 0L -> {
+                                val mins = safeDuration / 60L
+                                val secs = safeDuration % 60L
+                                val durText = if (mins > 0L) "${mins}m ${secs}s" else "${secs}s"
+                                "$kindLabel • $durText"
+                            }
+                            direction == CallDirection.OUTGOING -> "$kindLabel • No answer"
+                            else -> kindLabel
+                        }
+                        val msgId = "m_call_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+                        val msgPayload = mapOf(
+                            "chatId" to chatId,
+                            "senderId" to uid,
+                            "senderName" to senderName.take(80),
+                            "memberUids" to members,
+                            "messageType" to MessageType.CALL.name,
+                            "text" to summaryText.take(200),
+                            "mediaDurationSec" to safeDuration.coerceAtMost(3600L),
+                            "mediaMimeType" to callType.name,
+                            "mediaFileName" to direction.name,
+                            "reactions" to emptyMap<String, String>(),
+                            "starredBy" to emptyList<String>(),
+                            "readBy" to listOf(uid),
+                            "forwarded" to false,
+                            "edited" to false,
+                            "deletedForEveryone" to false,
+                            "deletedForUids" to emptyList<String>(),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                        db.collection("chats").document(chatId)
+                            .collection("messages").document(msgId)
+                            .set(msgPayload)
+                            .await()
+                        db.collection("chats").document(chatId).update(
+                            mapOf(
+                                "lastMessageText" to summaryText.take(500),
+                                "lastMessageType" to MessageType.CALL.name,
+                                "lastMessageSenderId" to uid,
+                                "lastMessageSenderName" to senderName.take(80),
+                                "lastMessageReadBy" to listOf(uid),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
+                        ).await()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("MessagingRepository", "Could not write in-chat call bubble", e)
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2411,6 +2489,136 @@ class MessagingRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun isCurrentUserAdmin(): Boolean {
+        val user = auth.currentUser ?: return false
+        return user.email?.equals(VERDE_ADMIN_EMAIL, ignoreCase = true) == true && user.isEmailVerified
+    }
+
+    fun observeMyFeedbackReports(uid: String): Flow<List<FeedbackReport>> = flow {
+        val current = requireUserId()
+        check(current == uid) { "Cross-user feedback query forbidden" }
+        val path = "feedback_reports"
+        emitAll(
+            db.collection("feedback_reports")
+                .whereEqualTo("userId", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(FeedbackReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .distinctUntilChanged()
+                .wrapFirestoreFlow(path)
+        )
+    }
+
+    fun observeAllFeedbackReportsForAdmin(): Flow<List<FeedbackReport>> = flow {
+        requireUserId()
+        if (!isCurrentUserAdmin()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "feedback_reports"
+        emitAll(
+            db.collection("feedback_reports")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(FeedbackReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .distinctUntilChanged()
+                .wrapFirestoreFlow(path)
+        )
+    }
+
+    suspend fun submitFeedbackReport(
+        category: FeedbackCategory,
+        subject: String,
+        message: String,
+        userName: String,
+        appVersion: String,
+        deviceInfo: String,
+    ): Result<Unit> {
+        val reportId = "fb_${UUID.randomUUID().toString().replace("-", "").take(18)}"
+        val path = "feedback_reports/$reportId"
+        return try {
+            val uid = requireUserId()
+            val user = auth.currentUser
+            val cleanSubject = subject.trim().take(120)
+            val cleanMessage = message.trim().take(2000)
+            require(cleanSubject.isNotEmpty()) { "Please enter a brief subject." }
+            require(cleanMessage.isNotEmpty()) { "Please describe your feedback or bug report." }
+            val cleanName = userName.trim().ifBlank {
+                user?.displayName?.takeIf { it.isNotBlank() } ?: "VerdeChat User"
+            }.take(80)
+            val payload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "userName" to cleanName,
+                "category" to category.name,
+                "subject" to cleanSubject,
+                "message" to cleanMessage,
+                "status" to FeedbackStatus.OPEN.name,
+                "appVersion" to appVersion.trim().take(40),
+                "deviceInfo" to deviceInfo.trim().take(120),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            user?.email?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                payload["userEmail"] = it.take(200)
+            }
+            db.document(path).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFeedbackReportStatus(
+        reportId: String,
+        status: FeedbackStatus,
+        adminNote: String?,
+    ): Result<Unit> {
+        val path = "feedback_reports/$reportId"
+        return try {
+            requireUserId()
+            check(isCurrentUserAdmin()) { "Admin access required." }
+            val updates = mutableMapOf<String, Any>(
+                "status" to status.name,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            val cleanNote = adminNote?.trim().orEmpty().take(1000)
+            if (cleanNote.isNotEmpty()) {
+                updates["adminNote"] = cleanNote
+            } else {
+                updates["adminNote"] = FieldValue.delete()
+            }
+            db.document(path).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteFeedbackReport(reportId: String): Result<Unit> {
+        val path = "feedback_reports/$reportId"
+        return try {
+            requireUserId()
+            check(isCurrentUserAdmin()) { "Admin access required." }
+            db.document(path).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

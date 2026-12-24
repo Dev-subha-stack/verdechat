@@ -16,6 +16,9 @@ import com.example.data.ChatThread
 import com.example.data.ChatType
 import com.example.data.Community
 import com.example.data.CustomChatList
+import com.example.data.FeedbackCategory
+import com.example.data.FeedbackReport
+import com.example.data.FeedbackStatus
 import com.example.data.IceCandidateRecord
 import com.example.data.MediaHelper
 import com.example.data.MessageNotificationState
@@ -102,6 +105,36 @@ class MessagingViewModel(
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
                 initialValue = emptyList(),
             )
+
+    val isAdmin: Boolean = repository.isCurrentUserAdmin()
+
+    val myFeedbackReports: StateFlow<List<FeedbackReport>> =
+        repository.observeMyFeedbackReports(currentUserId)
+            .catch { error ->
+                Log.w(TAG, "myFeedbackReports stream error", error)
+                emit(emptyList())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    val adminFeedbackReports: StateFlow<List<FeedbackReport>> =
+        if (isAdmin) {
+            repository.observeAllFeedbackReportsForAdmin()
+                .catch { error ->
+                    Log.w(TAG, "adminFeedbackReports stream error", error)
+                    emit(emptyList())
+                }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                    initialValue = emptyList(),
+                )
+        } else {
+            MutableStateFlow(emptyList<FeedbackReport>()).asStateFlow()
+        }
 
     private val dispatchingScheduledIds = mutableSetOf<String>()
 
@@ -1349,6 +1382,55 @@ class MessagingViewModel(
                     )
                 }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not update profile photo") }
+        }
+    }
+
+    fun submitFeedback(
+        category: FeedbackCategory,
+        subject: String,
+        message: String,
+        appVersion: String,
+        deviceInfo: String,
+        onFinished: (Boolean, String?) -> Unit = { _, _ -> },
+    ) {
+        viewModelScope.launch {
+            repository.submitFeedbackReport(
+                category = category,
+                subject = subject,
+                message = message,
+                userName = currentDisplayName(),
+                appVersion = appVersion,
+                deviceInfo = deviceInfo,
+            ).onSuccess {
+                _events.tryEmit("Thanks! Your ${category.label.lowercase()} was sent.")
+                onFinished(true, null)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Failed to send feedback"
+                _events.tryEmit(msg)
+                onFinished(false, msg)
+            }
+        }
+    }
+
+    fun updateFeedbackStatus(
+        reportId: String,
+        status: FeedbackStatus,
+        adminNote: String?,
+    ) {
+        viewModelScope.launch {
+            repository.updateFeedbackReportStatus(reportId, status, adminNote)
+                .onSuccess {
+                    _events.tryEmit("Report marked ${status.label}")
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not update report") }
+        }
+    }
+
+    fun deleteFeedbackReport(reportId: String) {
+        viewModelScope.launch {
+            repository.deleteFeedbackReport(reportId)
+                .onSuccess { _events.tryEmit("Report deleted") }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not delete report") }
         }
     }
 
