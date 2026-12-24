@@ -171,7 +171,7 @@ fun GifPickerSheet(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = if (klipyReady) "Powered by KLIPY • Tap to send" else "Pick from device or connect KLIPY",
+                        text = if (klipyReady) "Tap a GIF to send" else "Share animated GIFs from your device",
                         style = MaterialTheme.typography.bodySmall,
                         color = verde.textSecondary,
                     )
@@ -222,7 +222,7 @@ fun GifPickerSheet(
                         Box(modifier = Modifier.weight(1f)) {
                             if (searchQuery.isEmpty()) {
                                 Text(
-                                    text = "Search KLIPY GIFs...",
+                                    text = "Search GIFs...",
                                     color = verde.textSecondary,
                                     fontSize = 15.sp,
                                 )
@@ -329,27 +329,19 @@ fun GifPickerSheet(
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),
                                         )
-                                        Surface(
-                                            color = Color.Black.copy(alpha = 0.55f),
-                                            shape = RoundedCornerShape(4.dp),
-                                            modifier = Modifier
-                                                .align(Alignment.BottomStart)
-                                                .padding(4.dp),
-                                        ) {
-                                            Text(
-                                                text = "GIF",
-                                                color = Color.White,
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                            )
-                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                Text(
+                    text = "Powered by KLIPY",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = verde.textSecondary.copy(alpha = 0.7f),
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             } else {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -357,18 +349,18 @@ fun GifPickerSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            text = "Online GIF search needs a KLIPY key",
+                            text = "Online GIF search isn't enabled",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            text = "Add your KLIPY_API_KEY in the AI Studio Secrets panel to browse trending GIFs directly in the app. You can still pick and send GIFs from your device right now.",
+                            text = "Choose any GIF from your device above, or insert GIFs directly from your keyboard.",
                             style = MaterialTheme.typography.bodySmall,
                             color = verde.textSecondary,
                             textAlign = TextAlign.Center,

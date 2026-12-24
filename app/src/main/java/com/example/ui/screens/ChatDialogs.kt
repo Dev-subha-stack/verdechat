@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GifBox
 import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -135,6 +136,7 @@ fun AttachmentPickerSheet(
     onRecordVideo: () -> Unit = {},
     onQuickVoiceNote: () -> Unit,
     onPickAudioFile: () -> Unit = {},
+    onOpenGif: () -> Unit = {},
     onOpenPoll: () -> Unit,
     onOpenLocation: () -> Unit,
     onOpenDocument: () -> Unit,
@@ -246,16 +248,7 @@ fun AttachmentPickerSheet(
                 ) {
                     Row(modifier = Modifier.fillMaxWidth()) {
                         AttachmentTile(
-                            label = "Document",
-                            icon = Icons.Filled.Description,
-                            color = AttachDocumentColor,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            onDismiss()
-                            onOpenDocument()
-                        }
-                        AttachmentTile(
-                            label = "Photo",
+                            label = "Gallery",
                             icon = Icons.Filled.Image,
                             color = AttachGalleryColor,
                             modifier = Modifier.weight(1f),
@@ -273,17 +266,6 @@ fun AttachmentPickerSheet(
                             onOpenCamera()
                         }
                         AttachmentTile(
-                            label = "Video",
-                            icon = Icons.Filled.Videocam,
-                            color = Color(0xFFEC4899),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            onDismiss()
-                            onPickVideo()
-                        }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        AttachmentTile(
                             label = "Record",
                             icon = Icons.Filled.VideoCameraBack,
                             color = Color(0xFFF43F5E),
@@ -292,6 +274,17 @@ fun AttachmentPickerSheet(
                             onDismiss()
                             onRecordVideo()
                         }
+                        AttachmentTile(
+                            label = "Document",
+                            icon = Icons.Filled.Description,
+                            color = AttachDocumentColor,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            onDismiss()
+                            onOpenDocument()
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth()) {
                         AttachmentTile(
                             label = "Audio",
                             icon = Icons.Filled.AudioFile,
@@ -318,6 +311,15 @@ fun AttachmentPickerSheet(
                         ) {
                             onDismiss()
                             onOpenPoll()
+                        }
+                        AttachmentTile(
+                            label = "GIF",
+                            icon = Icons.Filled.GifBox,
+                            color = Color(0xFF0EA5E9),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            onDismiss()
+                            onOpenGif()
                         }
                     }
                 }

@@ -21,9 +21,12 @@ import com.example.data.FeedbackReport
 import com.example.data.FeedbackStatus
 import com.example.data.IceCandidateRecord
 import com.example.data.MediaHelper
+import com.example.data.MediaPreviewDraft
+import com.example.data.MediaUploadStatus
 import com.example.data.MessageNotificationState
 import com.example.data.MessageSearchHit
 import com.example.data.MessageType
+import com.example.data.PendingMediaUpload
 import com.example.data.SavedSticker
 import com.example.data.MessagingRepository
 import com.example.data.NotificationHelper
@@ -38,6 +41,7 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -146,6 +150,12 @@ class MessagingViewModel(
 
     private val _downloadingProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
     val downloadingProgress: StateFlow<Map<String, Float>> = _downloadingProgress.asStateFlow()
+
+    private val _pendingUploads = MutableStateFlow<List<PendingMediaUpload>>(emptyList())
+    val pendingUploads: StateFlow<List<PendingMediaUpload>> = _pendingUploads.asStateFlow()
+
+    private val uploadJobs = mutableMapOf<String, Job>()
+    private val uploadChatThreads = mutableMapOf<String, ChatThread>()
 
     private val dismissedCallIds = mutableSetOf<String>()
     private var activeCallSessionId: String? = null
@@ -826,6 +836,7 @@ class MessagingViewModel(
         durationSec: Long? = null,
         waveform: List<Long>? = null,
         replyTo: ChatMessage? = null,
+        isHd: Boolean = false,
         onUploaded: (String) -> Unit = {},
         onProgress: (Float) -> Unit = {},
         onFinished: (Boolean, String?) -> Unit = { _, _ -> },
@@ -842,6 +853,7 @@ class MessagingViewModel(
                 replyTo = replyTo,
                 mediaDurationSec = durationSec,
                 waveform = waveform,
+                isHd = isHd,
                 onProgress = onProgress,
             ).onSuccess { msgId ->
                 onUploaded(msgId)
@@ -851,6 +863,183 @@ class MessagingViewModel(
                 _events.tryEmit(msg)
                 onFinished(false, msg)
             }
+        }
+    }
+
+    /**
+     * Enqueues one or more photos/videos immediately as optimistic chat bubbles and uploads
+     * them sequentially in the background (viewModelScope) so switching chats never interrupts them.
+     */
+    fun enqueueMediaUploads(
+        context: Context,
+        chat: ChatThread,
+        items: List<MediaPreviewDraft>,
+        isHd: Boolean,
+        replyTo: ChatMessage? = null,
+        onUploaded: (String) -> Unit = {},
+    ) {
+        if (items.isEmpty()) return
+        typingStateByChat[chat.id] = false
+        val appCtx = context.applicationContext
+        val newUploads = items.mapIndexed { idx, draft ->
+            val type = if (draft.isVideo) MessageType.VIDEO else MessageType.IMAGE
+            val sizeBytes = MediaHelper.getFileSizeBytes(appCtx, draft.uri)
+            val fallbackName = if (draft.isVideo) "Video" else "Photo"
+            PendingMediaUpload(
+                id = "pending_${System.currentTimeMillis()}_${idx}_${draft.id.take(8)}",
+                chatId = chat.id,
+                uri = draft.uri,
+                messageType = type,
+                caption = draft.caption.trim(),
+                displayName = fallbackName,
+                sizeBytes = sizeBytes,
+                replyTo = if (idx == 0) replyTo else null,
+                isHd = isHd,
+                progress = 0.04f,
+                status = MediaUploadStatus.UPLOADING,
+            )
+        }
+        newUploads.forEach { uploadChatThreads[it.id] = chat }
+        _pendingUploads.value = _pendingUploads.value + newUploads
+        newUploads.forEach { upload -> startUploadJob(appCtx, chat, upload, onUploaded) }
+    }
+
+    fun enqueueSingleMediaUpload(
+        context: Context,
+        chat: ChatThread,
+        uri: android.net.Uri,
+        messageType: MessageType,
+        caption: String = "",
+        durationSec: Long? = null,
+        waveform: List<Long>? = null,
+        replyTo: ChatMessage? = null,
+        isHd: Boolean = false,
+        onUploaded: (String) -> Unit = {},
+    ) {
+        typingStateByChat[chat.id] = false
+        val appCtx = context.applicationContext
+        val sizeBytes = MediaHelper.getFileSizeBytes(appCtx, uri)
+        val upload = PendingMediaUpload(
+            id = "pending_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}",
+            chatId = chat.id,
+            uri = uri,
+            messageType = messageType,
+            caption = caption.trim(),
+            displayName = when (messageType) {
+                MessageType.AUDIO -> "Audio"
+                MessageType.DOCUMENT -> "File"
+                MessageType.VIDEO -> "Video"
+                else -> "Photo"
+            },
+            sizeBytes = sizeBytes,
+            durationSec = durationSec,
+            waveform = waveform,
+            replyTo = replyTo,
+            isHd = isHd,
+            progress = 0.04f,
+            status = MediaUploadStatus.UPLOADING,
+        )
+        uploadChatThreads[upload.id] = chat
+        _pendingUploads.value = _pendingUploads.value + upload
+        viewModelScope.launch {
+            val meta = MediaHelper.readUriMetadata(appCtx, uri, messageType)
+            updatePendingUpload(upload.id) {
+                it.copy(
+                    displayName = meta.displayName,
+                    sizeBytes = if (meta.sizeBytes > 0L) meta.sizeBytes else it.sizeBytes,
+                    durationSec = it.durationSec ?: meta.durationSec,
+                )
+            }
+        }
+        startUploadJob(appCtx, chat, upload, onUploaded)
+    }
+
+    private fun startUploadJob(
+        appCtx: Context,
+        chat: ChatThread,
+        upload: PendingMediaUpload,
+        onUploaded: (String) -> Unit,
+    ) {
+        uploadJobs[upload.id]?.cancel()
+        val job = viewModelScope.launch {
+            repository.sendChunkedMediaMessage(
+                context = appCtx,
+                chat = chat,
+                senderName = currentDisplayName(),
+                messageType = upload.messageType,
+                text = upload.caption,
+                sourceUri = upload.uri,
+                replyTo = upload.replyTo,
+                mediaDurationSec = upload.durationSec,
+                waveform = upload.waveform,
+                isHd = upload.isHd,
+                onProgress = { pct ->
+                    updatePendingUpload(upload.id) {
+                        it.copy(progress = pct.coerceIn(0.04f, 0.99f))
+                    }
+                },
+            ).onSuccess { msgId ->
+                onUploaded(msgId)
+                updatePendingUpload(upload.id) {
+                    it.copy(progress = 1f, committedMessageId = msgId)
+                }
+                // Brief handoff delay lets Firestore local snapshot insert the real bubble seamlessly
+                delay(280L)
+                _pendingUploads.value = _pendingUploads.value.filterNot { it.id == upload.id }
+                uploadJobs.remove(upload.id)
+                uploadChatThreads.remove(upload.id)
+                if (activeOpenChatId != chat.id) {
+                    val label = when (upload.messageType) {
+                        MessageType.VIDEO -> "Video sent"
+                        MessageType.AUDIO -> "Audio sent"
+                        MessageType.DOCUMENT -> "File sent"
+                        else -> "Photo sent"
+                    }
+                    _events.tryEmit("$label to ${chat.resolveDisplayName(currentUserId)}")
+                }
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                val msg = err.localizedMessage ?: "Upload failed"
+                updatePendingUpload(upload.id) {
+                    it.copy(
+                        status = MediaUploadStatus.FAILED,
+                        errorMessage = msg,
+                    )
+                }
+                uploadJobs.remove(upload.id)
+                _events.tryEmit(msg)
+            }
+        }
+        uploadJobs[upload.id] = job
+    }
+
+    fun cancelPendingUpload(uploadId: String) {
+        uploadJobs.remove(uploadId)?.cancel()
+        uploadChatThreads.remove(uploadId)
+        _pendingUploads.value = _pendingUploads.value.filterNot { it.id == uploadId }
+    }
+
+    fun retryPendingUpload(
+        context: Context,
+        uploadId: String,
+        onUploaded: (String) -> Unit = {},
+    ) {
+        val target = _pendingUploads.value.firstOrNull { it.id == uploadId } ?: return
+        val chat = uploadChatThreads[uploadId]
+            ?: (chats.value as? UiState.Success)?.data?.firstOrNull { it.id == target.chatId }
+            ?: return
+        val reset = target.copy(
+            status = MediaUploadStatus.UPLOADING,
+            progress = 0.04f,
+            errorMessage = null,
+        )
+        updatePendingUpload(uploadId) { reset }
+        startUploadJob(context.applicationContext, chat, reset, onUploaded)
+    }
+
+    private fun updatePendingUpload(uploadId: String, transform: (PendingMediaUpload) -> PendingMediaUpload) {
+        _pendingUploads.value = _pendingUploads.value.map { item ->
+            if (item.id == uploadId) transform(item) else item
         }
     }
 

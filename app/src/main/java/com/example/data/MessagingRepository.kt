@@ -642,6 +642,7 @@ class MessagingRepository(
         replyTo: ChatMessage? = null,
         mediaDurationSec: Long? = null,
         waveform: List<Long>? = null,
+        isHd: Boolean = false,
         onProgress: (Float) -> Unit = {},
     ): Result<String> = withContext(Dispatchers.IO) {
         val msgId = "m_${UUID.randomUUID().toString().replace("-", "").take(18)}"
@@ -659,15 +660,31 @@ class MessagingRepository(
             }.take(4000)
 
             onProgress(0.04f)
-            val localFile = MediaHelper.copyUriToLocalCache(
-                context = context,
-                uri = sourceUri,
-                messageId = msgId,
-                type = messageType,
-                fileName = effectiveFileName,
-                mimeType = effectiveMime,
-            ) ?: return@withContext Result.failure(IllegalStateException("Could not read selected file."))
+            val localFile = if (messageType == MessageType.IMAGE) {
+                MediaHelper.compressImageForUpload(
+                    context = context,
+                    uri = sourceUri,
+                    isHd = isHd,
+                    messageId = msgId,
+                    fileName = effectiveFileName,
+                    mimeType = effectiveMime,
+                )
+            } else {
+                MediaHelper.copyUriToLocalCache(
+                    context = context,
+                    uri = sourceUri,
+                    messageId = msgId,
+                    type = messageType,
+                    fileName = effectiveFileName,
+                    mimeType = effectiveMime,
+                )
+            } ?: return@withContext Result.failure(IllegalStateException("Could not read selected file."))
 
+            val finalMime = if (messageType == MessageType.IMAGE && localFile.name.endsWith(".jpg", ignoreCase = true)) {
+                "image/jpeg"
+            } else {
+                effectiveMime
+            }
             val fileSizeBytes = localFile.length()
             val members = chat.memberUids.distinct().take(50)
             val hasRemoteRecipients = members.any { it != uid }
@@ -743,7 +760,7 @@ class MessagingRepository(
                 "text" to cleanText,
                 "mediaChunkCount" to chunkCount,
                 "mediaSizeBytes" to fileSizeBytes,
-                "mediaMimeType" to effectiveMime,
+                "mediaMimeType" to finalMime,
                 "mediaFileName" to effectiveFileName,
                 "mediaDownloadedBy" to listOf(uid),
                 "mediaPurged" to !hasRemoteRecipients,

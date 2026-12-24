@@ -358,7 +358,7 @@ fun StickerDrawerPanel(
                                     Box(modifier = Modifier.weight(1f)) {
                                         if (searchQuery.isEmpty()) {
                                             Text(
-                                                text = "Search KLIPY stickers...",
+                                                text = "Search stickers...",
                                                 color = verde.textSecondary,
                                                 fontSize = 14.sp,
                                             )
@@ -534,7 +534,7 @@ fun StickerDrawerPanel(
                             )
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = "Connect KLIPY for live stickers",
+                                text = "Send stickers from your device",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 textAlign = TextAlign.Center,
@@ -542,7 +542,7 @@ fun StickerDrawerPanel(
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Add your KLIPY_API_KEY in the AI Studio Secrets panel to browse and search trending stickers. You can also send stickers right from your device now.",
+                                text = "Pick an image or animated sticker saved on your phone, or insert stickers right from your keyboard.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = verde.textSecondary,
                                 textAlign = TextAlign.Center,

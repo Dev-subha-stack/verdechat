@@ -169,7 +169,7 @@ fun VerdeChatRoot(
     val appLockEnabled by prefs.appLockEnabled.collectAsStateWithLifecycle(initialValue = false)
     val appLockPinHash by prefs.appLockPinHash.collectAsStateWithLifecycle(initialValue = null)
     val appLockUseBiometric by prefs.appLockUseBiometric.collectAsStateWithLifecycle(initialValue = false)
-    val backgroundNotificationsEnabled by prefs.backgroundNotificationsEnabled.collectAsStateWithLifecycle(initialValue = false)
+    val backgroundNotificationsEnabled by prefs.backgroundNotificationsEnabled.collectAsStateWithLifecycle(initialValue = true)
     val downloadedMediaIds by prefs.downloadedMediaIds.collectAsStateWithLifecycle(initialValue = emptySet())
     val chatWallpapers by prefs.chatWallpapers.collectAsStateWithLifecycle(initialValue = emptyMap())
     val lockedChatIds by prefs.lockedChatIds.collectAsStateWithLifecycle(initialValue = emptySet())
@@ -1357,6 +1357,7 @@ private fun ChatDetailHost(
     val messagesState by vm.messagesForChat(chat.id).collectAsStateWithLifecycle()
     val scheduledMessages by vm.scheduledMessages.collectAsStateWithLifecycle()
     val savedStickers by vm.savedStickers.collectAsStateWithLifecycle()
+    val pendingUploads by vm.pendingUploads.collectAsStateWithLifecycle()
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -1389,6 +1390,7 @@ private fun ChatDetailHost(
         hasChatWallpaperOverride = !chatWallpaperOverride.isNullOrBlank(),
         downloadedMediaIds = downloadedMediaIds,
         downloadingProgress = downloadingProgress,
+        pendingUploads = pendingUploads,
         readReceiptsEnabled = readReceipts,
         showBackButton = showBackButton,
         onBack = onBack,
@@ -1422,6 +1424,39 @@ private fun ChatDetailHost(
                 onProgress = onProg,
                 onFinished = onDone,
             )
+        },
+        onEnqueueMediaUploads = { drafts, isHd, reply ->
+            vm.enqueueMediaUploads(
+                context = context,
+                chat = chat,
+                items = drafts,
+                isHd = isHd,
+                replyTo = reply,
+                onUploaded = { uploadedMsgId ->
+                    scope.launch { prefs.markMediaDownloaded(uploadedMsgId) }
+                },
+            )
+        },
+        onEnqueueSingleMediaUpload = { uri, type, caption, dur, wave, reply ->
+            vm.enqueueSingleMediaUpload(
+                context = context,
+                chat = chat,
+                uri = uri,
+                messageType = type,
+                caption = caption,
+                durationSec = dur,
+                waveform = wave,
+                replyTo = reply,
+                onUploaded = { uploadedMsgId ->
+                    scope.launch { prefs.markMediaDownloaded(uploadedMsgId) }
+                },
+            )
+        },
+        onCancelPendingUpload = { uploadId -> vm.cancelPendingUpload(uploadId) },
+        onRetryPendingUpload = { uploadId ->
+            vm.retryPendingUpload(context, uploadId) { uploadedMsgId ->
+                scope.launch { prefs.markMediaDownloaded(uploadedMsgId) }
+            }
         },
         onDownloadMedia = { mediaMsg ->
             vm.downloadMedia(context, mediaMsg) { downloadedId ->

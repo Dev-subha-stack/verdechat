@@ -767,7 +767,11 @@ fun WhatsAppMessageBubble(
                                                     .height(190.dp)
                                             )
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(if (isSticker) Color.Transparent else Color(0xFF0E181F))
+                                            .background(
+                                                if (isSticker) Color.Transparent
+                                                else if (verde.isDark) Color(0xFF0E181F)
+                                                else Color(0xFFE9EDEF)
+                                            )
                                             .testTag(if (isSticker) "sticker_bubble_${message.id}" else "gif_bubble_${message.id}"),
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -778,23 +782,6 @@ fun WhatsAppMessageBubble(
                                             isSticker = isSticker,
                                             modifier = Modifier.fillMaxSize(),
                                         )
-                                        if (!isSticker) {
-                                            Surface(
-                                                color = Color.Black.copy(alpha = 0.62f),
-                                                shape = RoundedCornerShape(6.dp),
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomStart)
-                                                    .padding(8.dp),
-                                            ) {
-                                                Text(
-                                                    text = "GIF",
-                                                    color = Color.White,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                        }
                                     }
                                     if (message.text.isNotBlank()) {
                                         Spacer(Modifier.height(6.dp))
@@ -912,26 +899,42 @@ fun WhatsAppMessageBubble(
                                     }
                                     val timeText = "${shownSecs / 60L}:${(shownSecs % 60L).toString().padStart(2, '0')}"
 
+                                    val isUploadedAudioFile = !message.mediaFileName.isNullOrBlank() &&
+                                        !message.text.equals("Voice message", ignoreCase = true)
+                                    val audioBadgeColor = if (isUploadedAudioFile) Color(0xFFF97316) else accent
+
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(vertical = 2.dp),
                                     ) {
-                                        Surface(
-                                            color = accent.copy(alpha = 0.14f),
-                                            shape = CircleShape,
-                                            modifier = Modifier.size(44.dp),
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
                                         ) {
-                                            IconButton(
-                                                onClick = onToggleAudioPlay,
-                                                modifier = Modifier.testTag("audio_play_toggle_${message.id}"),
+                                            Surface(
+                                                color = if (isUploadedAudioFile) audioBadgeColor else audioBadgeColor.copy(alpha = 0.14f),
+                                                shape = CircleShape,
+                                                modifier = Modifier.size(44.dp),
                                             ) {
-                                                Icon(
-                                                    imageVector = if (isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                                    contentDescription = if (isPlayingAudio) "Pause voice note" else "Play voice note",
-                                                    tint = accent,
-                                                    modifier = Modifier.size(26.dp),
+                                                IconButton(
+                                                    onClick = onToggleAudioPlay,
+                                                    modifier = Modifier.testTag("audio_play_toggle_${message.id}"),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                        contentDescription = if (isPlayingAudio) "Pause audio" else "Play audio",
+                                                        tint = if (isUploadedAudioFile) Color.White else audioBadgeColor,
+                                                        modifier = Modifier.size(26.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (isUploadedAudioFile) {
+                                                Text(
+                                                    text = timeText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = verde.textSecondary,
+                                                    fontSize = 10.sp,
                                                 )
                                             }
                                         }
@@ -999,20 +1002,23 @@ fun WhatsAppMessageBubble(
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 Text(
-                                                    text = timeText,
+                                                    text = if (isUploadedAudioFile) message.mediaFileName.orEmpty() else timeText,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = if (isPlayingAudio) accent else verde.textSecondary,
-                                                    fontWeight = if (isPlayingAudio) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (isPlayingAudio && !isUploadedAudioFile) accent else verde.textSecondary,
+                                                    fontWeight = if (isPlayingAudio && !isUploadedAudioFile) FontWeight.SemiBold else FontWeight.Normal,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
                                                 )
                                                 Text(
                                                     text = "${audioSpeed}x",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (isPlayingAudio) Color.White else accent,
+                                                    color = if (isPlayingAudio) Color.White else audioBadgeColor,
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(8.dp))
                                                         .background(
-                                                            if (isPlayingAudio) accent else accent.copy(alpha = 0.14f)
+                                                            if (isPlayingAudio) audioBadgeColor else audioBadgeColor.copy(alpha = 0.14f)
                                                         )
                                                         .clickable {
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1349,9 +1355,14 @@ fun WhatsAppMessageBubble(
                                         durSec > 0L -> {
                                             val mins = durSec / 60L
                                             val secs = durSec % 60L
-                                            if (mins > 0L) "$mins min ${secs} sec" else "$secs sec"
+                                            when {
+                                                mins >= 2L && secs == 0L -> "$mins mins"
+                                                mins == 1L && secs == 0L -> "1 min"
+                                                mins > 0L -> "$mins min $secs sec"
+                                                else -> "$secs sec"
+                                            }
                                         }
-                                        cDir == com.example.data.CallDirection.OUTGOING -> "No answer • Tap to call back"
+                                        cDir == com.example.data.CallDirection.OUTGOING -> "No answer"
                                         else -> "Tap to call back"
                                     }
                                     Row(
@@ -1713,16 +1724,16 @@ private fun InlineForwardButton(
             .testTag("inline_forward_button_$messageId"),
     ) {
         Surface(
-            color = if (verde.isDark) Color(0xFF202C33).copy(alpha = 0.88f) else Color.Black.copy(alpha = 0.32f),
+            color = if (verde.isDark) Color(0xFF1F2C34).copy(alpha = 0.94f) else Color.Black.copy(alpha = 0.36f),
             shape = CircleShape,
-            modifier = Modifier.size(30.dp),
+            modifier = Modifier.size(32.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.Forward,
                     contentDescription = "Forward message",
                     tint = Color.White,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(17.dp),
                 )
             }
         }

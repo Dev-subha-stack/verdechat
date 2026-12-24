@@ -81,7 +81,7 @@ class MessageListenerService : Service() {
         serviceScope.launch {
             val enabled = runCatching {
                 PreferencesManager(applicationContext).backgroundNotificationsEnabled.first()
-            }.getOrDefault(false)
+            }.getOrDefault(true)
             val user = Firebase.auth.currentUser
             if (!enabled || user == null) {
                 stopListeners()

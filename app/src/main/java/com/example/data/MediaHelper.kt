@@ -1107,6 +1107,228 @@ object MediaHelper {
         }
     }
 
+    fun isVideoUri(context: Context, uri: Uri): Boolean {
+        val mime = try {
+            context.contentResolver.getType(uri)?.lowercase(Locale.US)
+        } catch (_: Exception) {
+            null
+        }
+        if (mime != null) {
+            if (mime.startsWith("video/")) return true
+            if (mime.startsWith("image/")) return false
+        }
+        val path = uri.toString().lowercase(Locale.US)
+        return path.contains("/video") ||
+            path.endsWith(".mp4") ||
+            path.endsWith(".mov") ||
+            path.endsWith(".mkv") ||
+            path.endsWith(".webm") ||
+            path.endsWith(".3gp")
+    }
+
+    fun getFileSizeBytes(context: Context, uri: Uri): Long {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !c.isNull(idx)) c.getLong(idx).coerceAtLeast(0L) else 0L
+                } else 0L
+            } ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    /**
+     * Compresses photos for WhatsApp-style uploads:
+     * - Standard mode (default): caps longest side at 1600px, JPEG quality 78.
+     * - HD mode: caps longest side at 3840px, JPEG quality 92.
+     * Preserves GIFs/animated images directly and skips recompression if already smaller.
+     */
+    suspend fun compressImageForUpload(
+        context: Context,
+        uri: Uri,
+        isHd: Boolean,
+        messageId: String,
+        fileName: String? = null,
+        mimeType: String? = null,
+    ): File? = withContext(Dispatchers.IO) {
+        val cleanMime = mimeType?.lowercase(Locale.US).orEmpty()
+        if (cleanMime == "image/gif") {
+            return@withContext copyUriToLocalCache(context, uri, messageId, MessageType.IMAGE, fileName, mimeType)
+        }
+        val rawFile = copyUriToLocalCache(context, uri, messageId, MessageType.IMAGE, fileName, mimeType)
+            ?: return@withContext null
+        val originalSize = rawFile.length()
+        if (originalSize <= 0L) return@withContext null
+
+        val maxDim = if (isHd) 3840 else 1600
+        val jpegQuality = if (isHd) 92 else 78
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        try {
+            BitmapFactory.decodeFile(rawFile.absolutePath, bounds)
+        } catch (_: Exception) {
+            return@withContext rawFile
+        }
+        val srcW = bounds.outWidth
+        val srcH = bounds.outHeight
+        if (srcW <= 0 || srcH <= 0) return@withContext rawFile
+
+        // Skip recompression if already compact and within dimension cap
+        val softByteCap = if (isHd) 3_500_000L else 420_000L
+        if (max(srcW, srcH) <= maxDim && originalSize <= softByteCap) {
+            return@withContext rawFile
+        }
+
+        var sampleSize = 1
+        while (max(srcW / sampleSize, srcH / sampleSize) > maxDim * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = try {
+            BitmapFactory.decodeFile(rawFile.absolutePath, decodeOpts)
+        } catch (_: Exception) {
+            null
+        } ?: return@withContext rawFile
+
+        val rotated = try {
+            val exif = ExifInterface(rawFile.absolutePath)
+            val orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            val matrix = Matrix()
+            when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+            }
+            if (!matrix.isIdentity) {
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+        } catch (_: Exception) {
+            decoded
+        }
+
+        val scaled = if (max(rotated.width, rotated.height) > maxDim) {
+            val scale = maxDim.toFloat() / max(rotated.width, rotated.height).toFloat()
+            val targetW = (rotated.width * scale).roundToInt().coerceAtLeast(1)
+            val targetH = (rotated.height * scale).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(rotated, targetW, targetH, true).also {
+                if (it !== rotated) rotated.recycle()
+            }
+        } else {
+            rotated
+        }
+
+        val jpegFile = getDownloadedMediaFile(context, messageId, MessageType.IMAGE, "photo.jpg", "image/jpeg")
+        val tmpOut = File(jpegFile.parentFile, "${jpegFile.name}.cmp")
+        try {
+            FileOutputStream(tmpOut).use { fos ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, fos)
+                fos.flush()
+            }
+            scaled.recycle()
+            if (tmpOut.exists() && tmpOut.length() in 1L until originalSize) {
+                if (rawFile.exists() && rawFile.absolutePath != jpegFile.absolutePath) {
+                    rawFile.delete()
+                }
+                if (jpegFile.exists()) jpegFile.delete()
+                if (!tmpOut.renameTo(jpegFile)) {
+                    tmpOut.copyTo(jpegFile, overwrite = true)
+                    tmpOut.delete()
+                }
+                jpegFile
+            } else {
+                tmpOut.delete()
+                rawFile
+            }
+        } catch (_: Exception) {
+            tmpOut.delete()
+            scaled.recycle()
+            rawFile
+        }
+    }
+
+    data class LocalRecentMediaItem(
+        val file: File,
+        val uri: Uri,
+        val isVideo: Boolean,
+        val modifiedAtMs: Long,
+        val durationSec: Long? = null,
+    )
+
+    /**
+     * Lists recent photos & videos stored inside app-owned directories
+     * (captured photos/videos + previously saved chat media). Requires ZERO storage permissions.
+     */
+    suspend fun listAppRecentMedia(
+        context: Context,
+        filter: String = "RECENTS",
+        maxItems: Int = 40,
+    ): List<LocalRecentMediaItem> = withContext(Dispatchers.IO) {
+        val imageExts = setOf("jpg", "jpeg", "png", "webp")
+        val videoExts = setOf("mp4", "mov", "mkv", "webm", "3gp")
+        val dirs = listOf(
+            File(context.cacheDir, "camera_photos"),
+            File(context.cacheDir, "camera_videos"),
+            File(context.filesDir, "downloaded_media"),
+        )
+        val candidates = mutableListOf<File>()
+        dirs.forEach { dir ->
+            if (dir.exists()) {
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.length() > 0L && !f.name.endsWith(".part") && !f.name.endsWith(".cmp")) {
+                        val ext = f.extension.lowercase(Locale.US)
+                        val isImg = ext in imageExts
+                        val isVid = ext in videoExts
+                        val matches = when (filter) {
+                            "PHOTOS" -> isImg
+                            "VIDEOS" -> isVid
+                            else -> isImg || isVid
+                        }
+                        if (matches) candidates.add(f)
+                    }
+                }
+            }
+        }
+        candidates
+            .sortedByDescending { it.lastModified() }
+            .take(maxItems)
+            .map { file ->
+                val isVid = file.extension.lowercase(Locale.US) in videoExts
+                val uri = try {
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                } catch (_: Exception) {
+                    Uri.fromFile(file)
+                }
+                val durSec = if (isVid) {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(file.absolutePath)
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull()?.let { (it / 1000L).coerceAtLeast(1L) }
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        try { retriever.release() } catch (_: Exception) {}
+                    }
+                } else null
+                LocalRecentMediaItem(
+                    file = file,
+                    uri = uri,
+                    isVideo = isVid,
+                    modifiedAtMs = file.lastModified(),
+                    durationSec = durSec,
+                )
+            }
+    }
+
     suspend fun getLocalCacheStats(context: Context): LocalMediaCacheStats = withContext(Dispatchers.IO) {
         val downloadedDir = File(context.filesDir, "downloaded_media")
         var dlBytes = 0L

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GifBox
 import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
@@ -597,18 +598,21 @@ fun ChatInfoSheet(
                                                                     contentScale = ContentScale.Crop,
                                                                     modifier = Modifier.fillMaxSize(),
                                                                 )
-                                                                Text(
-                                                                    text = "GIF",
-                                                                    color = Color.White,
-                                                                    fontSize = 10.sp,
-                                                                    fontWeight = FontWeight.Bold,
+                                                                Box(
                                                                     modifier = Modifier
                                                                         .align(Alignment.BottomStart)
                                                                         .padding(5.dp)
-                                                                        .clip(RoundedCornerShape(4.dp))
-                                                                        .background(Color.Black.copy(alpha = 0.6f))
-                                                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                                                )
+                                                                        .clip(RoundedCornerShape(6.dp))
+                                                                        .background(Color.Black.copy(alpha = 0.56f))
+                                                                        .padding(3.dp),
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Filled.GifBox,
+                                                                        contentDescription = "GIF",
+                                                                        tint = Color.White,
+                                                                        modifier = Modifier.size(16.dp),
+                                                                    )
+                                                                }
                                                             }
                                                             !isVideo -> {
                                                                 LocalOrBase64Image(

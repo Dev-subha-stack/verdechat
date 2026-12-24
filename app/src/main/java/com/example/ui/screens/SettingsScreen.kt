@@ -129,7 +129,7 @@ fun SettingsScreen(
     appLockEnabled: Boolean = false,
     appLockPinHash: String? = null,
     appLockUseBiometric: Boolean = false,
-    backgroundNotificationsEnabled: Boolean = false,
+    backgroundNotificationsEnabled: Boolean = true,
     publicUsers: List<UserPublic> = emptyList(),
     lockedChatsCount: Int = 0,
     onBack: () -> Unit,
@@ -494,8 +494,8 @@ fun SettingsScreen(
                         SettingsToggleRow(
                             icon = Icons.Filled.NotificationsActive,
                             iconTint = if (backgroundNotificationsEnabled) verde.accent else verde.textSecondary,
-                            title = "Always-on listener",
-                            subtitle = "Optional • shows a quiet status notification when closed",
+                            title = "Background message alerts",
+                            subtitle = "Receive messages & reply even when the app is closed",
                             checked = backgroundNotificationsEnabled,
                             onCheckedChange = { enabled ->
                                 if (enabled &&

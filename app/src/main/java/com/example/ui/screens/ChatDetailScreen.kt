@@ -157,7 +157,9 @@ import com.example.data.ChatMessage
 import com.example.data.ChatThread
 import com.example.data.ChatType
 import com.example.data.MediaHelper
+import com.example.data.MediaPreviewDraft
 import com.example.data.MessageType
+import com.example.data.PendingMediaUpload
 import com.example.data.SavedSticker
 import com.example.data.ScheduledMessageItem
 import com.example.data.UiState
@@ -167,6 +169,7 @@ import com.example.data.VoiceNoteRecorder
 import com.example.ui.components.ChatWallpaperBackground
 import com.example.ui.components.EffectParticlesOverlay
 import com.example.ui.components.NativeMediaPlayerDialog
+import com.example.ui.components.PendingUploadMessageBubble
 import com.example.ui.components.PhotoViewerDialog
 import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.TypingIndicatorBubble
@@ -218,6 +221,7 @@ fun ChatDetailScreen(
     hasChatWallpaperOverride: Boolean = false,
     downloadedMediaIds: Set<String> = emptySet(),
     downloadingProgress: Map<String, Float> = emptyMap(),
+    pendingUploads: List<PendingMediaUpload> = emptyList(),
     readReceiptsEnabled: Boolean,
     showBackButton: Boolean,
     consumeTopStatusBarInset: Boolean = true,
@@ -242,6 +246,17 @@ fun ChatDetailScreen(
         onProgress: (Float) -> Unit,
         onFinished: (Boolean, String?) -> Unit,
     ) -> Unit = { _, _, _, _, _, _, _, done -> done(false, "Upload unavailable") },
+    onEnqueueMediaUploads: (items: List<MediaPreviewDraft>, isHd: Boolean, replyTo: ChatMessage?) -> Unit = { _, _, _ -> },
+    onEnqueueSingleMediaUpload: (
+        uri: Uri,
+        messageType: MessageType,
+        caption: String,
+        durationSec: Long?,
+        waveform: List<Long>?,
+        replyTo: ChatMessage?,
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onCancelPendingUpload: (String) -> Unit = {},
+    onRetryPendingUpload: (String) -> Unit = {},
     onDownloadMedia: (ChatMessage) -> Unit = {},
     onSendPoll: (String, List<String>, Boolean) -> Unit,
     onSendLocation: (String, Double, Double) -> Unit,
@@ -328,9 +343,8 @@ fun ChatDetailScreen(
     var inChatQuery by remember { mutableStateOf("") }
     var activeSearchMatchPos by remember { mutableIntStateOf(0) }
     var micNotice by remember { mutableStateOf<String?>(null) }
-    var pendingMediaUri by remember(chat.id) { mutableStateOf<Uri?>(null) }
-    var pendingMediaIsVideo by remember(chat.id) { mutableStateOf(false) }
-    var isUploadingMedia by remember(chat.id) { mutableStateOf(false) }
+    var pendingPreviewUris by remember(chat.id) { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingPreviewInitialHd by remember(chat.id) { mutableStateOf(false) }
 
     // Beyond-WhatsApp composer modes
     var burnAfterReadMode by remember(chat.id) { mutableStateOf(false) }
@@ -488,21 +502,12 @@ fun ChatDetailScreen(
         }
     }
 
-    val photoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            pendingMediaIsVideo = false
-            pendingMediaUri = uri
-        }
-    }
-
-    val videoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            pendingMediaIsVideo = true
-            pendingMediaUri = uri
+    val galleryPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(20)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pendingPreviewInitialHd = false
+            pendingPreviewUris = uris
         }
     }
 
@@ -510,25 +515,15 @@ fun ChatDetailScreen(
         ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            micNotice = "Uploading audio..."
-            val targetReply = replyTarget
-            onSendMediaUri(
+            onEnqueueSingleMediaUpload(
                 uri,
                 MessageType.AUDIO,
                 "Audio",
                 null,
                 listOf(28L, 62L, 48L, 84L, 52L, 74L, 38L, 66L),
-                targetReply,
-                { pct -> micNotice = "Uploading audio ${(pct * 100).toInt()}%..." },
-                { ok, err ->
-                    if (ok) {
-                        replyTarget = null
-                        micNotice = "Audio sent • clears from cloud after download"
-                    } else {
-                        micNotice = err ?: "Could not upload audio file."
-                    }
-                },
+                replyTarget,
             )
+            replyTarget = null
         }
     }
 
@@ -536,39 +531,28 @@ fun ChatDetailScreen(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            micNotice = "Uploading file..."
-            onSendMediaUri(
+            onEnqueueSingleMediaUpload(
                 uri,
                 MessageType.DOCUMENT,
                 "",
                 null,
                 null,
                 replyTarget,
-                { pct -> micNotice = "Uploading file ${(pct * 100).toInt()}%..." },
-                { ok, err ->
-                    if (ok) {
-                        replyTarget = null
-                        micNotice = "File sent • clears from cloud after download"
-                    } else {
-                        micNotice = err ?: "Could not upload selected file."
-                    }
-                },
             )
+            replyTarget = null
         }
     }
 
     val launchCamera = rememberCameraCaptureLauncher(
         onPhotoCaptured = { uri ->
-            pendingMediaIsVideo = false
-            pendingMediaUri = uri
+            pendingPreviewUris = listOf(uri)
         },
         onError = { msg -> micNotice = msg },
     )
 
     val launchVideoCamera = rememberVideoCaptureLauncher(
         onVideoCaptured = { uri ->
-            pendingMediaIsVideo = true
-            pendingMediaUri = uri
+            pendingPreviewUris = listOf(uri)
         },
         onError = { msg -> micNotice = msg },
     )
@@ -1380,6 +1364,20 @@ fun ChatDetailScreen(
                                     )
                                 }
 
+                                // Optimistic background media uploads with WhatsApp-style circular progress ring
+                                val visiblePending = pendingUploads.filter { pending ->
+                                    pending.chatId == chat.id &&
+                                        (pending.committedMessageId == null ||
+                                            filteredMessages.none { it.id == pending.committedMessageId })
+                                }
+                                itemsIndexed(visiblePending, key = { _, u -> u.id }) { _, upload ->
+                                    PendingUploadMessageBubble(
+                                        upload = upload,
+                                        onCancel = { onCancelPendingUpload(upload.id) },
+                                        onRetry = { onRetryPendingUpload(upload.id) },
+                                    )
+                                }
+
                                 // WhatsApp-style animated 3-dot typing indicator bubble
                                 item(key = "typing_indicator") {
                                     androidx.compose.animation.AnimatedVisibility(
@@ -1977,21 +1975,8 @@ fun ChatDetailScreen(
                                         ) {
                                             Icon(
                                                 imageVector = if (showEmojiDrawer) Icons.Filled.Keyboard else Icons.Filled.StickyNote2,
-                                                contentDescription = if (showEmojiDrawer) "Show keyboard" else "Stickers",
+                                                contentDescription = if (showEmojiDrawer) "Show keyboard" else "Emoji and stickers",
                                                 tint = if (showEmojiDrawer) verde.accent else verde.textSecondary,
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                showEmojiDrawer = false
-                                                showGifPicker = true
-                                            },
-                                            modifier = Modifier.testTag("composer_gif_button"),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.GifBox,
-                                                contentDescription = "Send GIF",
-                                                tint = verde.textSecondary,
                                             )
                                         }
                                         val receiveContentListener = remember(chat.id, replyTarget, inputText) {
@@ -2040,8 +2025,7 @@ fun ChatDetailScreen(
                                                                     replyTarget = null
                                                                     onTypingChanged(false)
                                                                 } else {
-                                                                    pendingMediaIsVideo = false
-                                                                    pendingMediaUri = targetUri
+                                                                    pendingPreviewUris = listOf(targetUri)
                                                                 }
                                                             } else {
                                                                 micNotice = "That sticker or GIF is too large (max ~640 KB)."
@@ -2278,30 +2262,27 @@ fun ChatDetailScreen(
     }
 
     if (showAttachSheet) {
-        AttachmentPickerSheet(
+        AttachmentRecentsSheet(
             onDismiss = { showAttachSheet = false },
             onPickGallery = {
-                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             },
-            onPickVideo = {
-                videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+            onSelectRecentMedia = { uris, hd ->
+                pendingPreviewInitialHd = hd
+                pendingPreviewUris = uris
             },
             onOpenCamera = launchCamera,
             onRecordVideo = launchVideoCamera,
-            onQuickVoiceNote = {
-                val granted = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO,
-                ) == PackageManager.PERMISSION_GRANTED
-                if (granted) startRecording(true)
-                else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            },
             onPickAudioFile = {
                 audioFilePicker.launch("audio/*")
             },
-            onOpenPoll = { showPollDialog = true },
-            onOpenLocation = { showLocationDialog = true },
             onOpenDocument = { documentPicker.launch(arrayOf("*/*")) },
+            onOpenLocation = { showLocationDialog = true },
+            onOpenPoll = { showPollDialog = true },
+            onOpenGif = {
+                showEmojiDrawer = false
+                showGifPicker = true
+            },
             onOpenSplitBill = { showSplitBillDialog = true },
             onOpenSchedule = { showScheduleDialog = true },
             burnActive = burnAfterReadMode,
@@ -2311,44 +2292,31 @@ fun ChatDetailScreen(
         )
     }
 
-    pendingMediaUri?.let { uri ->
-        MediaPreviewDialog(
-            uri = uri,
-            isVideo = pendingMediaIsVideo,
+    if (pendingPreviewUris.isNotEmpty()) {
+        MultiMediaPreviewDialog(
+            initialUris = pendingPreviewUris,
+            recipientName = chatTitle,
             initialCaption = inputText,
-            sendButtonLabel = "Send",
-            isSending = isUploadingMedia,
-            onCancel = {
-                if (!isUploadingMedia) pendingMediaUri = null
+            initialIsHd = pendingPreviewInitialHd,
+            onDismiss = {
+                pendingPreviewUris = emptyList()
+                pendingPreviewInitialHd = false
             },
-            onSend = { caption ->
-                isUploadingMedia = true
-                val mediaType = if (pendingMediaIsVideo) MessageType.VIDEO else MessageType.IMAGE
+            onSend = { drafts, isHd ->
                 val currentReply = replyTarget
-                micNotice = if (pendingMediaIsVideo) "Uploading video..." else "Uploading photo..."
-                onSendMediaUri(
-                    uri,
-                    mediaType,
-                    caption,
-                    null,
-                    null,
-                    currentReply,
-                    { pct ->
-                        micNotice = "Uploading ${(pct * 100).toInt()}%..."
-                    },
-                    { ok, err ->
-                        isUploadingMedia = false
-                        pendingMediaUri = null
-                        if (ok) {
-                            inputState.clearText()
-                            replyTarget = null
-                            onTypingChanged(false)
-                            micNotice = "Sent • clears from cloud after download"
-                        } else {
-                            micNotice = err ?: "Could not upload selected media."
-                        }
-                    },
-                )
+                pendingPreviewUris = emptyList()
+                pendingPreviewInitialHd = false
+                inputState.clearText()
+                replyTarget = null
+                onTypingChanged(false)
+                onEnqueueMediaUploads(drafts, isHd, currentReply)
+                scope.launch {
+                    val totalItems = 1 + (if (chat.disappearingSeconds > 0L) 1 else 0) +
+                        filteredMessages.size + pendingUploads.count { it.chatId == chat.id } + drafts.size
+                    if (totalItems > 0) {
+                        listState.animateScrollToItem(totalItems)
+                    }
+                }
             },
         )
     }
