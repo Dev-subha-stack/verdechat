@@ -39,6 +39,43 @@ service cloud.firestore {
       return lst is list && lst.size() <= maxSize && (lst.size() == 0 || lst[0] is string);
     }
 
+    function setOnlyContainsSelfOrEmpty(s, uid) {
+      return s.size() == 0 || (s.size() == 1 && (uid in s));
+    }
+
+    function listOnlyChangedSelf(oldList, newList, uid) {
+      return setOnlyContainsSelfOrEmpty(oldList.toSet().difference(newList.toSet()), uid) &&
+             setOnlyContainsSelfOrEmpty(newList.toSet().difference(oldList.toSet()), uid);
+    }
+
+    function listOnlyAddedSelf(oldList, newList, uid) {
+      return oldList.toSet().difference(newList.toSet()).size() == 0 &&
+             setOnlyContainsSelfOrEmpty(newList.toSet().difference(oldList.toSet()), uid);
+    }
+
+    function mapOnlyChangedSelf(oldMap, newMap, uid) {
+      return newMap.diff(oldMap).affectedKeys().hasOnly([uid]);
+    }
+
+    function isChatSenderAllowed(chatData, msgData) {
+      return (request.auth.uid in chatData.memberUids) &&
+             (!('sendMessagesAdminsOnly' in chatData) ||
+               chatData.sendMessagesAdminsOnly == false ||
+               (request.auth.uid in chatData.adminUids)) &&
+             (chatData.get('requestStatus', 'ACCEPTED') == 'ACCEPTED' ||
+               (chatData.get('requestStatus', 'ACCEPTED') == 'PENDING' &&
+                 request.auth.uid == chatData.get('requestedBy', '') &&
+                 chatData.get('requestIntroSent', false) == false &&
+                 msgData.messageType == 'TEXT'));
+    }
+
+    function isValidChannelFollowUpdate(oldData, newData, uid) {
+      return listOnlyChangedSelf(oldData.followerUids, newData.followerUids, uid) &&
+             ((!(uid in oldData.followerUids) && (uid in newData.followerUids) && newData.followerCount == oldData.followerCount + 1) ||
+              ((uid in oldData.followerUids) && !(uid in newData.followerUids) && newData.followerCount == oldData.followerCount - 1) ||
+              ((uid in oldData.followerUids) == (uid in newData.followerUids) && newData.followerCount == oldData.followerCount));
+    }
+
     function isValidUserPrivate(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
@@ -107,6 +144,10 @@ service cloud.firestore {
              (!('addMembersAdminsOnly' in data) || data.addMembersAdminsOnly is bool) &&
              (!('approveNewMembers' in data) || data.approveNewMembers is bool) &&
              (!('communityId' in data) || (data.communityId is string && data.communityId.size() <= 128)) &&
+             (!('requestStatus' in data) || data.requestStatus in ['PENDING', 'ACCEPTED', 'DECLINED']) &&
+             (!('requestedBy' in data) || (data.requestedBy is string && data.requestedBy.size() <= 128)) &&
+             (!('requestRecipientUid' in data) || (data.requestRecipientUid is string && data.requestRecipientUid.size() <= 128)) &&
+             (!('requestIntroSent' in data) || data.requestIntroSent is bool) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -377,7 +418,19 @@ service cloud.firestore {
                        (request.auth.uid in incoming().memberUids) &&
                        (request.auth.uid in incoming().adminUids) &&
                        incoming().keys().hasAll(['chatType', 'title', 'createdBy', 'memberUids', 'adminUids', 'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageSenderName', 'archivedBy', 'pinnedBy', 'mutedBy', 'favoritedBy', 'typingUids', 'disappearingSeconds', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['chatType', 'title', 'description', 'avatarUrl', 'createdBy', 'memberUids', 'adminUids', 'memberNames', 'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageSenderName', 'lastMessageReadBy', 'archivedBy', 'pinnedBy', 'mutedBy', 'favoritedBy', 'typingUids', 'disappearingSeconds', 'pinnedMessageId', 'pinnedMessagePreview', 'editSettingsAdminsOnly', 'sendMessagesAdminsOnly', 'addMembersAdminsOnly', 'approveNewMembers', 'communityId', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['chatType', 'title', 'description', 'avatarUrl', 'createdBy', 'memberUids', 'adminUids', 'memberNames', 'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageSenderName', 'lastMessageReadBy', 'archivedBy', 'pinnedBy', 'mutedBy', 'favoritedBy', 'typingUids', 'disappearingSeconds', 'pinnedMessageId', 'pinnedMessagePreview', 'editSettingsAdminsOnly', 'sendMessagesAdminsOnly', 'addMembersAdminsOnly', 'approveNewMembers', 'communityId', 'requestStatus', 'requestedBy', 'requestRecipientUid', 'requestIntroSent', 'createdAt', 'updatedAt']) &&
+                       (incoming().chatType != 'DIRECT' || incoming().memberUids.size() <= 2) &&
+                       (
+                         incoming().chatType != 'DIRECT' ||
+                         incoming().memberUids.size() <= 1 ||
+                         (
+                           incoming().get('requestStatus', '') == 'PENDING' &&
+                           incoming().get('requestedBy', '') == request.auth.uid &&
+                           (incoming().get('requestRecipientUid', '') in incoming().memberUids) &&
+                           incoming().get('requestRecipientUid', '') != request.auth.uid &&
+                           incoming().get('requestIntroSent', false) == false
+                         )
+                       ) &&
                        isValidChatThread(incoming());
       allow update: if isSignedIn() && isValidId(chatId) &&
                        (request.auth.uid in existing().memberUids) &&
@@ -386,7 +439,42 @@ service cloud.firestore {
                        incoming().chatType == existing().chatType &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageSenderName', 'lastMessageReadBy', 'archivedBy', 'pinnedBy', 'mutedBy', 'favoritedBy', 'typingUids', 'pinnedMessageId', 'pinnedMessagePreview', 'updatedAt']) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['requestStatus', 'updatedAt']) &&
+                           existing().get('requestStatus', 'ACCEPTED') == 'PENDING' &&
+                           request.auth.uid == existing().get('requestRecipientUid', '') &&
+                           incoming().requestStatus in ['ACCEPTED', 'DECLINED']
+                         ) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageSenderName', 'lastMessageReadBy', 'typingUids', 'requestIntroSent', 'updatedAt']) &&
+                           incoming().lastMessageSenderId == request.auth.uid &&
+                           incoming().get('lastMessageReadBy', []) == [request.auth.uid] &&
+                           listOnlyChangedSelf(existing().typingUids, incoming().typingUids, request.auth.uid) &&
+                           (
+                             (existing().get('requestStatus', 'ACCEPTED') == 'ACCEPTED' &&
+                               !incoming().diff(existing()).affectedKeys().hasAny(['requestIntroSent'])) ||
+                             (existing().get('requestStatus', 'ACCEPTED') == 'PENDING' &&
+                               request.auth.uid == existing().get('requestedBy', '') &&
+                               existing().get('requestIntroSent', false) == false &&
+                               incoming().get('requestIntroSent', false) == true &&
+                               incoming().lastMessageType == 'TEXT')
+                           )
+                         ) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageReadBy', 'archivedBy', 'pinnedBy', 'mutedBy', 'favoritedBy', 'typingUids', 'pinnedMessageId', 'pinnedMessagePreview', 'lastMessageText', 'lastMessageType', 'updatedAt']) &&
+                           listOnlyChangedSelf(existing().get('lastMessageReadBy', []), incoming().get('lastMessageReadBy', []), request.auth.uid) &&
+                           (existing().get('requestStatus', 'ACCEPTED') != 'PENDING' ||
+                             !incoming().diff(existing()).affectedKeys().hasAny(['lastMessageReadBy', 'typingUids'])) &&
+                           listOnlyChangedSelf(existing().archivedBy, incoming().archivedBy, request.auth.uid) &&
+                           listOnlyChangedSelf(existing().pinnedBy, incoming().pinnedBy, request.auth.uid) &&
+                           listOnlyChangedSelf(existing().mutedBy, incoming().mutedBy, request.auth.uid) &&
+                           listOnlyChangedSelf(existing().favoritedBy, incoming().favoritedBy, request.auth.uid) &&
+                           listOnlyChangedSelf(existing().typingUids, incoming().typingUids, request.auth.uid) &&
+                           (
+                             !incoming().diff(existing()).affectedKeys().hasAny(['lastMessageText', 'lastMessageType']) ||
+                             (incoming().lastMessageText == 'This message was deleted' && incoming().lastMessageType == 'TEXT')
+                           )
+                         ) ||
                          ((request.auth.uid in existing().adminUids) && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'avatarUrl', 'memberUids', 'adminUids', 'memberNames', 'disappearingSeconds', 'editSettingsAdminsOnly', 'sendMessagesAdminsOnly', 'addMembersAdminsOnly', 'approveNewMembers', 'communityId', 'updatedAt'])) ||
                          (existing().chatType != 'DIRECT' &&
                            (!('editSettingsAdminsOnly' in existing()) || existing().editSettingsAdminsOnly == false) &&
@@ -418,7 +506,7 @@ service cloud.firestore {
                          incoming().keys().hasOnly(['chatId', 'senderId', 'senderName', 'memberUids', 'messageType', 'text', 'mediaData', 'mediaChunkCount', 'mediaSizeBytes', 'mediaMimeType', 'mediaFileName', 'mediaDownloadedBy', 'mediaPurged', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'readBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'pollAllowMultiple', 'locationName', 'latitude', 'longitude', 'forwarded', 'edited', 'deletedForEveryone', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'deletedForUids', 'createdAt', 'updatedAt']) &&
                          isValidChatMessage(incoming()) &&
                          exists(/databases/$(database)/documents/chats/$(chatId)) &&
-                         (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberUids);
+                         isChatSenderAllowed(get(/databases/$(database)/documents/chats/$(chatId)).data, incoming());
         allow update: if isSignedIn() && isValidId(chatId) && isValidId(messageId) &&
                          (request.auth.uid in existing().memberUids) &&
                          isValidChatMessage(incoming()) &&
@@ -432,8 +520,17 @@ service cloud.firestore {
                              incoming().text == 'This message was deleted' &&
                              incoming().messageType == 'TEXT' &&
                              incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'deletedForEveryone', 'messageType', 'mediaData', 'mediaChunkCount', 'mediaSizeBytes', 'mediaMimeType', 'mediaFileName', 'mediaDownloadedBy', 'mediaPurged', 'mediaDurationSec', 'waveform', 'replyToMessageId', 'replyToSenderName', 'replyToPreview', 'reactions', 'starredBy', 'pollQuestion', 'pollOptions', 'pollVotes', 'pollAllowMultiple', 'locationName', 'latitude', 'longitude', 'burnAfterRead', 'effect', 'splitTotal', 'splitPaidUids', 'updatedAt'])) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'starredBy', 'readBy', 'pollVotes', 'splitPaidUids', 'deletedForUids', 'updatedAt']) ||
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'starredBy', 'readBy', 'pollVotes', 'splitPaidUids', 'deletedForUids', 'updatedAt']) &&
+                             mapOnlyChangedSelf(existing().reactions, incoming().reactions, request.auth.uid) &&
+                             listOnlyChangedSelf(existing().starredBy, incoming().starredBy, request.auth.uid) &&
+                             listOnlyAddedSelf(existing().readBy, incoming().readBy, request.auth.uid) &&
+                             mapOnlyChangedSelf(existing().get('pollVotes', {}), incoming().get('pollVotes', {}), request.auth.uid) &&
+                             listOnlyChangedSelf(existing().get('splitPaidUids', []), incoming().get('splitPaidUids', []), request.auth.uid) &&
+                             listOnlyAddedSelf(existing().deletedForUids, incoming().deletedForUids, request.auth.uid)
+                           ) ||
                            (incoming().diff(existing()).affectedKeys().hasOnly(['mediaDownloadedBy', 'mediaPurged', 'mediaData', 'updatedAt']) &&
+                             listOnlyAddedSelf(existing().get('mediaDownloadedBy', []), incoming().get('mediaDownloadedBy', []), request.auth.uid) &&
                              (!('mediaData' in incoming()) || (('mediaData' in existing()) && incoming().mediaData == existing().mediaData)) &&
                              (!('mediaPurged' in incoming()) || incoming().mediaPurged == true)) ||
                            (('burnAfterRead' in existing()) &&
@@ -494,7 +591,10 @@ service cloud.firestore {
                        isValidStatusUpdate(incoming()) &&
                        incoming().authorId == existing().authorId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['viewedBy', 'viewerTimestamps', 'reactions', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['viewedBy', 'viewerTimestamps', 'reactions', 'updatedAt']) &&
+                       listOnlyAddedSelf(existing().viewedBy, incoming().viewedBy, request.auth.uid) &&
+                       mapOnlyChangedSelf(existing().get('viewerTimestamps', {}), incoming().get('viewerTimestamps', {}), request.auth.uid) &&
+                       mapOnlyChangedSelf(existing().get('reactions', {}), incoming().get('reactions', {}), request.auth.uid);
       allow delete: if isSignedIn() && isValidId(statusId) && existing().authorId == request.auth.uid;
     }
 
@@ -513,7 +613,10 @@ service cloud.firestore {
                        incoming().ownerId == existing().ownerId &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         incoming().diff(existing()).affectedKeys().hasOnly(['followerUids', 'followerCount', 'updatedAt']) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['followerUids', 'followerCount', 'updatedAt']) &&
+                           isValidChannelFollowUpdate(existing(), incoming(), request.auth.uid)
+                         ) ||
                          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'lastPostText', 'updatedAt']))
                        );
       allow delete: if isSignedIn() && isValidId(channelId) && existing().ownerId == request.auth.uid;
@@ -535,7 +638,8 @@ service cloud.firestore {
                          incoming().channelId == existing().channelId &&
                          incoming().ownerId == existing().ownerId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt']) &&
+                         mapOnlyChangedSelf(existing().reactions, incoming().reactions, request.auth.uid);
         allow delete: if isSignedIn() && isValidId(channelId) && isValidId(postId) && existing().ownerId == request.auth.uid;
       }
     }

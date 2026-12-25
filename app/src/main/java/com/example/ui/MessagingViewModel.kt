@@ -41,6 +41,7 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -52,6 +53,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -296,15 +298,26 @@ class MessagingViewModel(
                         (prev != null || updatedMs > System.currentTimeMillis() - 60_000L)
                     ) {
                         val title = chat.resolveDisplayName(currentUserId)
-                        NotificationHelper.showIncomingMessageNotification(
-                            context = appContext,
-                            chatId = chat.id,
-                            chatTitle = title,
-                            senderName = chat.lastMessageSenderName.ifBlank { title },
-                            messageText = chat.lastMessageText,
-                            memberUids = chat.memberUids,
-                            timestampMs = updatedMs,
-                        )
+                        if (chat.isPendingIncomingFor(currentUserId)) {
+                            if (chat.requestIntroSent) {
+                                NotificationHelper.showMessageRequestNotification(
+                                    context = appContext,
+                                    chatId = chat.id,
+                                    senderName = title,
+                                    timestampMs = updatedMs,
+                                )
+                            }
+                        } else if (!chat.isDeclinedRequest()) {
+                            NotificationHelper.showIncomingMessageNotification(
+                                context = appContext,
+                                chatId = chat.id,
+                                chatTitle = title,
+                                senderName = chat.lastMessageSenderName.ifBlank { title },
+                                messageText = chat.lastMessageText,
+                                memberUids = chat.memberUids,
+                                timestampMs = updatedMs,
+                            )
+                        }
                     }
                 }
             }
@@ -396,12 +409,36 @@ class MessagingViewModel(
         repository.observeCallLogs(currentUserId)
             .toUiStateFlow("callLogs", "Unable to load call logs")
 
+    private val messageLimits = mutableMapOf<String, MutableStateFlow<Long>>()
     private val messageFlows = mutableMapOf<String, StateFlow<UiState<List<ChatMessage>>>>()
     private val channelPostFlows = mutableMapOf<String, StateFlow<UiState<List<ChannelPost>>>>()
 
+    fun messageLimitForChat(chatId: String): StateFlow<Long> {
+        return messageLimits.getOrPut(chatId) {
+            MutableStateFlow(MessagingRepository.DEFAULT_MESSAGE_PAGE_SIZE)
+        }.asStateFlow()
+    }
+
+    fun loadOlderMessages(chatId: String) {
+        val limitFlow = messageLimits.getOrPut(chatId) {
+            MutableStateFlow(MessagingRepository.DEFAULT_MESSAGE_PAGE_SIZE)
+        }
+        val next = (limitFlow.value + MessagingRepository.DEFAULT_MESSAGE_PAGE_SIZE).coerceAtMost(500L)
+        if (next != limitFlow.value) {
+            limitFlow.value = next
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun messagesForChat(chatId: String): StateFlow<UiState<List<ChatMessage>>> {
         return messageFlows.getOrPut(chatId) {
-            repository.observeMessages(chatId, currentUserId)
+            val limitFlow = messageLimits.getOrPut(chatId) {
+                MutableStateFlow(MessagingRepository.DEFAULT_MESSAGE_PAGE_SIZE)
+            }
+            limitFlow
+                .flatMapLatest { limit ->
+                    repository.observeMessages(chatId, currentUserId, limit)
+                }
                 .toUiStateFlow("messages/$chatId", "Unable to load messages")
         }
     }
@@ -423,9 +460,10 @@ class MessagingViewModel(
         query: String,
     ): Flow<List<MessageSearchHit>> {
         val clean = query.trim().lowercase()
-        if (clean.length < 2 || chats.isEmpty()) return flowOf(emptyList())
-        val titleById = chats.associate { it.id to it.resolveDisplayName(currentUserId) }
-        val flows = chats.distinctBy { it.id }.take(25).map { chat ->
+        val eligibleChats = chats.filter { !it.isPendingIncomingFor(currentUserId) && !it.isDeclinedRequest() }
+        if (clean.length < 2 || eligibleChats.isEmpty()) return flowOf(emptyList())
+        val titleById = eligibleChats.associate { it.id to it.resolveDisplayName(currentUserId) }
+        val flows = eligibleChats.distinctBy { it.id }.take(25).map { chat ->
             messagesForChat(chat.id)
         }
         return combine(flows) { states ->
@@ -1200,8 +1238,45 @@ class MessagingViewModel(
     }
 
     fun markRead(chatId: String, message: ChatMessage) {
+        val chat = (chats.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+        if (chat?.isPendingRequest() == true || chat?.isDeclinedRequest() == true) return
         viewModelScope.launch {
             repository.markMessageRead(chatId, message)
+        }
+    }
+
+    fun acceptChatRequest(chat: ChatThread, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.acceptChatRequest(chat.id)
+                .onSuccess {
+                    _events.tryEmit("Chat request accepted")
+                    onDone()
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Unable to accept request") }
+        }
+    }
+
+    fun declineChatRequest(chat: ChatThread, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.declineChatRequest(chat.id)
+                .onSuccess {
+                    NotificationHelper.cancelNotification(appContext, chat.id)
+                    _events.tryEmit("Request declined")
+                    onDone()
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Unable to decline request") }
+        }
+    }
+
+    fun blockAndDeclineRequest(chat: ChatThread, senderUid: String, senderName: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.blockAndDeclineRequest(chat.id, senderUid)
+                .onSuccess {
+                    NotificationHelper.cancelNotification(appContext, chat.id)
+                    _events.tryEmit("Blocked $senderName")
+                    onDone()
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Unable to block user") }
         }
     }
 
@@ -1240,6 +1315,8 @@ class MessagingViewModel(
     }
 
     fun setTyping(chatId: String, isTyping: Boolean) {
+        val chat = (chats.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+        if (chat?.isPendingRequest() == true || chat?.isDeclinedRequest() == true) return
         if (typingStateByChat[chatId] == isTyping) return
         typingStateByChat[chatId] = isTyping
         viewModelScope.launch {
@@ -1620,6 +1697,16 @@ class MessagingViewModel(
             repository.deleteFeedbackReport(reportId)
                 .onSuccess { _events.tryEmit("Report deleted") }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not delete report") }
+        }
+    }
+
+    fun clearCallLogs() {
+        viewModelScope.launch {
+            repository.clearCallLogs()
+                .onSuccess { count ->
+                    _events.tryEmit(if (count > 0) "Call log cleared" else "Call log is already empty")
+                }
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not clear call log") }
         }
     }
 

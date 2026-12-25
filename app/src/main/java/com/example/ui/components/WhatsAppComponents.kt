@@ -473,6 +473,22 @@ object TimestampFormatter {
             }
         }
     }
+
+    private val callDateFormat = SimpleDateFormat("d MMMM", Locale.getDefault())
+
+    fun formatCallTime(ts: Timestamp?): String {
+        val date = ts?.toDate() ?: return ""
+        val cal = Calendar.getInstance()
+        val msgCal = Calendar.getInstance().apply { time = date }
+        val timeText = timeFormat.format(date).lowercase(Locale.getDefault())
+        return when {
+            cal.get(Calendar.YEAR) == msgCal.get(Calendar.YEAR) &&
+                cal.get(Calendar.DAY_OF_YEAR) == msgCal.get(Calendar.DAY_OF_YEAR) -> "Today, $timeText"
+            cal.get(Calendar.YEAR) == msgCal.get(Calendar.YEAR) &&
+                cal.get(Calendar.DAY_OF_YEAR) - 1 == msgCal.get(Calendar.DAY_OF_YEAR) -> "Yesterday, $timeText"
+            else -> "${callDateFormat.format(date)}, $timeText"
+        }
+    }
 }
 
 fun Modifier.pressScale(

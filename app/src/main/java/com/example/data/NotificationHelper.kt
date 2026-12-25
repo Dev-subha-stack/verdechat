@@ -25,6 +25,7 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -494,6 +495,47 @@ object NotificationHelper {
             Log.w("NotificationHelper", "Notification permission missing", se)
         }
     }
+
+    fun showMessageRequestNotification(
+        context: Context,
+        chatId: String,
+        senderName: String,
+        timestampMs: Long = System.currentTimeMillis(),
+    ) {
+        val appContext = context.applicationContext
+        ensureChannel(appContext)
+        if (!hasNotificationPermission(appContext)) return
+        val notificationId = chatId.hashCode() and 0x7FFFFFFF
+        val openIntent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_CHAT_ID, chatId)
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            appContext,
+            notificationId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_chat)
+            .setColor(0xFF00A884.toInt())
+            .setContentTitle("New message request")
+            .setContentText("$senderName wants to message you")
+            .setWhen(timestampMs)
+            .setShowWhen(true)
+            .setContentIntent(openPendingIntent)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+
+        try {
+            NotificationManagerCompat.from(appContext).notify(notificationId, builder.build())
+        } catch (se: SecurityException) {
+            Log.w("NotificationHelper", "Notification permission missing", se)
+        }
+    }
 }
 
 class NotificationReplyReceiver : BroadcastReceiver() {
@@ -520,25 +562,29 @@ class NotificationReplyReceiver : BroadcastReceiver() {
                     val db = FirebaseFirestore.getInstance(
                         appContext.getString(R.string.firestore_database_id)
                     )
-                    db.collection("chats").document(chatId).update(
-                        mapOf("lastMessageReadBy" to FieldValue.arrayUnion(user.uid))
-                    ).await()
-                    val unread = db.collection("chats").document(chatId).collection("messages")
+                    val chatRef = db.collection("chats").document(chatId)
+                    val unread = chatRef.collection("messages")
                         .whereArrayContains("memberUids", user.uid)
+                        .orderBy("createdAt", Query.Direction.DESCENDING)
+                        .limit(50L)
                         .get()
                         .await()
+                    val batch = db.batch()
+                    batch.update(chatRef, mapOf("lastMessageReadBy" to FieldValue.arrayUnion(user.uid)))
                     unread.documents.forEach { doc ->
                         val senderId = doc.getString("senderId")
                         val readBy = (doc.get("readBy") as? List<*>)?.filterIsInstance<String>().orEmpty()
                         if (senderId != user.uid && user.uid !in readBy) {
-                            doc.reference.update(
+                            batch.update(
+                                doc.reference,
                                 mapOf(
-                                    "readBy" to (readBy + user.uid).distinct().take(50),
+                                    "readBy" to FieldValue.arrayUnion(user.uid),
                                     "updatedAt" to FieldValue.serverTimestamp(),
                                 )
-                            ).await()
+                            )
                         }
                     }
+                    batch.commit().await()
                 } catch (e: Exception) {
                     Log.w("NotificationReply", "Failed marking messages read from notification", e)
                 } finally {
@@ -600,8 +646,10 @@ class NotificationReplyReceiver : BroadcastReceiver() {
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-                chatRef.collection("messages").document(msgId).set(payload).await()
-                chatRef.update(
+                val batch = db.batch()
+                batch.set(chatRef.collection("messages").document(msgId), payload)
+                batch.update(
+                    chatRef,
                     mapOf(
                         "lastMessageText" to replySummary,
                         "lastMessageType" to MessageType.TEXT.name,
@@ -611,7 +659,8 @@ class NotificationReplyReceiver : BroadcastReceiver() {
                         "typingUids" to FieldValue.arrayRemove(user.uid),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
-                ).await()
+                )
+                batch.commit().await()
 
                 val approxSeconds = System.currentTimeMillis() / 1000L
                 MessageNotificationState.markSeen(

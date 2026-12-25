@@ -188,8 +188,18 @@ test("Chats and messages enforce membership, sender integrity, and action-based 
       favoritedBy: [],
       typingUids: [],
       disappearingSeconds: 0,
+      requestStatus: "PENDING",
+      requestedBy: ALICE_UID,
+      requestRecipientUid: BOB_UID,
+      requestIntroSent: false,
       createdAt: past,
       updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chat_ab").update({
+      requestStatus: "ACCEPTED",
+      updatedAt: now,
     })
   );
 
@@ -462,8 +472,18 @@ test("Chat lastMessageReadBy, high-res media limits, and WebRTC call signaling r
       favoritedBy: [],
       typingUids: [],
       disappearingSeconds: 0,
+      requestStatus: "PENDING",
+      requestedBy: ALICE_UID,
+      requestRecipientUid: BOB_UID,
+      requestIntroSent: false,
       createdAt: past,
       updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chat_media").update({
+      requestStatus: "ACCEPTED",
+      updatedAt: now,
     })
   );
 
@@ -646,8 +666,18 @@ test("Custom PFP base64 updates, theme accentColorId, and VIDEO messages pass ru
       favoritedBy: [],
       typingUids: [],
       disappearingSeconds: 0,
+      requestStatus: "PENDING",
+      requestedBy: ALICE_UID,
+      requestRecipientUid: BOB_UID,
+      requestIntroSent: false,
       createdAt: past,
       updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    testEnv.authenticatedContext(BOB_UID).firestore().collection("chats").doc("chat_vid").update({
+      requestStatus: "ACCEPTED",
+      updatedAt: now,
     })
   );
 
@@ -670,6 +700,310 @@ test("Custom PFP base64 updates, theme accentColorId, and VIDEO messages pass ru
       deletedForUids: [],
       createdAt: past,
       updatedAt: past,
+    })
+  );
+});
+
+test("Hardened rules block cross-user list/map overwrites, follower spoofing, preview spoofing, and non-admin sends", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 4000);
+  const now = new Date(Date.now() - 1000);
+
+  // Admin-only group chat blocks non-admin message creation
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("grp_admin_only").set({
+      chatType: "GROUP",
+      title: "Announcements",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      adminUids: [ALICE_UID],
+      lastMessageText: "Welcome",
+      lastMessageType: "TEXT",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageSenderName: "Alice",
+      lastMessageReadBy: [ALICE_UID],
+      archivedBy: [],
+      pinnedBy: [],
+      mutedBy: [],
+      favoritedBy: [],
+      typingUids: [],
+      disappearingSeconds: 0,
+      sendMessagesAdminsOnly: true,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(
+    bobDb.collection("chats").doc("grp_admin_only").collection("messages").doc("m_bob").set({
+      chatId: "grp_admin_only",
+      senderId: BOB_UID,
+      senderName: "Bob",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "TEXT",
+      text: "Not allowed",
+      reactions: {},
+      starredBy: [],
+      readBy: [BOB_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      deletedForUids: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob cannot spoof Alice's message preview on a chat
+  await assertFails(
+    bobDb.collection("chats").doc("grp_admin_only").update({
+      lastMessageText: "Spoofed message",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageSenderName: "Alice",
+      lastMessageReadBy: [BOB_UID],
+      updatedAt: now,
+    })
+  );
+
+  // Bob cannot remove Alice's reaction or star on a message
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("grp_admin_only").collection("messages").doc("m_alice").set({
+      chatId: "grp_admin_only",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "TEXT",
+      text: "Official update",
+      reactions: { [ALICE_UID]: "👍" },
+      starredBy: [ALICE_UID],
+      readBy: [ALICE_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      deletedForUids: [],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(
+    bobDb.collection("chats").doc("grp_admin_only").collection("messages").doc("m_alice").update({
+      reactions: { [BOB_UID]: "😂" },
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("grp_admin_only").collection("messages").doc("m_alice").update({
+      [`reactions.${BOB_UID}`]: "❤️",
+      updatedAt: now,
+    })
+  );
+
+  // Bob cannot wipe Alice's status view or reaction
+  await assertSucceeds(
+    aliceDb.collection("statuses").doc("st_guard").set({
+      authorId: ALICE_UID,
+      authorName: "Alice",
+      statusType: "TEXT",
+      text: "Hello!",
+      backgroundColorHex: 0xff00a884,
+      visibility: "PUBLIC",
+      viewedBy: [ALICE_UID],
+      reactions: { [ALICE_UID]: "🔥" },
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(
+    bobDb.collection("statuses").doc("st_guard").update({
+      viewedBy: [BOB_UID],
+      reactions: { [BOB_UID]: "❤️" },
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("statuses").doc("st_guard").update({
+      viewedBy: [ALICE_UID, BOB_UID],
+      [`reactions.${BOB_UID}`]: "❤️",
+      updatedAt: now,
+    })
+  );
+
+  // Bob cannot inflate channel followerCount without matching self follow
+  await assertSucceeds(
+    aliceDb.collection("channels").doc("ch_guard").set({
+      ownerId: ALICE_UID,
+      name: "News",
+      description: "Updates",
+      visibility: "PUBLIC",
+      followerUids: [ALICE_UID],
+      followerCount: 1,
+      lastPostText: "Init",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(
+    bobDb.collection("channels").doc("ch_guard").update({
+      followerUids: [ALICE_UID, BOB_UID],
+      followerCount: 999,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("channels").doc("ch_guard").update({
+      followerUids: [BOB_UID],
+      followerCount: 1,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Message Requests enforce single intro TEXT, hidden read receipts, and recipient-only Accept/Decline", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 4000);
+  const now = new Date(Date.now() - 1000);
+
+  // Alice creates a new 2-member direct chat as PENDING
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("dm_req_ab").set({
+      chatType: "DIRECT",
+      title: "Bob",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      adminUids: [ALICE_UID, BOB_UID],
+      lastMessageText: "Send a message to start a chat request",
+      lastMessageType: "TEXT",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageSenderName: "Alice",
+      lastMessageReadBy: [ALICE_UID],
+      archivedBy: [],
+      pinnedBy: [],
+      mutedBy: [],
+      favoritedBy: [],
+      typingUids: [],
+      disappearingSeconds: 0,
+      requestStatus: "PENDING",
+      requestedBy: ALICE_UID,
+      requestRecipientUid: BOB_UID,
+      requestIntroSent: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Alice cannot send a media message while PENDING
+  await assertFails(
+    aliceDb.collection("chats").doc("dm_req_ab").collection("messages").doc("m_img").set({
+      chatId: "dm_req_ab",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "IMAGE",
+      text: "Photo",
+      reactions: {},
+      starredBy: [],
+      readBy: [ALICE_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      deletedForUids: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice sends her single intro TEXT message and flips requestIntroSent -> true
+  const batch = aliceDb.batch();
+  batch.set(aliceDb.collection("chats").doc("dm_req_ab").collection("messages").doc("m_intro"), {
+    chatId: "dm_req_ab",
+    senderId: ALICE_UID,
+    senderName: "Alice",
+    memberUids: [ALICE_UID, BOB_UID],
+    messageType: "TEXT",
+    text: "Hey Bob! Can we chat?",
+    reactions: {},
+    starredBy: [],
+    readBy: [ALICE_UID],
+    forwarded: false,
+    edited: false,
+    deletedForEveryone: false,
+    deletedForUids: [],
+    createdAt: now,
+    updatedAt: now,
+  });
+  batch.update(aliceDb.collection("chats").doc("dm_req_ab"), {
+    lastMessageText: "Hey Bob! Can we chat?",
+    lastMessageType: "TEXT",
+    lastMessageSenderId: ALICE_UID,
+    lastMessageSenderName: "Alice",
+    lastMessageReadBy: [ALICE_UID],
+    requestIntroSent: true,
+    updatedAt: now,
+  });
+  await assertSucceeds(batch.commit());
+
+  // Alice cannot send a second message before Bob accepts
+  await assertFails(
+    aliceDb.collection("chats").doc("dm_req_ab").collection("messages").doc("m_second").set({
+      chatId: "dm_req_ab",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "TEXT",
+      text: "Ping again!",
+      reactions: {},
+      starredBy: [],
+      readBy: [ALICE_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      deletedForUids: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice cannot accept her own request
+  await assertFails(
+    aliceDb.collection("chats").doc("dm_req_ab").update({
+      requestStatus: "ACCEPTED",
+      updatedAt: now,
+    })
+  );
+
+  // Bob cannot leak read receipt while PENDING
+  await assertFails(
+    bobDb.collection("chats").doc("dm_req_ab").update({
+      lastMessageReadBy: [ALICE_UID, BOB_UID],
+      updatedAt: now,
+    })
+  );
+
+  // Bob declines the request; further messages are denied
+  await assertSucceeds(
+    bobDb.collection("chats").doc("dm_req_ab").update({
+      requestStatus: "DECLINED",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("chats").doc("dm_req_ab").collection("messages").doc("m_after_decline").set({
+      chatId: "dm_req_ab",
+      senderId: BOB_UID,
+      senderName: "Bob",
+      memberUids: [ALICE_UID, BOB_UID],
+      messageType: "TEXT",
+      text: "Nope",
+      reactions: {},
+      starredBy: [],
+      readBy: [BOB_UID],
+      forwarded: false,
+      edited: false,
+      deletedForEveryone: false,
+      deletedForUids: [],
+      createdAt: now,
+      updatedAt: now,
     })
   );
 });

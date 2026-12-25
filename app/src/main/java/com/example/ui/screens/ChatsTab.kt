@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MarkChatUnread
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -191,16 +192,17 @@ fun ChatsTab(
     hideLockedChats: Boolean = false,
     lockedChatsSecretCodeHash: String? = null,
     onOpenArchivedChats: () -> Unit = {},
+    onOpenMessageRequests: () -> Unit = {},
     onOpenLockedChats: () -> Unit = {},
     onOpenLockedChatsViaSecretCode: () -> Unit = onOpenLockedChats,
     onToggleLockChat: (ChatThread, Boolean) -> Unit = { _, _ -> },
+    onOpenCommunities: () -> Unit = {},
     messageSearchHits: List<MessageSearchHit> = emptyList(),
     onSearchQueryChanged: (String) -> Unit = {},
     onOpenChatAtMessage: (chatId: String, messageId: String) -> Unit = { cid, _ -> onOpenChat(cid) },
 ) {
     val verde = LocalVerdeColors.current
     val haptic = LocalHapticFeedback.current
-    var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(ChatFilter.ALL) }
     var activeCustomListId by remember { mutableStateOf<String?>(null) }
@@ -211,20 +213,30 @@ fun ChatsTab(
     var showNewGroupDialog by remember { mutableStateOf(false) }
     var contextChat by remember { mutableStateOf<ChatThread?>(null) }
 
-    LaunchedEffect(searchQuery, searchOpen) {
-        onSearchQueryChanged(if (searchOpen) searchQuery else "")
+    LaunchedEffect(searchQuery) {
+        onSearchQueryChanged(searchQuery)
     }
 
     val allChats = (chatsState as? UiState.Success)?.data ?: emptyList()
     val publicUsers = (publicUsersState as? UiState.Success)?.data ?: emptyList()
-    val lockedChats = remember(allChats, lockedChatIds) {
-        allChats.filter { it.id in lockedChatIds }
+    val incomingRequests = remember(allChats, currentUserId) {
+        allChats.filter { it.isPendingIncomingFor(currentUserId) && it.requestIntroSent }
+            .sortedByDescending { it.updatedAt ?: it.createdAt }
     }
-    val unlockedChats = remember(allChats, lockedChatIds) {
-        allChats.filter { it.id !in lockedChatIds }
+    val nonRequestChats = remember(allChats, currentUserId) {
+        allChats.filter { chat ->
+            !chat.isPendingIncomingFor(currentUserId) &&
+                !(chat.isDeclinedRequest() && chat.requestedBy != currentUserId)
+        }
     }
-    val secretCodeMatches = remember(searchOpen, searchQuery, lockedChatsSecretCodeHash) {
-        searchOpen &&
+    val lockedChats = remember(nonRequestChats, lockedChatIds) {
+        nonRequestChats.filter { it.id in lockedChatIds }
+    }
+    val unlockedChats = remember(nonRequestChats, lockedChatIds) {
+        nonRequestChats.filter { it.id !in lockedChatIds }
+    }
+    val secretCodeMatches = remember(searchQuery, lockedChatsSecretCodeHash) {
+        searchQuery.isNotBlank() &&
             !lockedChatsSecretCodeHash.isNullOrBlank() &&
             PreferencesManager.verifySecretCode(searchQuery, lockedChatsSecretCodeHash)
     }
@@ -267,111 +279,64 @@ fun ChatsTab(
                     actionIconContentColor = verde.topBarContent,
                 ),
                 title = {
-                    if (searchOpen) {
-                        Surface(
-                            color = verde.composerBackground,
-                            shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Search,
-                                    contentDescription = null,
-                                    tint = verde.textSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = stringResource(id = R.string.search_chats_hint),
-                                            color = verde.textSecondary,
-                                            fontSize = 15.sp,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = searchQuery,
-                                        onValueChange = { searchQuery = it },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = verde.textPrimary, fontSize = 15.sp),
-                                        cursorBrush = SolidColor(verde.accent),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("search_chats_input"),
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = stringResource(id = R.string.app_name),
-                            color = if (verde.isDark) verde.topBarContent else verde.accent,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 24.sp,
-                            letterSpacing = (-0.4).sp,
-                        )
-                    }
+                    Text(
+                        text = stringResource(id = R.string.app_name),
+                        color = if (verde.isDark) verde.topBarContent else verde.accent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 24.sp,
+                        letterSpacing = (-0.4).sp,
+                    )
                 },
                 actions = {
-                    if (searchOpen) {
-                        IconButton(onClick = {
-                            searchQuery = ""
-                            searchOpen = false
-                        }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Close search")
-                        }
-                    } else {
+                    IconButton(
+                        onClick = onQuickCameraClick,
+                        modifier = Modifier.testTag("camera_shortcut_button"),
+                    ) {
+                        Icon(Icons.Filled.CameraAlt, contentDescription = "Camera")
+                    }
+                    Box {
                         IconButton(
-                            onClick = onQuickCameraClick,
-                            modifier = Modifier.testTag("camera_shortcut_button"),
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier.testTag("chats_overflow_button"),
                         ) {
-                            Icon(Icons.Filled.CameraAlt, contentDescription = "Camera")
+                            Icon(Icons.Filled.MoreVert, contentDescription = "More options")
                         }
-                        IconButton(
-                            onClick = { searchOpen = true },
-                            modifier = Modifier.testTag("search_chats_button"),
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
                         ) {
-                            Icon(Icons.Filled.Search, contentDescription = "Search chats")
-                        }
-                        Box {
-                            IconButton(
-                                onClick = { showOverflowMenu = true },
-                                modifier = Modifier.testTag("chats_overflow_button"),
-                            ) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = "More options")
-                            }
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("New group") },
-                                    leadingIcon = { Icon(Icons.Filled.GroupAdd, contentDescription = null) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showNewGroupDialog = true
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Starred messages") },
-                                    leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onOpenStarredMessages()
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Settings") },
-                                    leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onOpenSettings()
-                                    },
-                                )
-                            }
+                            DropdownMenuItem(
+                                text = { Text("New group") },
+                                leadingIcon = { Icon(Icons.Filled.GroupAdd, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showNewGroupDialog = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("New community") },
+                                leadingIcon = { Icon(Icons.Filled.Group, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenCommunities()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Starred messages") },
+                                leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenStarredMessages()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Settings") },
+                                leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenSettings()
+                                },
+                            )
                         }
                     }
                 },
@@ -396,6 +361,65 @@ fun ChatsTab(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            // Always-visible WhatsApp-style pill search bar directly below header
+            Surface(
+                color = if (verde.isDark) Color(0xFF202C33) else Color(0xFFF0F2F5),
+                shape = RoundedCornerShape(28.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .heightIn(min = 46.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 16.dp, end = if (searchQuery.isNotEmpty()) 4.dp else 16.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = verde.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 12.dp),
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = stringResource(id = R.string.search_chats_hint),
+                                color = verde.textSecondary,
+                                fontSize = 15.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = verde.textPrimary, fontSize = 15.5.sp),
+                            cursorBrush = SolidColor(verde.accent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("search_chats_input"),
+                        )
+                    }
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Clear search",
+                                tint = verde.textSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             // Sleek WhatsApp Filter Chips Row (34dp visual pill inside 48dp min touch target)
             Row(
                 modifier = Modifier
@@ -546,7 +570,6 @@ fun ChatsTab(
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             searchQuery = ""
-                                            searchOpen = false
                                             onOpenLockedChatsViaSecretCode()
                                         }
                                         .padding(horizontal = 20.dp, vertical = 12.dp)
@@ -586,6 +609,63 @@ fun ChatsTab(
                                     }
                                 }
                                 HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                            }
+                        }
+
+                        // Message requests folder row (visible when incoming pending requests exist)
+                        if (activeFilter == ChatFilter.ALL &&
+                            searchQuery.isBlank() &&
+                            incomingRequests.isNotEmpty()
+                        ) {
+                            item(key = "message_requests_folder_header") {
+                                AnimatedVisibility(
+                                    visible = true,
+                                    enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)),
+                                    exit = fadeOut(spring(stiffness = Spring.StiffnessMediumLow)),
+                                ) {
+                                    Column {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 54.dp)
+                                                .pressScale(0.985f)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onOpenMessageRequests()
+                                                }
+                                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                                                .testTag("message_requests_folder_row"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.MarkChatUnread,
+                                                contentDescription = "Message requests",
+                                                tint = verde.accent,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                            Spacer(Modifier.width(20.dp))
+                                            Text(
+                                                text = "Message requests",
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = verde.textPrimary,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Surface(
+                                                color = verde.accent.copy(alpha = 0.14f),
+                                                shape = RoundedCornerShape(12.dp),
+                                            ) {
+                                                Text(
+                                                    text = incomingRequests.size.toString(),
+                                                    color = verde.accent,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        }
+                                        HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                                    }
+                                }
                             }
                         }
 
@@ -1069,8 +1149,13 @@ internal fun SwipeableChatItem(
     val isGroup = ChatType.fromRaw(chat.chatType) != ChatType.DIRECT
     val displayName = chat.resolveDisplayName(currentUserId)
     val peerUid = chat.memberUids.firstOrNull { it != currentUserId }
-    val peerOnline = peerUid != null && publicUsers.any { it.userId == peerUid && it.online }
-    val someoneTyping = chat.typingUids.any { it != currentUserId }
+    val isPendingOutgoing = chat.isPendingOutgoingFor(currentUserId)
+    val isDeclined = chat.isDeclinedRequest()
+    val peerOnline = !isPendingOutgoing &&
+        !isDeclined &&
+        peerUid != null &&
+        publicUsers.any { it.userId == peerUid && it.online }
+    val someoneTyping = !isPendingOutgoing && !isDeclined && chat.typingUids.any { it != currentUserId }
 
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
@@ -1192,6 +1277,8 @@ internal fun SwipeableChatItem(
                         )
                     } else {
                         if (chat.lastMessageSenderId == currentUserId &&
+                            !isPendingOutgoing &&
+                            !isDeclined &&
                             MessageType.fromRaw(chat.lastMessageType) != MessageType.SYSTEM
                         ) {
                             val readByPeer = chat.lastMessageReadBy.any { it != currentUserId } || chat.memberUids.size <= 1
@@ -1231,11 +1318,17 @@ internal fun SwipeableChatItem(
                             val sName = if (chat.lastMessageSenderId == currentUserId) "You" else chat.lastMessageSenderName
                             "$sName: "
                         } else ""
+                        val previewText = when {
+                            isDeclined -> "Request declined"
+                            isPendingOutgoing && chat.requestIntroSent -> "Request sent • ${chat.lastMessageText}"
+                            isPendingOutgoing -> "Send a message to start a chat request"
+                            else -> "$prefix${chat.lastMessageText}"
+                        }
                         Text(
-                            text = "$prefix${chat.lastMessageText}",
+                            text = previewText,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontStyle = if (isDeletedPreview) FontStyle.Italic else FontStyle.Normal,
-                            color = verde.textSecondary,
+                            fontStyle = if (isDeletedPreview || isDeclined) FontStyle.Italic else FontStyle.Normal,
+                            color = if (isPendingOutgoing) verde.accent else verde.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -1268,12 +1361,20 @@ internal fun SwipeableChatItem(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Spacer(Modifier.width(6.dp))
                             Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(10.dp)
+                                    .size(20.dp)
                                     .clip(CircleShape)
                                     .background(UnreadBadgeGreen)
                                     .testTag("unread_dot_${chat.id}"),
-                            )
+                            ) {
+                                Text(
+                                    text = "1",
+                                    color = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                     }
                 }

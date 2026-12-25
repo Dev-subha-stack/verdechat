@@ -76,6 +76,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -323,6 +324,7 @@ fun UpdatesTab(
     onToggleFollowChannel: (Channel) -> Unit,
     onOpenChannelPosts: @Composable (String) -> UiState<List<ChannelPost>>,
     onPostToChannel: (String, String) -> Unit,
+    onOpenSettings: () -> Unit = {},
     onNotice: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -524,6 +526,14 @@ fun UpdatesTab(
                                     onClick = {
                                         showOverflowMenu = false
                                         showCreateChannelDialog = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Settings") },
+                                    leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenSettings()
                                     },
                                 )
                             }

@@ -35,12 +35,16 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -95,14 +99,17 @@ fun CommunitiesTab(
     onCreateCommunityWithAvatar: ((String, String, List<String>, String?) -> Unit)? = null,
     onUpdateCommunity: (communityId: String, linkedGroupIds: List<String>?, announcementText: String?) -> Unit = { _, _, _ -> },
     onOpenGroupChat: (String) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     val verde = LocalVerdeColors.current
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var manageGroupsTarget by remember { mutableStateOf<Community?>(null) }
     var editAnnouncementTarget by remember { mutableStateOf<Community?>(null) }
     val groupChats = remember(chats) {
         chats.filter { ChatType.fromRaw(it.chatType) == ChatType.GROUP }
     }
+    val hasCommunities = (communitiesState as? UiState.Success)?.data?.isNotEmpty() == true
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -122,6 +129,29 @@ fun CommunitiesTab(
                         letterSpacing = (-0.2).sp,
                     )
                 },
+                actions = {
+                    Box {
+                        IconButton(
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier.testTag("communities_overflow_button"),
+                        ) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "More options")
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Settings") },
+                                leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenSettings()
+                                },
+                            )
+                        }
+                    }
+                },
             )
         },
     ) { innerPadding ->
@@ -130,10 +160,11 @@ fun CommunitiesTab(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showCreateDialog = true }
+            if (hasCommunities) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showCreateDialog = true }
                     .padding(horizontal = 16.dp, vertical = 14.dp)
                     .testTag("new_community_row"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -176,7 +207,8 @@ fun CommunitiesTab(
                     )
                 }
             }
-            HorizontalDivider(color = verde.divider, thickness = 6.dp)
+                HorizontalDivider(color = verde.divider, thickness = 6.dp)
+            }
 
             when (communitiesState) {
                 is UiState.Loading -> {
@@ -194,54 +226,70 @@ fun CommunitiesTab(
                     if (communities.isEmpty()) {
                         Column(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(32.dp),
+                                .fillMaxSize()
+                                .padding(horizontal = 32.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                         ) {
-                            Surface(
-                                color = verde.accent.copy(alpha = 0.12f),
-                                shape = CircleShape,
-                                modifier = Modifier.size(88.dp),
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(124.dp)
+                                    .clip(RoundedCornerShape(32.dp))
+                                    .background(verde.brandGreen.copy(alpha = 0.14f)),
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Groups,
-                                        contentDescription = null,
-                                        tint = verde.accent,
-                                        modifier = Modifier.size(44.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Filled.Groups,
+                                    contentDescription = null,
+                                    tint = verde.brandGreen,
+                                    modifier = Modifier.size(64.dp),
+                                )
                             }
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(28.dp))
                             Text(
                                 text = "Stay connected with a community",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold,
+                                color = verde.textPrimary,
                                 textAlign = TextAlign.Center,
                             )
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(10.dp))
                             Text(
-                                text = "Communities bring members together in topic-based groups and make it easy to send admin announcements.",
+                                text = "Communities bring members together in topic-based groups, and make it easy to get admin announcements.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = verde.textSecondary,
                                 textAlign = TextAlign.Center,
+                                lineHeight = 20.sp,
                             )
-                            Spacer(Modifier.height(18.dp))
+                            Spacer(Modifier.height(28.dp))
                             Surface(
-                                color = verde.accent,
-                                shape = RoundedCornerShape(24.dp),
+                                color = verde.brandGreen,
+                                shape = RoundedCornerShape(28.dp),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(24.dp))
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(28.dp))
                                     .clickable { showCreateDialog = true }
                                     .testTag("start_community_cta"),
                             ) {
-                                Text(
-                                    text = "Start your community",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(vertical = 13.dp),
+                                ) {
+                                    Text(
+                                        text = "Start your community",
+                                        color = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp,
+                                    )
+                                }
                             }
+                            Spacer(Modifier.height(24.dp))
+                            Text(
+                                text = "Tip: Link existing groups from your Chats tab.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = verde.textSecondary,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                     } else {
                         LazyColumn(

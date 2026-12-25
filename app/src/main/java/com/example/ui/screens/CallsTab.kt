@@ -44,21 +44,33 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.filled.AddIcCall
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -70,6 +82,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -145,9 +158,16 @@ fun CallsTab(
     callsState: UiState<List<CallLog>>,
     publicUsers: List<UserPublic>,
     onStartCall: (ActiveCallSession) -> Unit,
+    onClearCallLog: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     val verde = LocalVerdeColors.current
     var showNewCallSheet by remember { mutableStateOf(false) }
+    var newCallSheetFilterType by remember { mutableStateOf<CallType?>(null) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
     val callableUsers = remember(publicUsers, currentUserId) {
         publicUsers.filter { it.userId != currentUserId }
     }
@@ -163,12 +183,98 @@ fun CallsTab(
                     actionIconContentColor = verde.topBarContent,
                 ),
                 title = {
-                    Text(
-                        text = "Calls",
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 23.sp,
-                        letterSpacing = (-0.2).sp,
-                    )
+                    if (searchOpen) {
+                        Surface(
+                            color = if (verde.isDark) Color(0xFF202C33) else Color(0xFFF0F2F5),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Search,
+                                    contentDescription = null,
+                                    tint = verde.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = "Search calls...",
+                                            color = verde.textSecondary,
+                                            fontSize = 15.sp,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = verde.textPrimary, fontSize = 15.sp),
+                                        cursorBrush = SolidColor(verde.accent),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("search_calls_input"),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Calls",
+                            fontWeight = FontWeight.Normal,
+                            fontSize = 23.sp,
+                            letterSpacing = (-0.2).sp,
+                        )
+                    }
+                },
+                actions = {
+                    if (searchOpen) {
+                        IconButton(onClick = {
+                            searchQuery = ""
+                            searchOpen = false
+                        }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Close search")
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { searchOpen = true },
+                            modifier = Modifier.testTag("search_calls_button"),
+                        ) {
+                            Icon(Icons.Filled.Search, contentDescription = "Search calls")
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.testTag("calls_overflow_button"),
+                            ) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "More options")
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Clear call log") },
+                                    leadingIcon = { Icon(Icons.Filled.DeleteSweep, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showClearConfirmDialog = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Settings") },
+                                    leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenSettings()
+                                    },
+                                )
+                            }
+                        }
+                    }
                 },
             )
         },
@@ -198,45 +304,99 @@ fun CallsTab(
                 }
             }
             is UiState.Success -> {
-                val calls = callsState.data
-                if (calls.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                            .padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Call,
-                            contentDescription = null,
-                            tint = EmeraldPrimary.copy(alpha = 0.6f),
-                            modifier = Modifier.size(64.dp),
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text("No recent calls", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(6.dp))
+                val query = searchQuery.trim().lowercase()
+                val calls = remember(callsState.data, query) {
+                    if (query.isEmpty()) callsState.data
+                    else callsState.data.filter { it.peerName.lowercase().contains(query) }
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    if (query.isEmpty()) {
+                        item(key = "quick_actions_row") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                            ) {
+                                CallQuickActionButton(
+                                    icon = Icons.Filled.Call,
+                                    label = "Voice",
+                                    onClick = {
+                                        newCallSheetFilterType = CallType.VOICE
+                                        showNewCallSheet = true
+                                    },
+                                    testTag = "quick_voice_call_button",
+                                )
+                                CallQuickActionButton(
+                                    icon = Icons.Filled.Videocam,
+                                    label = "Video",
+                                    onClick = {
+                                        newCallSheetFilterType = CallType.VIDEO
+                                        showNewCallSheet = true
+                                    },
+                                    testTag = "quick_video_call_button",
+                                )
+                                CallQuickActionButton(
+                                    icon = Icons.Filled.People,
+                                    label = "Contacts",
+                                    onClick = {
+                                        newCallSheetFilterType = null
+                                        showNewCallSheet = true
+                                    },
+                                    testTag = "quick_contacts_call_button",
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "recent_header") {
                         Text(
-                            text = "Tap the call button below or inside any chat to start a voice or video call.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = verde.textSecondary,
-                            textAlign = TextAlign.Center,
+                            text = "Recent",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = verde.textPrimary,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding),
-                    ) {
-                        item(key = "recent_header") {
-                            Text(
-                                text = "Recent",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                            )
+
+                    if (calls.isEmpty()) {
+                        item(key = "empty_calls") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 32.dp, vertical = 48.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Call,
+                                    contentDescription = null,
+                                    tint = verde.brandGreen.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(56.dp),
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = if (query.isNotEmpty()) "No matching calls" else "No recent calls",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = verde.textPrimary,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = if (query.isNotEmpty()) {
+                                        "No calls matched \"$searchQuery\"."
+                                    } else {
+                                        "Tap Voice, Video, or the call button below to start a call."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = verde.textSecondary,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
+                    } else {
                         items(calls, key = { it.id }) { log ->
                             val isMissed = CallDirection.fromRaw(log.direction) == CallDirection.MISSED
                             val callType = CallType.fromRaw(log.callType)
@@ -247,36 +407,12 @@ fun CallsTab(
                                 CallDirection.OUTGOING -> Icons.AutoMirrored.Filled.CallMade
                                 CallDirection.MISSED -> Icons.AutoMirrored.Filled.CallMissed
                             }
-                            ListItem(
-                                headlineContent = {
-                                    Text(
-                                        text = log.peerName,
-                                        color = if (isMissed) MissedCallRed else verde.textPrimary,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                },
-                                supportingContent = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = dirIcon,
-                                            contentDescription = null,
-                                            tint = if (isMissed) MissedCallRed else EmeraldPrimary,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        val durText = if (log.durationSeconds > 0L) " • ${log.durationSeconds}s" else ""
-                                        Text(
-                                            text = "${TimestampFormatter.formatChatListTime(log.createdAt)}$durText",
-                                            color = verde.textSecondary,
-                                        )
-                                    }
-                                },
-                                leadingContent = {
-                                    UserAvatar(name = log.peerName, photoUrl = resolvedPeerPhoto, size = 46.dp)
-                                },
-                                trailingContent = {
-                                    if (log.peerUid != currentUserId) {
-                                        IconButton(onClick = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (log.peerUid != currentUserId) {
                                             onStartCall(
                                                 ActiveCallSession(
                                                     peerUid = log.peerUid,
@@ -285,16 +421,60 @@ fun CallsTab(
                                                     callType = callType,
                                                 )
                                             )
-                                        }) {
-                                            Icon(
-                                                imageVector = if (callType == CallType.VIDEO) Icons.Filled.Videocam else Icons.Filled.Call,
-                                                contentDescription = "Call again",
-                                                tint = EmeraldPrimary,
-                                            )
                                         }
                                     }
-                                },
-                            )
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            ) {
+                                UserAvatar(name = log.peerName, photoUrl = resolvedPeerPhoto, size = 48.dp)
+                                Spacer(Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = log.peerName,
+                                        color = if (isMissed) MissedCallRed else verde.textPrimary,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 16.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = dirIcon,
+                                            contentDescription = null,
+                                            tint = if (isMissed) MissedCallRed else verde.brandGreen,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        val timeLabel = TimestampFormatter.formatCallTime(log.createdAt)
+                                        val durText = if (log.durationSeconds > 0L) " • ${log.durationSeconds}s" else ""
+                                        Text(
+                                            text = "$timeLabel$durText",
+                                            color = verde.textSecondary,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (log.peerUid != currentUserId) {
+                                    IconButton(onClick = {
+                                        onStartCall(
+                                            ActiveCallSession(
+                                                peerUid = log.peerUid,
+                                                peerName = log.peerName,
+                                                peerPhotoUrl = resolvedPeerPhoto,
+                                                callType = callType,
+                                            )
+                                        )
+                                    }) {
+                                        Icon(
+                                            imageVector = if (callType == CallType.VIDEO) Icons.Filled.Videocam else Icons.Filled.Call,
+                                            contentDescription = "Call again",
+                                            tint = verde.textPrimary,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -302,11 +482,41 @@ fun CallsTab(
         }
     }
 
+    if (showClearConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirmDialog = false },
+            title = { Text("Clear call log?") },
+            text = { Text("This will remove all calls from your call history.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearConfirmDialog = false
+                        onClearCallLog()
+                    },
+                ) {
+                    Text("Clear", color = MissedCallRed)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirmDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (showNewCallSheet) {
-        ModalBottomSheet(onDismissRequest = { showNewCallSheet = false }) {
+        ModalBottomSheet(onDismissRequest = {
+            showNewCallSheet = false
+            newCallSheetFilterType = null
+        }) {
             Column(modifier = Modifier.padding(bottom = 24.dp)) {
                 Text(
-                    text = "Start a call",
+                    text = when (newCallSheetFilterType) {
+                        CallType.VOICE -> "Start voice call"
+                        CallType.VIDEO -> "Start video call"
+                        null -> "Start a call"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 )
@@ -373,6 +583,46 @@ fun CallsTab(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CallQuickActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    val verde = LocalVerdeColors.current
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag(testTag),
+    ) {
+        Surface(
+            color = if (verde.isDark) Color(0xFF1F2C34) else Color(0xFFF0F2F5),
+            shape = CircleShape,
+            modifier = Modifier.size(54.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = verde.textPrimary,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = verde.textPrimary,
+        )
     }
 }
 

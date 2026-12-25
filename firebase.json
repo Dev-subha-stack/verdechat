@@ -2,7 +2,8 @@
   "firestore": [
     {
       "database": "ai-studio-android-verdecha-a94d4d17-a7bd-47f7-ab92-0a340796473b",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "emulators": {

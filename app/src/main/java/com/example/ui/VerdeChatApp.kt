@@ -29,12 +29,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
@@ -119,6 +123,7 @@ import com.example.ui.screens.CommunitiesTab
 import com.example.ui.screens.IncomingCallDialog
 import com.example.ui.screens.LockedChatsScreen
 import com.example.ui.screens.MediaPreviewDialog
+import com.example.ui.screens.MessageRequestsScreen
 import com.example.ui.screens.PinSetupDialog
 import com.example.ui.screens.PinVerifyDialog
 import com.example.ui.screens.SettingsScreen
@@ -147,6 +152,7 @@ private sealed interface SubRoute {
     data object Starred : SubRoute
     data object Archived : SubRoute
     data object LockedChats : SubRoute
+    data object MessageRequests : SubRoute
     data object AdminPanel : SubRoute
 }
 
@@ -317,9 +323,7 @@ private fun AuthenticatedApp(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val dbId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(dbId)
-                MessagingViewModel(app.applicationContext, MessagingRepository(db), user.uid)
+                MessagingViewModel(app.applicationContext, MessagingRepository(app.applicationContext), user.uid)
             }
         },
     )
@@ -387,7 +391,15 @@ private fun AuthenticatedApp(
         allChats.filter { it.id !in lockedChatIds }
     }
     val archivedChats = remember(unlockedChats, user.uid) {
-        unlockedChats.filter { user.uid in it.archivedBy }
+        unlockedChats.filter { user.uid in it.archivedBy && !it.isPendingRequest() && !it.isDeclinedRequest() }
+    }
+    val incomingRequests = remember(unlockedChats, user.uid) {
+        unlockedChats
+            .filter { it.isPendingIncomingFor(user.uid) && it.requestIntroSent }
+            .sortedByDescending { (it.updatedAt ?: it.createdAt)?.seconds ?: 0L }
+    }
+    val defaultVisibleChats = remember(unlockedChats, user.uid) {
+        unlockedChats.filter { !it.isPendingIncomingFor(user.uid) && !it.isDeclinedRequest() }
     }
     val lockedChats = remember(allChats, lockedChatIds) {
         allChats.filter { it.id in lockedChatIds }
@@ -532,10 +544,10 @@ private fun AuthenticatedApp(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpanded = maxWidth >= 840.dp
         val selectedChatId = (subRoute as? SubRoute.Chat)?.chatId
-            ?: if (isExpanded) unlockedChats.firstOrNull()?.id else null
+            ?: if (isExpanded) defaultVisibleChats.firstOrNull()?.id else null
         val visibleOpenChatId = when {
             subRoute is SubRoute.Chat -> (subRoute as SubRoute.Chat).chatId
-            isExpanded && activeTab == HomeTab.CHATS && subRoute is SubRoute.Home -> unlockedChats.firstOrNull()?.id
+            isExpanded && activeTab == HomeTab.CHATS && subRoute is SubRoute.Home -> defaultVisibleChats.firstOrNull()?.id
             else -> null
         }
 
@@ -555,6 +567,7 @@ private fun AuthenticatedApp(
                 is SubRoute.Starred -> SubRoute.Starred
                 is SubRoute.Archived -> SubRoute.Archived
                 is SubRoute.LockedChats -> SubRoute.LockedChats
+                is SubRoute.MessageRequests -> SubRoute.MessageRequests
                 is SubRoute.Chat -> if (chatReturnRoute != SubRoute.Home) subRoute else SubRoute.Home
                 else -> SubRoute.Home
             }
@@ -697,6 +710,21 @@ private fun AuthenticatedApp(
                 },
                 onToggleChatFlag = { chat, field -> vm.toggleChatFlag(chat, field) },
                 onToggleLockChat = requestToggleLockChat,
+            )
+        } else if (route is SubRoute.MessageRequests) {
+            MessageRequestsScreen(
+                currentUserId = user.uid,
+                selfPhotoUrl = selfPhotoUrl,
+                requests = incomingRequests,
+                publicUsers = publicUsers,
+                onBack = {
+                    chatReturnRoute = SubRoute.Home
+                    subRoute = SubRoute.Home
+                },
+                onOpenRequest = { cid ->
+                    chatReturnRoute = SubRoute.MessageRequests
+                    subRoute = SubRoute.Chat(cid)
+                },
             )
         } else if (route is SubRoute.LockedChats) {
             LockedChatsScreen(
@@ -933,14 +961,28 @@ private fun AuthenticatedApp(
                         VerticalDivider(color = verde.divider)
                     }
 
-                    AnimatedContent(
-                        targetState = activeTab,
-                        transitionSpec = {
-                            fadeIn(tween(180)) togetherWith fadeOut(tween(140))
-                        },
-                        label = "homeTabTransition",
+                    val pagerState = rememberPagerState(
+                        initialPage = activeTab.ordinal,
+                        pageCount = { HomeTab.entries.size },
+                    )
+                    LaunchedEffect(activeTab) {
+                        if (pagerState.currentPage != activeTab.ordinal) {
+                            pagerState.animateScrollToPage(activeTab.ordinal)
+                        }
+                    }
+                    LaunchedEffect(pagerState.currentPage) {
+                        val pageTab = HomeTab.entries.getOrNull(pagerState.currentPage)
+                        if (pageTab != null && pageTab != activeTab) {
+                            activeTab = pageTab
+                        }
+                    }
+
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
-                    ) { tab ->
+                    ) { page ->
+                        val tab = HomeTab.entries[page]
                         when (tab) {
                             HomeTab.CHATS -> {
                                 if (isExpanded) {
@@ -991,12 +1033,14 @@ private fun AuthenticatedApp(
                                                 hideLockedChats = hideLockedChats,
                                                 lockedChatsSecretCodeHash = lockedChatsSecretCodeHash,
                                                 onOpenArchivedChats = { subRoute = SubRoute.Archived },
+                                                onOpenMessageRequests = { subRoute = SubRoute.MessageRequests },
                                                 onOpenLockedChats = openLockedChatsPage,
                                                 onOpenLockedChatsViaSecretCode = {
                                                     isLockedFolderUnlocked = true
                                                     subRoute = SubRoute.LockedChats
                                                 },
                                                 onToggleLockChat = requestToggleLockChat,
+                                                onOpenCommunities = { activeTab = HomeTab.COMMUNITIES },
                                                 messageSearchHits = messageSearchHits,
                                                 onSearchQueryChanged = { globalSearchQuery = it },
                                                 onOpenChatAtMessage = { cid, mid ->
@@ -1108,12 +1152,14 @@ private fun AuthenticatedApp(
                                         hideLockedChats = hideLockedChats,
                                         lockedChatsSecretCodeHash = lockedChatsSecretCodeHash,
                                         onOpenArchivedChats = { subRoute = SubRoute.Archived },
+                                        onOpenMessageRequests = { subRoute = SubRoute.MessageRequests },
                                         onOpenLockedChats = openLockedChatsPage,
                                         onOpenLockedChatsViaSecretCode = {
                                             isLockedFolderUnlocked = true
                                             subRoute = SubRoute.LockedChats
                                         },
                                         onToggleLockChat = requestToggleLockChat,
+                                        onOpenCommunities = { activeTab = HomeTab.COMMUNITIES },
                                         messageSearchHits = messageSearchHits,
                                         onSearchQueryChanged = { globalSearchQuery = it },
                                         onOpenChatAtMessage = { cid, mid ->
@@ -1145,6 +1191,7 @@ private fun AuthenticatedApp(
                                         vm.postsForChannel(channelId).collectAsStateWithLifecycle().value
                                     },
                                     onPostToChannel = { channelId, text -> vm.postToChannel(channelId, text) },
+                                    onOpenSettings = { subRoute = SubRoute.Settings },
                                     onNotice = { msg -> vm.emitNotice(msg) },
                                 )
                             }
@@ -1167,6 +1214,7 @@ private fun AuthenticatedApp(
                                         allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
                                         subRoute = SubRoute.Chat(cid)
                                     },
+                                    onOpenSettings = { subRoute = SubRoute.Settings },
                                 )
                             }
 
@@ -1176,6 +1224,8 @@ private fun AuthenticatedApp(
                                     callsState = callsState,
                                     publicUsers = publicUsers,
                                     onStartCall = { session -> activeCall = session },
+                                    onClearCallLog = { vm.clearCallLogs() },
+                                    onOpenSettings = { subRoute = SubRoute.Settings },
                                 )
                             }
                         }
@@ -1183,6 +1233,16 @@ private fun AuthenticatedApp(
                 }
             }
         }
+        }
+        if (effectiveRoute !is SubRoute.Home) {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(bottom = 68.dp),
+            )
         }
     }
 
@@ -1361,6 +1421,7 @@ private fun ChatDetailHost(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val messagesState by vm.messagesForChat(chat.id).collectAsStateWithLifecycle()
+    val messageLimit by vm.messageLimitForChat(chat.id).collectAsStateWithLifecycle()
     val scheduledMessages by vm.scheduledMessages.collectAsStateWithLifecycle()
     val savedStickers by vm.savedStickers.collectAsStateWithLifecycle()
     val pendingUploads by vm.pendingUploads.collectAsStateWithLifecycle()
@@ -1397,7 +1458,7 @@ private fun ChatDetailHost(
         downloadedMediaIds = downloadedMediaIds,
         downloadingProgress = downloadingProgress,
         pendingUploads = pendingUploads,
-        readReceiptsEnabled = readReceipts,
+        readReceiptsEnabled = readReceipts && !chat.isPendingRequest() && !chat.isDeclinedRequest(),
         showBackButton = showBackButton,
         onBack = onBack,
         onSendText = { text, reply, burn, effect ->
@@ -1530,7 +1591,7 @@ private fun ChatDetailHost(
         onToggleArchive = { vm.toggleChatFlag(chat, "archivedBy") },
         onOpenStarredMessages = onOpenStarredMessages,
         initialFocusMessageId = initialFocusMessageId,
-        hideOthersPresence = userPrivate?.lastSeenVisibility == "NOBODY",
+        hideOthersPresence = (userPrivate?.lastSeenVisibility == "NOBODY") || chat.isPendingRequest() || chat.isDeclinedRequest(),
         isChatLocked = isChatLocked,
         onToggleLockChat = onToggleLockChat,
         isPeerBlocked = run {
@@ -1544,6 +1605,19 @@ private fun ChatDetailHost(
             if (peerUid != null) {
                 val blockedNow = peerUid in (userPrivate?.blockedUids ?: emptyList())
                 vm.toggleBlockUser(peerUid, chat.resolveDisplayName(vm.currentUserId), !blockedNow)
+            }
+        },
+        canLoadOlderMessages = ((messagesState as? UiState.Success)?.data?.size ?: 0) >= messageLimit.toInt() &&
+            messageLimit < 500L,
+        onLoadOlderMessages = { vm.loadOlderMessages(chat.id) },
+        onAcceptRequest = { vm.acceptChatRequest(chat) },
+        onDeclineRequest = { vm.declineChatRequest(chat) { onBack() } },
+        onBlockRequest = {
+            val peerUid = chat.requestedBy ?: chat.memberUids.firstOrNull { it != vm.currentUserId }
+            if (peerUid != null) {
+                vm.blockAndDeclineRequest(chat, peerUid, chat.resolveDisplayName(vm.currentUserId)) {
+                    onBack()
+                }
             }
         },
         onPreviewNotification = {

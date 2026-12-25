@@ -15,6 +15,15 @@ enum class ChatType {
     }
 }
 
+enum class ChatRequestStatus {
+    PENDING, ACCEPTED, DECLINED;
+
+    companion object {
+        fun fromRaw(raw: String?): ChatRequestStatus =
+            entries.firstOrNull { it.name == raw } ?: ACCEPTED
+    }
+}
+
 enum class MessageType {
     TEXT, IMAGE, VIDEO, AUDIO, GIF, STICKER, POLL, LOCATION, DOCUMENT, SPLIT_BILL, SYSTEM, CALL;
 
@@ -172,11 +181,40 @@ data class ChatThread(
     val addMembersAdminsOnly: Boolean = false,
     val approveNewMembers: Boolean = false,
     val communityId: String? = null,
+    val requestStatus: String? = null,
+    val requestedBy: String? = null,
+    val requestRecipientUid: String? = null,
+    val requestIntroSent: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    fun effectiveRequestStatus(): ChatRequestStatus =
+        if (ChatType.fromRaw(chatType) != ChatType.DIRECT || memberUids.size <= 1) {
+            ChatRequestStatus.ACCEPTED
+        } else {
+            ChatRequestStatus.fromRaw(requestStatus)
+        }
+
+    fun isPendingRequest(): Boolean =
+        effectiveRequestStatus() == ChatRequestStatus.PENDING
+
+    fun isDeclinedRequest(): Boolean =
+        effectiveRequestStatus() == ChatRequestStatus.DECLINED
+
+    fun isPendingIncomingFor(currentUserId: String): Boolean =
+        isPendingRequest() &&
+            !isSelfChat(currentUserId) &&
+            (requestRecipientUid == currentUserId || (requestedBy != null && requestedBy != currentUserId))
+
+    fun isPendingOutgoingFor(currentUserId: String): Boolean =
+        isPendingRequest() &&
+            !isSelfChat(currentUserId) &&
+            requestedBy == currentUserId
+
     fun isUnreadFor(currentUserId: String): Boolean =
         !isSelfChat(currentUserId) &&
+            !isPendingRequest() &&
+            !isDeclinedRequest() &&
             lastMessageSenderId.isNotBlank() &&
             lastMessageSenderId != currentUserId &&
             currentUserId !in lastMessageReadBy

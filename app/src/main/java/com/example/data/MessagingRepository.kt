@@ -16,6 +16,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.PersistentCacheSettings
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Date
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -47,6 +49,8 @@ class MessagingRepository(
     )
 
     companion object {
+        const val DEFAULT_MESSAGE_PAGE_SIZE = 50L
+        private const val STATUS_TTL_MS = 24L * 60L * 60L * 1000L
         private const val FIRESTORE_CACHE_SIZE_BYTES = 50L * 1024L * 1024L // 50 MB local disk cache
 
         private fun createConfiguredFirestore(context: Context): FirebaseFirestore {
@@ -157,35 +161,8 @@ class MessagingRepository(
             }
 
             // Ensure WhatsApp's "Message Yourself" self-chat exists for instant real messaging
-            val selfChatId = "self_$uid"
-            currentPath = "chats/$selfChatId"
-            val selfChatRef = db.collection("chats").document(selfChatId)
-            val selfChatSnap = selfChatRef.get().await()
-            if (!selfChatSnap.exists()) {
-                val selfChatPayload = mapOf(
-                    "chatType" to ChatType.DIRECT.name,
-                    "title" to displayName.take(80),
-                    "avatarUrl" to photoUrl,
-                    "createdBy" to uid,
-                    "memberUids" to listOf(uid),
-                    "adminUids" to listOf(uid),
-                    "memberNames" to mapOf(uid to displayName.take(80)),
-                    "lastMessageText" to "Message yourself — notes, reminders, media",
-                    "lastMessageType" to MessageType.TEXT.name,
-                    "lastMessageSenderId" to uid,
-                    "lastMessageSenderName" to displayName.take(80),
-                    "lastMessageReadBy" to listOf(uid),
-                    "archivedBy" to emptyList<String>(),
-                    "pinnedBy" to listOf(uid),
-                    "mutedBy" to emptyList<String>(),
-                    "favoritedBy" to emptyList<String>(),
-                    "typingUids" to emptyList<String>(),
-                    "disappearingSeconds" to 0L,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ).filterValues { it != null }
-                selfChatRef.set(selfChatPayload).await()
-            }
+            currentPath = "chats/self_$uid"
+            ensureSelfChatExists(uid, displayName, photoUrl)
 
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -208,12 +185,13 @@ class MessagingRepository(
         )
     }
 
-    fun observePublicUsers(): Flow<List<UserPublic>> = flow {
+    fun observePublicUsers(limit: Long = 100L): Flow<List<UserPublic>> = flow {
         requireUserId()
         val path = "users_public"
         emitAll(
             db.collection("users_public")
                 .whereEqualTo("discoverable", true)
+                .limit(limit.coerceIn(1L, 200L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(UserPublic::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -224,13 +202,15 @@ class MessagingRepository(
         )
     }
 
-    fun observeChats(uid: String): Flow<List<ChatThread>> = flow {
+    fun observeChats(uid: String, limit: Long = 50L): Flow<List<ChatThread>> = flow {
         val current = requireUserId()
         check(current == uid) { "Cross-user chat query forbidden" }
         val path = "chats"
         emitAll(
             db.collection("chats")
                 .whereArrayContains("memberUids", uid)
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 100L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(ChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -244,13 +224,19 @@ class MessagingRepository(
         )
     }
 
-    fun observeMessages(chatId: String, uid: String): Flow<List<ChatMessage>> = flow {
+    fun observeMessages(
+        chatId: String,
+        uid: String,
+        limit: Long = DEFAULT_MESSAGE_PAGE_SIZE,
+    ): Flow<List<ChatMessage>> = flow {
         val current = requireUserId()
         check(current == uid) { "Cross-user message query forbidden" }
         val path = "chats/$chatId/messages"
         emitAll(
             db.collection("chats").document(chatId).collection("messages")
                 .whereArrayContains("memberUids", uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 500L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -266,21 +252,30 @@ class MessagingRepository(
         val currentUid = requireUserId()
         val effectiveUid = uid?.takeIf { it.isNotBlank() } ?: currentUid
         val path = "statuses"
+        val cutoff = Timestamp(Date(System.currentTimeMillis() - STATUS_TTL_MS))
 
         val publicFlow = db.collection("statuses")
             .whereEqualTo("visibility", "PUBLIC")
+            .whereGreaterThan("createdAt", cutoff)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(60L)
             .snapshots()
             .map { it.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             .wrapFirestoreFlow(path)
 
         val sharedFlow = db.collection("statuses")
             .whereArrayContains("allowedUids", effectiveUid)
+            .whereGreaterThan("createdAt", cutoff)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(60L)
             .snapshots()
             .map { it.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             .catch { emit(emptyList()) }
 
         val ownFlow = db.collection("statuses")
             .whereEqualTo("authorId", effectiveUid)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(60L)
             .snapshots()
             .map { it.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             .catch { emit(emptyList()) }
@@ -295,14 +290,16 @@ class MessagingRepository(
         emitAll(
             combine(publicFlow, sharedFlow, ownFlow, clockTickerFlow) { pub, shared, own, nowMs ->
                 // Auto-delete any of the signed-in user's own statuses once past 24 hours
-                own.forEach { st ->
-                    if (st.id.isNotBlank() && st.authorId == currentUid && st.isExpiredAt(nowMs)) {
-                        if (purgedExpiredStatusIds.add(st.id)) {
-                            cleanupScope.launch {
-                                runCatching { db.document("statuses/${st.id}").delete().await() }
-                                    .onFailure { purgedExpiredStatusIds.remove(st.id) }
+                val expiredRefs = own.filter { st ->
+                    st.id.isNotBlank() && st.authorId == currentUid && st.isExpiredAt(nowMs) &&
+                        purgedExpiredStatusIds.add(st.id)
+                }
+                if (expiredRefs.isNotEmpty()) {
+                    cleanupScope.launch {
+                        batchDeleteRefs(expiredRefs.map { db.document("statuses/${it.id}") })
+                            .onFailure {
+                                expiredRefs.forEach { st -> purgedExpiredStatusIds.remove(st.id) }
                             }
-                        }
                     }
                 }
                 (pub + shared + own)
@@ -321,24 +318,29 @@ class MessagingRepository(
         runCatching {
             val snap = db.collection("statuses")
                 .whereEqualTo("authorId", currentUid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(200L)
                 .get()
                 .await()
             val docs = snap.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            docs.forEach { st ->
-                if (st.id.isNotBlank() && st.isExpiredAt(nowMs) && purgedExpiredStatusIds.add(st.id)) {
-                    runCatching { db.document("statuses/${st.id}").delete().await() }
-                        .onFailure { purgedExpiredStatusIds.remove(st.id) }
-                }
+            val expired = docs.filter { st ->
+                st.id.isNotBlank() && st.isExpiredAt(nowMs) && purgedExpiredStatusIds.add(st.id)
+            }
+            if (expired.isNotEmpty()) {
+                batchDeleteRefs(expired.map { db.document("statuses/${it.id}") })
+                    .onFailure { expired.forEach { st -> purgedExpiredStatusIds.remove(st.id) } }
             }
         }
     }
 
-    fun observeChannels(): Flow<List<Channel>> = flow {
+    fun observeChannels(limit: Long = 50L): Flow<List<Channel>> = flow {
         requireUserId()
         val path = "channels"
         emitAll(
             db.collection("channels")
                 .whereEqualTo("visibility", "PUBLIC")
+                .orderBy("followerCount", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 100L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(Channel::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -348,12 +350,14 @@ class MessagingRepository(
         )
     }
 
-    fun observeChannelPosts(channelId: String): Flow<List<ChannelPost>> = flow {
+    fun observeChannelPosts(channelId: String, limit: Long = 50L): Flow<List<ChannelPost>> = flow {
         requireUserId()
         val path = "channels/$channelId/posts"
         emitAll(
             db.collection("channels").document(channelId).collection("posts")
                 .whereEqualTo("visibility", "PUBLIC")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 100L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(ChannelPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -363,13 +367,15 @@ class MessagingRepository(
         )
     }
 
-    fun observeCommunities(uid: String): Flow<List<Community>> = flow {
+    fun observeCommunities(uid: String, limit: Long = 50L): Flow<List<Community>> = flow {
         val current = requireUserId()
         check(current == uid) { "Cross-user community query forbidden" }
         val path = "communities"
         emitAll(
             db.collection("communities")
                 .whereArrayContains("memberUids", uid)
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 100L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(Community::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -379,12 +385,14 @@ class MessagingRepository(
         )
     }
 
-    fun observeCallLogs(uid: String): Flow<List<CallLog>> = flow {
+    fun observeCallLogs(uid: String, limit: Long = 100L): Flow<List<CallLog>> = flow {
         val current = requireUserId()
         check(current == uid) { "Cross-user call query forbidden" }
         val path = "users/$uid/calls"
         emitAll(
             db.collection("users").document(uid).collection("calls")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 200L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(CallLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -402,15 +410,19 @@ class MessagingRepository(
         return try {
             val myUid = requireUserId()
             if (peer.userId == myUid) {
+                val safeName = currentUserName.ifBlank { peer.displayName }.ifBlank { "You" }
+                ensureSelfChatExists(myUid, safeName, peer.photoUrl)
                 return Result.success("self_$myUid")
             }
             val sorted = listOf(myUid, peer.userId).sorted()
             val chatId = "dm_${sorted[0].take(20)}_${sorted[1].take(20)}"
-            val existingChats = db.collection("chats")
-                .whereArrayContains("memberUids", myUid)
-                .get()
-                .await()
-            val alreadyExists = existingChats.documents.any { it.id == chatId }
+            val chatRef = db.collection("chats").document(chatId)
+            val alreadyExists = try {
+                chatRef.get().await().exists()
+            } catch (e: FirebaseFirestoreException) {
+                // Strict allow get denies reading missing non-self chat documents
+                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) false else throw e
+            }
             if (!alreadyExists) {
                 val payload = mapOf(
                     "chatType" to ChatType.DIRECT.name,
@@ -422,7 +434,7 @@ class MessagingRepository(
                         myUid to currentUserName.take(80),
                         peer.userId to peer.displayName.take(80),
                     ),
-                    "lastMessageText" to "Tap to start chatting",
+                    "lastMessageText" to "Send a message to start a chat request",
                     "lastMessageType" to MessageType.TEXT.name,
                     "lastMessageSenderId" to myUid,
                     "lastMessageSenderName" to currentUserName.take(80),
@@ -433,6 +445,10 @@ class MessagingRepository(
                     "favoritedBy" to emptyList<String>(),
                     "typingUids" to emptyList<String>(),
                     "disappearingSeconds" to 0L,
+                    "requestStatus" to ChatRequestStatus.PENDING.name,
+                    "requestedBy" to myUid,
+                    "requestRecipientUid" to peer.userId,
+                    "requestIntroSent" to false,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ).filterValues { it != null }
@@ -552,11 +568,12 @@ class MessagingRepository(
                 }.take(180)
             }
 
+            val safeMembers = (chat.memberUids + uid).filter { it.isNotBlank() }.distinct().take(50)
             val payload = mapOf(
                 "chatId" to chat.id,
                 "senderId" to uid,
                 "senderName" to cleanSender,
-                "memberUids" to chat.memberUids.take(50),
+                "memberUids" to safeMembers,
                 "messageType" to messageType.name,
                 "text" to cleanText,
                 "mediaData" to mediaData,
@@ -587,8 +604,6 @@ class MessagingRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
 
-            msgRef.set(payload).await()
-
             val previewSummary = when {
                 burnAfterRead -> "Secret message"
                 messageType == MessageType.IMAGE -> if (cleanText.isBlank()) "Photo" else "Photo: $cleanText"
@@ -603,17 +618,41 @@ class MessagingRepository(
                 else -> cleanText
             }.take(500)
 
-            db.collection("chats").document(chat.id).update(
-                mapOf(
-                    "lastMessageText" to previewSummary,
-                    "lastMessageType" to messageType.name,
-                    "lastMessageSenderId" to uid,
-                    "lastMessageSenderName" to cleanSender,
-                    "lastMessageReadBy" to listOf(uid),
-                    "typingUids" to FieldValue.arrayRemove(uid),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            ).await()
+            if (chat.isDeclinedRequest()) {
+                return Result.failure(IllegalStateException("This message request was declined."))
+            }
+            if (chat.isPendingRequest()) {
+                if (uid != chat.requestedBy) {
+                    return Result.failure(IllegalStateException("Accept this message request before replying."))
+                }
+                if (chat.requestIntroSent) {
+                    return Result.failure(IllegalStateException("Waiting for the recipient to accept your request."))
+                }
+                if (messageType != MessageType.TEXT) {
+                    return Result.failure(IllegalStateException("Only one intro text message can be sent before acceptance."))
+                }
+            }
+
+            val chatUpdates = mutableMapOf<String, Any>(
+                "lastMessageText" to previewSummary,
+                "lastMessageType" to messageType.name,
+                "lastMessageSenderId" to uid,
+                "lastMessageSenderName" to cleanSender,
+                "lastMessageReadBy" to listOf(uid),
+                "typingUids" to FieldValue.arrayRemove(uid),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (chat.isPendingRequest()) {
+                chatUpdates["requestIntroSent"] = true
+            }
+
+            val batch = db.batch()
+            batch.set(msgRef, payload)
+            batch.update(
+                db.collection("chats").document(chat.id),
+                chatUpdates,
+            )
+            batch.commit().await()
 
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -650,6 +689,11 @@ class MessagingRepository(
         val uploadedChunkRefs = mutableListOf<com.google.firebase.firestore.DocumentReference>()
         try {
             val uid = requireUserId()
+            if (chat.isPendingRequest() || chat.isDeclinedRequest()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Only one intro text message can be sent before acceptance.")
+                )
+            }
             val cleanSender = senderName.ifBlank { "You" }.take(80)
             val meta = MediaHelper.readUriMetadata(context, sourceUri, messageType)
             val effectiveDuration = mediaDurationSec ?: meta.durationSec
@@ -686,7 +730,7 @@ class MessagingRepository(
                 effectiveMime
             }
             val fileSizeBytes = localFile.length()
-            val members = chat.memberUids.distinct().take(50)
+            val members = (chat.memberUids + uid).filter { it.isNotBlank() }.distinct().take(50)
             val hasRemoteRecipients = members.any { it != uid }
             val chunkCount: Int
 
@@ -781,8 +825,6 @@ class MessagingRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
 
-            msgRef.set(payload).await()
-
             val previewSummary = when (messageType) {
                 MessageType.IMAGE -> if (cleanText.isBlank()) "Photo" else "Photo: $cleanText"
                 MessageType.VIDEO -> if (cleanText.isBlank()) "Video (${effectiveDuration ?: 0}s)" else "Video: $cleanText"
@@ -791,7 +833,10 @@ class MessagingRepository(
                 else -> cleanText
             }.take(500)
 
-            db.collection("chats").document(chat.id).update(
+            val batch = db.batch()
+            batch.set(msgRef, payload)
+            batch.update(
+                db.collection("chats").document(chat.id),
                 mapOf(
                     "lastMessageText" to previewSummary,
                     "lastMessageType" to messageType.name,
@@ -801,7 +846,8 @@ class MessagingRepository(
                     "typingUids" to FieldValue.arrayRemove(uid),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-            ).await()
+            )
+            batch.commit().await()
 
             onProgress(1f)
             Result.success(msgId)
@@ -965,15 +1011,14 @@ class MessagingRepository(
         val path = "chats/$chatId/messages/${message.id}"
         return try {
             val uid = requireUserId()
-            val updated = message.reactions.toMutableMap()
-            if (updated[uid] == emoji) {
-                updated.remove(uid)
+            val value: Any = if (message.reactions[uid] == emoji) {
+                FieldValue.delete()
             } else {
-                updated[uid] = emoji
+                emoji
             }
             db.document(path).update(
                 mapOf(
-                    "reactions" to updated,
+                    "reactions.$uid" to value,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -990,14 +1035,14 @@ class MessagingRepository(
         val path = "chats/$chatId/messages/${message.id}"
         return try {
             val uid = requireUserId()
-            val updated = if (uid in message.starredBy) {
-                message.starredBy - uid
+            val op = if (uid in message.starredBy) {
+                FieldValue.arrayRemove(uid)
             } else {
-                (message.starredBy + uid).distinct().take(50)
+                FieldValue.arrayUnion(uid)
             }
             db.document(path).update(
                 mapOf(
-                    "starredBy" to updated,
+                    "starredBy" to op,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -1031,10 +1076,11 @@ class MessagingRepository(
                     optionIndex = optionIndex,
                     allowMultiple = allowMultiple,
                 )
+                val myVote: Any = updatedVotes[uid] ?: FieldValue.delete()
                 txn.update(
                     msgRef,
                     mapOf(
-                        "pollVotes" to updatedVotes,
+                        "pollVotes.$uid" to myVote,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 )
@@ -1053,10 +1099,9 @@ class MessagingRepository(
         return try {
             val uid = requireUserId()
             if (uid in message.readBy) return Result.success(Unit)
-            val updated = (message.readBy + uid).distinct().take(50)
             db.document(path).update(
                 mapOf(
-                    "readBy" to updated,
+                    "readBy" to FieldValue.arrayUnion(uid),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -1146,11 +1191,11 @@ class MessagingRepository(
 
                 val msgsSnap = chatRef.collection("messages")
                     .whereArrayContains("memberUids", uid)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(1L)
                     .get()
                     .await()
-                val latestDocId = msgsSnap.documents
-                    .maxByOrNull { it.getTimestamp("createdAt")?.toDate()?.time ?: 0L }
-                    ?.id
+                val latestDocId = msgsSnap.documents.firstOrNull()?.id
                 if (latestDocId == messageId) {
                     chatUpdates["lastMessageText"] = "This message was deleted"
                     chatUpdates["lastMessageType"] = MessageType.TEXT.name
@@ -1178,10 +1223,9 @@ class MessagingRepository(
         val path = "chats/$chatId/messages/${message.id}"
         return try {
             val uid = requireUserId()
-            val updated = (message.deletedForUids + uid).distinct().take(50)
             db.document(path).update(
                 mapOf(
-                    "deletedForUids" to updated,
+                    "deletedForUids" to FieldValue.arrayUnion(uid),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -1203,12 +1247,12 @@ class MessagingRepository(
                 "archivedBy" -> chat.archivedBy
                 "mutedBy" -> chat.mutedBy
                 "favoritedBy" -> chat.favoritedBy
-                else -> emptyList()
+                else -> return Result.failure(IllegalArgumentException("Unsupported chat flag: $field"))
             }
-            val updated = if (uid in currentList) currentList - uid else (currentList + uid).distinct().take(50)
+            val op = if (uid in currentList) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)
             db.document(path).update(
                 mapOf(
-                    field to updated,
+                    field to op,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -1225,14 +1269,14 @@ class MessagingRepository(
         val path = "chats/$chatId/messages/${message.id}"
         return try {
             val uid = requireUserId()
-            val updated = if (uid in message.splitPaidUids) {
-                message.splitPaidUids - uid
+            val op = if (uid in message.splitPaidUids) {
+                FieldValue.arrayRemove(uid)
             } else {
-                (message.splitPaidUids + uid).distinct().take(50)
+                FieldValue.arrayUnion(uid)
             }
             db.document(path).update(
                 mapOf(
-                    "splitPaidUids" to updated,
+                    "splitPaidUids" to op,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -1369,15 +1413,16 @@ class MessagingRepository(
             val nextNames = chat.memberNames.toMutableMap().apply {
                 additions.forEach { put(it.userId, it.displayName.take(80)) }
             }
-            db.document(path).update(
+            val batch = db.batch()
+            batch.update(
+                db.document(path),
                 mapOf(
                     "memberUids" to nextMembers,
                     "memberNames" to nextNames,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-            ).await()
-            // Best-effort system log message
-            try {
+            )
+            if (!chat.sendMessagesAdminsOnly || uid in chat.adminUids) {
                 val addedLabel = additions.joinToString(", ") { it.displayName }
                 val sysId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
                 val sysPayload = mapOf(
@@ -1397,10 +1442,9 @@ class MessagingRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-                db.document("$path/messages/$sysId").set(sysPayload).await()
-            } catch (_: Exception) {
-                // Non-fatal
+                batch.set(db.document("$path/messages/$sysId"), sysPayload)
             }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1425,15 +1469,17 @@ class MessagingRepository(
             val nextAdmins = chat.adminUids.filter { it != targetUid }.distinct()
                 .ifEmpty { listOf(nextMembers.first()) }
             val nextNames = chat.memberNames.toMutableMap().apply { remove(targetUid) }
-            db.document(path).update(
+            val batch = db.batch()
+            batch.update(
+                db.document(path),
                 mapOf(
                     "memberUids" to nextMembers,
                     "adminUids" to nextAdmins,
                     "memberNames" to nextNames,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-            ).await()
-            try {
+            )
+            if (!chat.sendMessagesAdminsOnly || uid in chat.adminUids) {
                 val sysId = "msg_${UUID.randomUUID().toString().replace("-", "").take(16)}"
                 val sysPayload = mapOf(
                     "chatId" to chatId,
@@ -1452,10 +1498,9 @@ class MessagingRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-                db.document("$path/messages/$sysId").set(sysPayload).await()
-            } catch (_: Exception) {
-                // Non-fatal
+                batch.set(db.document("$path/messages/$sysId"), sysPayload)
             }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1727,12 +1772,10 @@ class MessagingRepository(
         return try {
             val uid = requireUserId()
             val following = uid in channel.followerUids
-            val updatedList = if (following) channel.followerUids - uid else (channel.followerUids + uid).distinct().take(200)
-            val newCount = if (following) (channel.followerCount - 1L).coerceAtLeast(0L) else channel.followerCount + 1L
             db.document(path).update(
                 mapOf(
-                    "followerUids" to updatedList,
-                    "followerCount" to newCount,
+                    "followerUids" to if (following) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid),
+                    "followerCount" to FieldValue.increment(if (following) -1L else 1L),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -1752,7 +1795,9 @@ class MessagingRepository(
             val uid = requireUserId()
             val clean = text.trim().take(2000)
             require(clean.isNotEmpty()) { "Post cannot be empty" }
-            db.document(path).set(
+            val batch = db.batch()
+            batch.set(
+                db.document(path),
                 mapOf(
                     "channelId" to channelId,
                     "ownerId" to uid,
@@ -1762,13 +1807,15 @@ class MessagingRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-            ).await()
-            db.collection("channels").document(channelId).update(
+            )
+            batch.update(
+                db.collection("channels").document(channelId),
                 mapOf(
                     "lastPostText" to clean.take(500),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-            ).await()
+            )
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1863,20 +1910,19 @@ class MessagingRepository(
                 "durationSeconds" to safeDuration,
                 "createdAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
-            db.document(path).set(payload).await()
+            val batch = db.batch()
+            batch.set(db.document(path), payload)
 
-            // Also add a WhatsApp-style call log bubble inside the direct chat thread
+            // Also add a WhatsApp-style call log bubble inside the direct chat thread (direct doc lookup)
             if (postInChat && safePeerUid != uid) {
                 try {
-                    val myChats = db.collection("chats")
-                        .whereArrayContains("memberUids", uid)
-                        .get()
-                        .await()
-                    val directChatDoc = myChats.documents.firstOrNull { doc ->
-                        @Suppress("UNCHECKED_CAST")
-                        val members = doc.get("memberUids") as? List<String> ?: emptyList()
-                        doc.getString("chatType") == ChatType.DIRECT.name &&
-                            members.size == 2 && safePeerUid in members
+                    val sorted = listOf(uid, safePeerUid).sorted()
+                    val dmChatId = "dm_${sorted[0].take(20)}_${sorted[1].take(20)}"
+                    val dmRef = db.collection("chats").document(dmChatId)
+                    val directChatDoc = try {
+                        dmRef.get().await().takeIf { it.exists() }
+                    } catch (e: FirebaseFirestoreException) {
+                        if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) null else throw e
                     }
                     if (directChatDoc != null) {
                         val chatId = directChatDoc.id
@@ -1918,11 +1964,12 @@ class MessagingRepository(
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp(),
                         )
-                        db.collection("chats").document(chatId)
-                            .collection("messages").document(msgId)
-                            .set(msgPayload)
-                            .await()
-                        db.collection("chats").document(chatId).update(
+                        batch.set(
+                            db.collection("chats").document(chatId).collection("messages").document(msgId),
+                            msgPayload,
+                        )
+                        batch.update(
+                            dmRef,
                             mapOf(
                                 "lastMessageText" to summaryText.take(500),
                                 "lastMessageType" to MessageType.CALL.name,
@@ -1931,14 +1978,15 @@ class MessagingRepository(
                                 "lastMessageReadBy" to listOf(uid),
                                 "updatedAt" to FieldValue.serverTimestamp(),
                             )
-                        ).await()
+                        )
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w("MessagingRepository", "Could not write in-chat call bubble", e)
+                    Log.w("MessagingRepository", "Could not stage in-chat call bubble", e)
                 }
             }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1979,25 +2027,26 @@ class MessagingRepository(
             themeMode?.let { updates["themeMode"] = it }
             wallpaperId?.trim()?.take(120)?.takeIf { it.isNotEmpty() }?.let { updates["wallpaperId"] = it }
             accentColorId?.trim()?.take(40)?.takeIf { it.isNotEmpty() }?.let { updates["accentColorId"] = it }
+            val needsExistingUserDoc = (lastSeenVisibility != null && onlineVisibility == null) ||
+                (onlineVisibility != null && lastSeenVisibility == null)
+            val existingUserSnap = if (needsExistingUserDoc) {
+                runCatching { db.collection("users").document(uid).get().await() }.getOrNull()
+            } else {
+                null
+            }
             lastSeenVisibility?.takeIf { it in listOf("EVERYONE", "CONTACTS", "NOBODY") }?.let { vis ->
                 updates["lastSeenVisibility"] = vis
                 publicUpdates["showLastSeen"] = vis != "NOBODY"
                 if (onlineVisibility == null) {
-                    val currentOnlineVis = try {
-                        db.collection("users").document(uid).get().await().getString("onlineVisibility")
-                    } catch (_: Exception) {
-                        "EVERYONE"
-                    } ?: "EVERYONE"
+                    val currentOnlineVis = existingUserSnap?.getString("onlineVisibility") ?: "EVERYONE"
                     publicUpdates["showOnline"] = (currentOnlineVis == "EVERYONE") || (vis != "NOBODY")
                 }
             }
             onlineVisibility?.takeIf { it in listOf("EVERYONE", "SAME_AS_LAST_SEEN") }?.let { oVis ->
                 updates["onlineVisibility"] = oVis
-                val effectiveLastSeen = lastSeenVisibility ?: try {
-                    db.collection("users").document(uid).get().await().getString("lastSeenVisibility")
-                } catch (_: Exception) {
-                    "EVERYONE"
-                } ?: "EVERYONE"
+                val effectiveLastSeen = lastSeenVisibility
+                    ?: existingUserSnap?.getString("lastSeenVisibility")
+                    ?: "EVERYONE"
                 publicUpdates["showOnline"] = (oVis == "EVERYONE") || (effectiveLastSeen != "NOBODY")
             }
             blockedUids?.let { list ->
@@ -2015,19 +2064,19 @@ class MessagingRepository(
                 selfChatUpdates["avatarUrl"] = safePhoto
             }
 
-            db.collection("users").document(uid).update(updates).await()
+            val batch = db.batch()
+            batch.update(db.collection("users").document(uid), updates)
             if (publicUpdates.size > 1) {
-                db.collection("users_public").document(uid).update(publicUpdates).await()
+                batch.update(db.collection("users_public").document(uid), publicUpdates)
             }
             if (selfChatUpdates.size > 1) {
-                try {
-                    val selfRef = db.collection("chats").document("self_$uid")
-                    if (selfRef.get().await().exists()) {
-                        selfRef.update(selfChatUpdates).await()
-                    }
-                } catch (_: Exception) {
+                val selfRef = db.collection("chats").document("self_$uid")
+                val selfExists = runCatching { selfRef.get().await().exists() }.getOrDefault(false)
+                if (selfExists) {
+                    batch.update(selfRef, selfChatUpdates)
                 }
             }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2073,13 +2122,83 @@ class MessagingRepository(
         }
     }
 
-    fun observeCallSessions(uid: String): Flow<List<CallSession>> = flow {
+    suspend fun acceptChatRequest(chatId: String): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            db.document(path).update(
+                mapOf(
+                    "requestStatus" to ChatRequestStatus.ACCEPTED.name,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun declineChatRequest(chatId: String): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            db.document(path).update(
+                mapOf(
+                    "requestStatus" to ChatRequestStatus.DECLINED.name,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun blockAndDeclineRequest(chatId: String, senderUid: String): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            val uid = requireUserId()
+            check(senderUid.isNotBlank() && senderUid != uid) { "Invalid contact" }
+            val batch = db.batch()
+            batch.update(
+                db.document(path),
+                mapOf(
+                    "requestStatus" to ChatRequestStatus.DECLINED.name,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            batch.update(
+                db.collection("users").document(uid),
+                mapOf(
+                    "blockedUids" to FieldValue.arrayUnion(senderUid),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCallSessions(uid: String, limit: Long = 20L): Flow<List<CallSession>> = flow {
         val current = requireUserId()
         check(current == uid) { "Cross-user call session query forbidden" }
         val path = "call_sessions"
         emitAll(
             db.collection("call_sessions")
                 .whereArrayContains("memberUids", uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 50L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(CallSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -2222,12 +2341,14 @@ class MessagingRepository(
         }
     }
 
-    fun observeScheduledMessages(uid: String): Flow<List<ScheduledMessageItem>> = flow {
+    fun observeScheduledMessages(uid: String, limit: Long = 50L): Flow<List<ScheduledMessageItem>> = flow {
         val current = requireUserId()
         check(current == uid) { "Cross-user scheduled messages query forbidden" }
         val path = "users/$uid/scheduled_messages"
         emitAll(
             db.collection(path)
+                .orderBy("sendAtMillis", Query.Direction.ASCENDING)
+                .limit(limit.coerceIn(1L, 100L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(ScheduledMessageItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -2301,12 +2422,14 @@ class MessagingRepository(
         }
     }
 
-    fun observeChatLists(uid: String): Flow<List<CustomChatList>> = flow {
+    fun observeChatLists(uid: String, limit: Long = 50L): Flow<List<CustomChatList>> = flow {
         val current = requireUserId()
         check(current == uid) { "Cross-user chat lists query forbidden" }
         val path = "users/$uid/chat_lists"
         emitAll(
             db.collection(path)
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limit(limit.coerceIn(1L, 100L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(CustomChatList::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -2391,17 +2514,17 @@ class MessagingRepository(
         }
     }
 
-    fun observeSavedStickers(uid: String): Flow<List<SavedSticker>> = flow {
+    fun observeSavedStickers(uid: String, limit: Long = 80L): Flow<List<SavedSticker>> = flow {
         val current = requireUserId()
         check(current == uid) { "Cross-user saved stickers query forbidden" }
         val path = "users/$uid/saved_stickers"
         emitAll(
             db.collection(path)
+                .orderBy("lastUsedMillis", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 120L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(SavedSticker::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.lastUsedMillis }
-                        .take(80)
                 }
                 .wrapFirestoreFlow(path)
         )
@@ -2515,13 +2638,15 @@ class MessagingRepository(
         return user.email?.equals(VERDE_ADMIN_EMAIL, ignoreCase = true) == true && user.isEmailVerified
     }
 
-    fun observeMyFeedbackReports(uid: String): Flow<List<FeedbackReport>> = flow {
+    fun observeMyFeedbackReports(uid: String, limit: Long = 50L): Flow<List<FeedbackReport>> = flow {
         val current = requireUserId()
         check(current == uid) { "Cross-user feedback query forbidden" }
         val path = "feedback_reports"
         emitAll(
             db.collection("feedback_reports")
                 .whereEqualTo("userId", uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 100L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(FeedbackReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -2532,7 +2657,7 @@ class MessagingRepository(
         )
     }
 
-    fun observeAllFeedbackReportsForAdmin(): Flow<List<FeedbackReport>> = flow {
+    fun observeAllFeedbackReportsForAdmin(limit: Long = 100L): Flow<List<FeedbackReport>> = flow {
         requireUserId()
         if (!isCurrentUserAdmin()) {
             emit(emptyList())
@@ -2541,6 +2666,8 @@ class MessagingRepository(
         val path = "feedback_reports"
         emitAll(
             db.collection("feedback_reports")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit.coerceIn(1L, 200L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(FeedbackReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -2632,6 +2759,74 @@ class MessagingRepository(
             check(isCurrentUserAdmin()) { "Admin access required." }
             db.document(path).delete().await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun ensureSelfChatExists(uid: String, displayName: String, photoUrl: String?) {
+        val selfChatId = "self_$uid"
+        val selfChatRef = db.collection("chats").document(selfChatId)
+        val selfChatSnap = selfChatRef.get().await()
+        if (!selfChatSnap.exists()) {
+            val safeName = displayName.ifBlank { "VerdeChat User" }.take(80)
+            val selfChatPayload = mapOf(
+                "chatType" to ChatType.DIRECT.name,
+                "title" to safeName,
+                "avatarUrl" to photoUrl?.take(245_000),
+                "createdBy" to uid,
+                "memberUids" to listOf(uid),
+                "adminUids" to listOf(uid),
+                "memberNames" to mapOf(uid to safeName),
+                "lastMessageText" to "Message yourself — notes, reminders, media",
+                "lastMessageType" to MessageType.TEXT.name,
+                "lastMessageSenderId" to uid,
+                "lastMessageSenderName" to safeName,
+                "lastMessageReadBy" to listOf(uid),
+                "archivedBy" to emptyList<String>(),
+                "pinnedBy" to listOf(uid),
+                "mutedBy" to emptyList<String>(),
+                "favoritedBy" to emptyList<String>(),
+                "typingUids" to emptyList<String>(),
+                "disappearingSeconds" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null }
+            selfChatRef.set(selfChatPayload).await()
+        }
+    }
+
+    private suspend fun batchDeleteRefs(
+        refs: List<com.google.firebase.firestore.DocumentReference>,
+        chunkSize: Int = 400,
+    ): Result<Int> {
+        if (refs.isEmpty()) return Result.success(0)
+        return runCatching {
+            var idx = 0
+            while (idx < refs.size) {
+                val batch = db.batch()
+                val end = (idx + chunkSize).coerceAtMost(refs.size)
+                for (i in idx until end) {
+                    batch.delete(refs[i])
+                }
+                batch.commit().await()
+                idx = end
+            }
+            refs.size
+        }
+    }
+
+    suspend fun clearCallLogs(): Result<Int> {
+        val uid = auth.currentUser?.uid
+        val path = "users/$uid/calls"
+        return try {
+            val currentUid = requireUserId()
+            val snap = db.collection("users").document(currentUid).collection("calls").get().await()
+            if (snap.isEmpty) return Result.success(0)
+            batchDeleteRefs(snap.documents.map { it.reference })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

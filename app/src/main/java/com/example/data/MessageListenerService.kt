@@ -21,6 +21,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -112,6 +113,8 @@ class MessageListenerService : Service() {
 
         chatsListener = db.collection("chats")
             .whereArrayContains("memberUids", uid)
+            .orderBy("updatedAt", Query.Direction.DESCENDING)
+            .limit(50L)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     Log.w(TAG, "Background chats listener error", error)
@@ -157,6 +160,8 @@ class MessageListenerService : Service() {
 
         callsListener = db.collection("call_sessions")
             .whereArrayContains("memberUids", uid)
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(10L)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     Log.w(TAG, "Background call listener error", error)
@@ -220,6 +225,18 @@ class MessageListenerService : Service() {
         if (currentUid in chat.mutedBy) return
 
         val title = chat.resolveDisplayName(currentUid)
+        if (chat.isPendingIncomingFor(currentUid)) {
+            if (chat.requestIntroSent) {
+                NotificationHelper.showMessageRequestNotification(
+                    context = applicationContext,
+                    chatId = chat.id,
+                    senderName = title,
+                    timestampMs = updatedMs,
+                )
+            }
+            return
+        }
+        if (chat.isDeclinedRequest()) return
         NotificationHelper.showIncomingMessageNotification(
             context = applicationContext,
             chatId = chat.id,

@@ -99,6 +99,10 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -108,6 +112,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -305,12 +310,24 @@ fun ChatDetailScreen(
     onToggleLockChat: () -> Unit = {},
     isPeerBlocked: Boolean = false,
     onToggleBlockPeer: () -> Unit = {},
+    canLoadOlderMessages: Boolean = false,
+    onLoadOlderMessages: () -> Unit = {},
+    onAcceptRequest: () -> Unit = {},
+    onDeclineRequest: () -> Unit = {},
+    onBlockRequest: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     val verde = LocalVerdeColors.current
+    val isPendingIncoming = chat.isPendingIncomingFor(currentUserId)
+    val isPendingOutgoing = chat.isPendingOutgoingFor(currentUserId)
+    val isDeclined = chat.isDeclinedRequest()
+    val isRequestRestricted = isPendingIncoming || isPendingOutgoing || isDeclined
+    val isIntroTextOnlyMode = isPendingOutgoing && !chat.requestIntroSent
+    var showDeclineConfirm by remember(chat.id) { mutableStateOf(false) }
+    var showBlockConfirm by remember(chat.id) { mutableStateOf(false) }
 
     val inputState = remember(chat.id) { TextFieldState() }
     val inputText = inputState.text.toString()
@@ -369,7 +386,8 @@ fun ChatDetailScreen(
     val recordWave = remember { mutableStateListOf<Long>() }
 
     var typingEventSeq by remember(chat.id) { mutableIntStateOf(0) }
-    LaunchedEffect(inputText) {
+    LaunchedEffect(inputText, isRequestRestricted) {
+        if (isRequestRestricted) return@LaunchedEffect
         if (inputText != lastTypingText) {
             lastTypingText = inputText
             if (inputText.isBlank()) {
@@ -585,7 +603,7 @@ fun ChatDetailScreen(
     var focusedJumpMessageId by remember(chat.id, initialFocusMessageId) { mutableStateOf(initialFocusMessageId) }
     val activeSearchMatchId = searchMatchIds.getOrNull(activeSearchMatchPos) ?: focusedJumpMessageId
     val listState = rememberLazyListState()
-    val someoneTyping = chat.typingUids.any { it != currentUserId }
+    val someoneTyping = !isRequestRestricted && chat.typingUids.any { it != currentUserId }
 
     LaunchedEffect(searchMatchIds) {
         if (searchMatchIds.isNotEmpty()) {
@@ -625,7 +643,7 @@ fun ChatDetailScreen(
             val targetIdx = if (totalItems > 0) totalItems - 1 else filteredMessages.size
             listState.animateScrollToItem(targetIdx)
         }
-        if (readReceiptsEnabled) {
+        if (readReceiptsEnabled && !isRequestRestricted) {
             messages
                 .filter { it.senderId != currentUserId && currentUserId !in it.readBy }
                 .forEach { onMarkRead(it) }
@@ -643,12 +661,16 @@ fun ChatDetailScreen(
     val peerUid = chat.memberUids.firstOrNull { it != currentUserId }
     val peerProfile = peerUid?.let { uid -> publicUsers.firstOrNull { it.userId == uid } }
     val peerOnline = !hideOthersPresence &&
+        !isRequestRestricted &&
         !isPeerBlocked &&
         peerProfile != null &&
         peerProfile.showOnline &&
         peerProfile.online
 
     val subtitle = when {
+        isPendingIncoming -> "message request"
+        isPendingOutgoing -> "request sent"
+        isDeclined -> "request declined"
         isPeerBlocked -> "blocked"
         someoneTyping -> "typing..."
         chat.isSelfChat(currentUserId) -> "Message yourself"
@@ -871,11 +893,13 @@ fun ChatDetailScreen(
                             }
                         },
                         actions = {
-                            IconButton(onClick = { onStartCall(CallType.VIDEO) }) {
-                                Icon(Icons.Filled.Videocam, contentDescription = "Video call")
-                            }
-                            IconButton(onClick = { onStartCall(CallType.VOICE) }) {
-                                Icon(Icons.Filled.Call, contentDescription = "Voice call")
+                            if (!isRequestRestricted) {
+                                IconButton(onClick = { onStartCall(CallType.VIDEO) }) {
+                                    Icon(Icons.Filled.Videocam, contentDescription = "Video call")
+                                }
+                                IconButton(onClick = { onStartCall(CallType.VOICE) }) {
+                                    Icon(Icons.Filled.Call, contentDescription = "Voice call")
+                                }
                             }
                             Box {
                                 IconButton(onClick = { showMoreMenu = true }) {
@@ -901,22 +925,24 @@ fun ChatDetailScreen(
                                             inChatSearchOpen = !inChatSearchOpen
                                         },
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text("Schedule message") },
-                                        leadingIcon = { Icon(Icons.Filled.ScheduleSend, contentDescription = null) },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            showScheduleDialog = true
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Disappearing messages") },
-                                        leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            showTimerDialog = true
-                                        },
-                                    )
+                                    if (!isRequestRestricted) {
+                                        DropdownMenuItem(
+                                            text = { Text("Schedule message") },
+                                            leadingIcon = { Icon(Icons.Filled.ScheduleSend, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                showScheduleDialog = true
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Disappearing messages") },
+                                            leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                showTimerDialog = true
+                                            },
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Preview reply notification") },
                                         leadingIcon = { Icon(Icons.Filled.NotificationsActive, contentDescription = null) },
@@ -1193,6 +1219,30 @@ fun ChatDetailScreen(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = verde.textSecondary,
                                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (canLoadOlderMessages) {
+                                    item(key = "load_older_messages") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            TextButton(
+                                                onClick = onLoadOlderMessages,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("load_older_messages_button"),
+                                            ) {
+                                                Text(
+                                                    text = "Load older messages",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = verde.accent,
                                                 )
                                             }
                                         }
@@ -1600,7 +1650,151 @@ fun ChatDetailScreen(
                     label = "recDotAlpha",
                 )
 
-                if (isPeerBlocked && !isGroup) {
+                if (isPendingIncoming) {
+                    Surface(
+                        color = verde.inputBarContainer,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(0.5.dp, verde.divider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("pending_request_action_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = verde.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Accept message request from $chatTitle?",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = verde.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = "They won't know you've seen this message or your online status until you accept.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = verde.textSecondary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showBlockConfirm = true },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error,
+                                    ),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("block_request_button"),
+                                ) {
+                                    Text("Block", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { showDeclineConfirm = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("decline_request_button"),
+                                ) {
+                                    Text("Decline", maxLines = 1)
+                                }
+                                Button(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onAcceptRequest()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = verde.accent,
+                                        contentColor = Color.White,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("accept_request_button"),
+                                ) {
+                                    Text("Accept", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                } else if (isPendingOutgoing && chat.requestIntroSent) {
+                    Surface(
+                        color = verde.inputBarContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.5.dp, verde.divider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("pending_outgoing_banner"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VisibilityOff,
+                                contentDescription = null,
+                                tint = verde.textSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Message request sent. Waiting for $chatTitle to accept.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = verde.textSecondary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                } else if (isDeclined) {
+                    Surface(
+                        color = verde.inputBarContainer,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(0.5.dp, verde.divider),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("declined_request_banner"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Block,
+                                contentDescription = null,
+                                tint = verde.textSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "This message request was declined.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = verde.textSecondary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                } else if (isPeerBlocked && !isGroup) {
                     Surface(
                         color = verde.inputBarContainer,
                         shape = RoundedCornerShape(16.dp),
@@ -1879,6 +2073,22 @@ fun ChatDetailScreen(
                             }
                         }
 
+                        if (isIntroTextOnlyMode) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("intro_request_notice"),
+                            ) {
+                                Text(
+                                    text = "Send one message to start this chat request.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = verde.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1970,18 +2180,22 @@ fun ChatDetailScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.padding(horizontal = 4.dp),
                                     ) {
-                                        IconButton(
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                showEmojiDrawer = !showEmojiDrawer
-                                            },
-                                            modifier = Modifier.testTag("composer_stickers_button"),
-                                        ) {
-                                            Icon(
-                                                imageVector = if (showEmojiDrawer) Icons.Filled.Keyboard else Icons.Filled.StickyNote2,
-                                                contentDescription = if (showEmojiDrawer) "Show keyboard" else "Emoji and stickers",
-                                                tint = if (showEmojiDrawer) verde.accent else verde.textSecondary,
-                                            )
+                                        if (!isIntroTextOnlyMode) {
+                                            IconButton(
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    showEmojiDrawer = !showEmojiDrawer
+                                                },
+                                                modifier = Modifier.testTag("composer_stickers_button"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (showEmojiDrawer) Icons.Filled.Keyboard else Icons.Filled.StickyNote2,
+                                                    contentDescription = if (showEmojiDrawer) "Show keyboard" else "Emoji and stickers",
+                                                    tint = if (showEmojiDrawer) verde.accent else verde.textSecondary,
+                                                )
+                                            }
+                                        } else {
+                                            Spacer(Modifier.width(12.dp))
                                         }
                                         val receiveContentListener = remember(chat.id, replyTarget, inputText) {
                                             object : ReceiveContentListener {
@@ -2071,27 +2285,31 @@ fun ChatDetailScreen(
                                                     .testTag("message_input"),
                                             )
                                         }
-                                        IconButton(
-                                            onClick = { showAttachSheet = true },
-                                            modifier = Modifier.testTag("attach_button"),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.AttachFile,
-                                                contentDescription = "Attach",
-                                                tint = if (burnAfterReadMode || selectedEffect != null) verde.accent else verde.textSecondary,
-                                            )
-                                        }
-                                        if (inputText.isBlank()) {
+                                        if (!isIntroTextOnlyMode) {
                                             IconButton(
-                                                onClick = launchCamera,
-                                                modifier = Modifier.testTag("composer_camera_button"),
+                                                onClick = { showAttachSheet = true },
+                                                modifier = Modifier.testTag("attach_button"),
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Filled.CameraAlt,
-                                                    contentDescription = "Open camera",
-                                                    tint = verde.textSecondary,
+                                                    imageVector = Icons.Filled.AttachFile,
+                                                    contentDescription = "Attach",
+                                                    tint = if (burnAfterReadMode || selectedEffect != null) verde.accent else verde.textSecondary,
                                                 )
                                             }
+                                            if (inputText.isBlank()) {
+                                                IconButton(
+                                                    onClick = launchCamera,
+                                                    modifier = Modifier.testTag("composer_camera_button"),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.CameraAlt,
+                                                        contentDescription = "Open camera",
+                                                        tint = verde.textSecondary,
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            Spacer(Modifier.width(12.dp))
                                         }
                                     }
                                 }
@@ -2100,7 +2318,7 @@ fun ChatDetailScreen(
                             Spacer(Modifier.width(6.dp))
 
                             AnimatedContent(
-                                targetState = inputText.isNotBlank() && !isRecording,
+                                targetState = isIntroTextOnlyMode || (inputText.isNotBlank() && !isRecording),
                                 transitionSpec = {
                                     (scaleIn(
                                         animationSpec = spring(
@@ -2112,22 +2330,28 @@ fun ChatDetailScreen(
                                 label = "sendMicMorph",
                             ) { showSend ->
                                 if (showSend) {
+                                    val canSendNow = inputText.isNotBlank()
                                     Surface(
-                                        color = verde.accent,
+                                        color = if (canSendNow) verde.accent else verde.accent.copy(alpha = 0.4f),
                                         shape = CircleShape,
                                         modifier = Modifier
                                             .size(48.dp)
                                             .pressScale()
                                             .clip(CircleShape)
-                                            .clickable {
+                                            .clickable(enabled = canSendNow) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 val editMsg = editingTarget
                                                 if (editMsg != null) {
                                                     onEditMessage(editMsg.id, inputText)
                                                     editingTarget = null
                                                 } else {
-                                                    val effectToPlay = selectedEffect
-                                                    onSendText(inputText, replyTarget, burnAfterReadMode, effectToPlay)
+                                                    val effectToPlay = if (isIntroTextOnlyMode) null else selectedEffect
+                                                    onSendText(
+                                                        inputText,
+                                                        if (isIntroTextOnlyMode) null else replyTarget,
+                                                        if (isIntroTextOnlyMode) false else burnAfterReadMode,
+                                                        effectToPlay,
+                                                    )
                                                     if (!effectToPlay.isNullOrBlank()) {
                                                         activeOverlayEffect = effectToPlay
                                                         overlayTriggerKey += 1
@@ -2581,5 +2805,53 @@ fun ChatDetailScreen(
                 }
             }
         }
+    }
+
+    if (showDeclineConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeclineConfirm = false },
+            title = { Text("Decline request?") },
+            text = { Text("This request from $chatTitle will be declined and removed from your requests folder.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeclineConfirm = false
+                        onDeclineRequest()
+                    },
+                    modifier = Modifier.testTag("confirm_decline_request_button"),
+                ) {
+                    Text("Decline", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeclineConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showBlockConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBlockConfirm = false },
+            title = { Text("Block $chatTitle?") },
+            text = { Text("They won't be able to message or call you, and this request will be declined.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showBlockConfirm = false
+                        onBlockRequest()
+                    },
+                    modifier = Modifier.testTag("confirm_block_request_button"),
+                ) {
+                    Text("Block", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBlockConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
