@@ -146,6 +146,7 @@ import com.example.ui.components.Base64Image
 import com.example.ui.components.MessageStatusTicks
 import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.VerdeAiRing
 import com.example.ui.components.pressScale
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.LocalVerdeColors
@@ -200,6 +201,7 @@ fun ChatsTab(
     messageSearchHits: List<MessageSearchHit> = emptyList(),
     onSearchQueryChanged: (String) -> Unit = {},
     onOpenChatAtMessage: (chatId: String, messageId: String) -> Unit = { cid, _ -> onOpenChat(cid) },
+    onOpenVerdeAi: (initialPrompt: String?) -> Unit = {},
 ) {
     val verde = LocalVerdeColors.current
     val haptic = LocalHapticFeedback.current
@@ -343,16 +345,38 @@ fun ChatsTab(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showNewChatSheet = true },
-                containerColor = verde.brandGreen,
-                contentColor = if (verde.isDark) Color(0xFF0B141A) else Color.White,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .pressScale()
-                    .testTag("new_chat_fab"),
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "New chat")
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenVerdeAi(null)
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (verde.isDark) Color(0xFF202C33) else Color.White,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pressScale()
+                        .testTag("verde_ai_fab"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        VerdeAiRing(size = 26.dp, strokeWidth = 3.2.dp)
+                    }
+                }
+                FloatingActionButton(
+                    onClick = { showNewChatSheet = true },
+                    containerColor = verde.brandGreen,
+                    contentColor = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .pressScale()
+                        .testTag("new_chat_fab"),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "New chat")
+                }
             }
         },
     ) { innerPadding ->
@@ -415,6 +439,16 @@ fun ChatsTab(
                                 tint = verde.textSecondary,
                                 modifier = Modifier.size(18.dp),
                             )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenVerdeAi(null)
+                            },
+                            modifier = Modifier.testTag("search_bar_verde_ai_button"),
+                        ) {
+                            VerdeAiRing(size = 22.dp, strokeWidth = 2.6.dp)
                         }
                     }
                 }
@@ -609,6 +643,46 @@ fun ChatsTab(
                                     }
                                 }
                                 HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                            }
+                        }
+
+                        if (searchQuery.trim().length >= 2) {
+                            item(key = "ask_verde_ai_search_row") {
+                                val prompt = searchQuery.trim()
+                                Column {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 56.dp)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                searchQuery = ""
+                                                onOpenVerdeAi(prompt)
+                                            }
+                                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                                            .testTag("ask_verde_ai_search_row"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        VerdeAiRing(size = 28.dp, strokeWidth = 3.2.dp)
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Ask VerdeAI",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = verde.accent,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = prompt,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = verde.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                                }
                             }
                         }
 

@@ -778,6 +778,497 @@ object MediaHelper {
         val durationSec: Long,
     )
 
+    data class LocalAudioMetadata(
+        val uri: Uri,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val durationMs: Long,
+        val sizeBytes: Long,
+        val artworkBytes: ByteArray?,
+    ) {
+        val durationSec: Long get() = (durationMs / 1000L).coerceAtLeast(1L)
+    }
+
+    suspend fun inspectLocalAudio(
+        context: Context,
+        uri: Uri,
+    ): LocalAudioMetadata? = withContext(Dispatchers.IO) {
+        val retriever = MediaMetadataRetriever()
+        var durationMs = 0L
+        var metaTitle: String? = null
+        var metaArtist: String? = null
+        var metaAlbum: String? = null
+        var artwork: ByteArray? = null
+        try {
+            retriever.setDataSource(context, uri)
+            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            metaTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()?.takeIf { it.isNotBlank() }
+            metaArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()?.takeIf { it.isNotBlank() }
+            metaAlbum = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()?.takeIf { it.isNotBlank() }
+            artwork = runCatching {
+                retriever.embeddedPicture?.takeIf { it.size <= 512_000 }
+            }.getOrNull()
+        } catch (_: Exception) {
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+
+        var displayName: String? = null
+        var sizeBytes = 0L
+        try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    displayName = cursor.getString(0)?.substringBeforeLast('.')?.trim()
+                    if (!cursor.isNull(1)) {
+                        sizeBytes = cursor.getLong(1).coerceAtLeast(0L)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        if (durationMs <= 0L) {
+            // Fall back to MediaExtractor duration if MediaMetadataRetriever didn't report it
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(context, uri, null)
+                for (i in 0 until extractor.trackCount) {
+                    val fmt = extractor.getTrackFormat(i)
+                    val mime = fmt.getString(android.media.MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("audio/") && fmt.containsKey(android.media.MediaFormat.KEY_DURATION)) {
+                        durationMs = fmt.getLong(android.media.MediaFormat.KEY_DURATION) / 1000L
+                        break
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    extractor.release()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        if (durationMs <= 0L && sizeBytes <= 0L) return@withContext null
+
+        LocalAudioMetadata(
+            uri = uri,
+            title = (metaTitle ?: displayName ?: "Status Song").take(100),
+            artist = (metaArtist ?: "On device").take(80),
+            album = metaAlbum.orEmpty().take(80),
+            durationMs = durationMs.coerceAtLeast(1_000L),
+            sizeBytes = sizeBytes,
+            artworkBytes = artwork,
+        )
+    }
+
+    /**
+     * Natively trims and encodes any device audio file (MP3, M4A, AAC, WAV, OGG, FLAC)
+     * into a compact M4A/AAC clip so it fits comfortably inside Firestore status limits.
+     * Uses fast lossless MediaMuxer copy when possible, falling back to MediaCodec AAC transcoding.
+     */
+    suspend fun trimAndEncodeAudioClip(
+        context: Context,
+        uri: Uri,
+        startMs: Long,
+        clipDurationMs: Long,
+        title: String,
+        artist: String,
+        maxRawBytes: Int = 380_000,
+    ): AudioTrackInfo? = withContext(Dispatchers.IO) {
+        val safeStartMs = startMs.coerceAtLeast(0L)
+        val safeClipMs = clipDurationMs.coerceIn(3_000L, 30_000L)
+        val clipDurationSec = (safeClipMs / 1000L).coerceIn(1L, 60L)
+        val cacheDir = context.cacheDir
+
+        // 1. Try fast lossless trim for AAC/M4A sources when the slice fits under maxRawBytes
+        val losslessOut = File(cacheDir, "clip_copy_${System.currentTimeMillis()}.m4a")
+        try {
+            val copied = tryLosslessTrimAudio(context, uri, losslessOut, safeStartMs * 1000L, (safeStartMs + safeClipMs) * 1000L)
+            if (copied && losslessOut.exists() && losslessOut.length() in 1_024L..maxRawBytes.toLong()) {
+                val bytes = losslessOut.readBytes()
+                val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                return@withContext AudioTrackInfo(
+                    dataUrl = "data:audio/mp4;base64,$encoded",
+                    title = title.trim().ifBlank { "Status Song" }.take(100),
+                    artist = artist.trim().ifBlank { "Music" }.take(80),
+                    durationSec = clipDurationSec,
+                )
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { losslessOut.delete() }
+        }
+
+        // 2. Native MediaCodec decode -> adaptive bitrate AAC-LC encode -> M4A mux
+        val targetBitrate = (((maxRawBytes * 0.80) * 8.0) / clipDurationSec.toDouble())
+            .toInt()
+            .coerceIn(32_000, 96_000)
+        val transcodedOut = File(cacheDir, "clip_aac_${System.currentTimeMillis()}.m4a")
+        try {
+            val ok = transcodeAudioClipToAac(
+                context = context,
+                uri = uri,
+                outputFile = transcodedOut,
+                startUs = safeStartMs * 1000L,
+                endUs = (safeStartMs + safeClipMs) * 1000L,
+                targetBitrate = targetBitrate,
+            )
+            if (ok && transcodedOut.exists() && transcodedOut.length() in 512L..maxRawBytes.toLong()) {
+                val bytes = transcodedOut.readBytes()
+                val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                return@withContext AudioTrackInfo(
+                    dataUrl = "data:audio/mp4;base64,$encoded",
+                    title = title.trim().ifBlank { "Status Song" }.take(100),
+                    artist = artist.trim().ifBlank { "Music" }.take(80),
+                    durationSec = clipDurationSec,
+                )
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { transcodedOut.delete() }
+        }
+
+        // 3. Final fallback: direct read if the original file itself is already small enough
+        if (safeStartMs == 0L) {
+            return@withContext encodeAudioTrackFromUri(context, uri, maxRawBytes = maxRawBytes)?.copy(
+                title = title.trim().ifBlank { "Status Song" }.take(100),
+                artist = artist.trim().ifBlank { "Music" }.take(80),
+            )
+        }
+        null
+    }
+
+    private fun tryLosslessTrimAudio(
+        context: Context,
+        uri: Uri,
+        outputFile: File,
+        startUs: Long,
+        endUs: Long,
+    ): Boolean {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        var started = false
+        return try {
+            extractor.setDataSource(context, uri, null)
+            var audioTrackIndex = -1
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime == MediaFormat.MIMETYPE_AUDIO_AAC) {
+                    audioTrackIndex = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+            if (audioTrackIndex < 0 || audioFormat == null) return false
+
+            extractor.selectTrack(audioTrackIndex)
+            if (startUs > 0L) {
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            }
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val dstTrack = muxer.addTrack(audioFormat)
+            muxer.start()
+            started = true
+
+            val maxBufSize = if (audioFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceIn(16_384, 512_000)
+            } else {
+                128_000
+            }
+            val buffer = ByteBuffer.allocate(maxBufSize)
+            val info = MediaCodec.BufferInfo()
+            var basePts = -1L
+            var sampleCount = 0
+
+            while (true) {
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+                val pts = extractor.sampleTime
+                if (pts > endUs) break
+                if (pts >= startUs - 50_000L) {
+                    if (basePts < 0L) basePts = pts
+                    info.offset = 0
+                    info.size = sampleSize
+                    info.presentationTimeUs = (pts - basePts).coerceAtLeast(0L)
+                    info.flags = extractor.sampleFlags
+                    muxer.writeSampleData(dstTrack, buffer, info)
+                    sampleCount += 1
+                }
+                extractor.advance()
+            }
+            sampleCount > 0
+        } catch (_: Exception) {
+            false
+        } finally {
+            try {
+                if (started) muxer?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                muxer?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun transcodeAudioClipToAac(
+        context: Context,
+        uri: Uri,
+        outputFile: File,
+        startUs: Long,
+        endUs: Long,
+        targetBitrate: Int,
+    ): Boolean {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        var muxerTrackIndex = -1
+        val deadlineMs = System.currentTimeMillis() + 25_000L
+
+        return try {
+            extractor.setDataSource(context, uri, null)
+            var audioTrackIndex = -1
+            var inputFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("audio/")) {
+                    audioTrackIndex = i
+                    inputFormat = fmt
+                    break
+                }
+            }
+            if (audioTrackIndex < 0 || inputFormat == null) return false
+            val inputMime = inputFormat.getString(MediaFormat.KEY_MIME) ?: return false
+
+            extractor.selectTrack(audioTrackIndex)
+            if (startUs > 0L) {
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+
+            val srcSampleRate = if (inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8_000, 48_000)
+            } else {
+                44_100
+            }
+            val srcChannels = if (inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+            } else {
+                2
+            }
+
+            // Downmix to mono for compact status clips while preserving clear vocal quality
+            val encSampleRate = srcSampleRate.coerceAtMost(44_100)
+            val encChannels = 1
+
+            decoder = MediaCodec.createDecoderByType(inputMime).apply {
+                configure(inputFormat, null, null, 0)
+                start()
+            }
+
+            val encFormat = MediaFormat.createAudioFormat(
+                MediaFormat.MIMETYPE_AUDIO_AAC,
+                encSampleRate,
+                encChannels,
+            ).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
+            }
+
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+                configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                start()
+            }
+
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+            val decInfo = MediaCodec.BufferInfo()
+            val encInfo = MediaCodec.BufferInfo()
+            val pcmQueue = ArrayDeque<ByteArray>()
+            var activePcm: ByteArray? = null
+            var activePcmOffset = 0
+            var totalOutSamples = 0L
+
+            var extractorDone = false
+            var decoderDone = false
+            var encoderInputDone = false
+            var encoderDone = false
+            var activeSrcChannels = srcChannels
+
+            val timeoutUs = 10_000L
+
+            while (!encoderDone && System.currentTimeMillis() < deadlineMs) {
+                // Feed extractor -> decoder
+                if (!extractorDone) {
+                    val inIdx = decoder.dequeueInputBuffer(timeoutUs)
+                    if (inIdx >= 0) {
+                        val inBuf = decoder.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            val size = extractor.readSampleData(inBuf, 0)
+                            val pts = extractor.sampleTime
+                            if (size < 0 || pts > endUs + 250_000L) {
+                                decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                extractorDone = true
+                            } else {
+                                decoder.queueInputBuffer(inIdx, 0, size, pts, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+
+                // Drain decoder -> PCM queue (keeping only [startUs, endUs] and downmixing to mono)
+                if (!decoderDone) {
+                    val outIdx = decoder.dequeueOutputBuffer(decInfo, timeoutUs)
+                    when {
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            val outFmt = decoder.outputFormat
+                            if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                activeSrcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 2)
+                            }
+                        }
+                        outIdx >= 0 -> {
+                            val outBuf = decoder.getOutputBuffer(outIdx)
+                            if (outBuf != null && decInfo.size > 0 && decInfo.presentationTimeUs in startUs..endUs) {
+                                outBuf.position(decInfo.offset)
+                                outBuf.limit(decInfo.offset + decInfo.size)
+                                val raw = ByteArray(decInfo.size)
+                                outBuf.get(raw)
+                                val mono = if (activeSrcChannels == 2) downmixStereoPcm16ToMono(raw) else raw
+                                if (mono.isNotEmpty()) pcmQueue.addLast(mono)
+                            }
+                            decoder.releaseOutputBuffer(outIdx, false)
+                            if ((decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                decoderDone = true
+                            }
+                        }
+                    }
+                }
+
+                // Feed PCM queue -> encoder
+                if (!encoderInputDone && (pcmQueue.isNotEmpty() || activePcm != null || decoderDone)) {
+                    val encInIdx = encoder.dequeueInputBuffer(timeoutUs)
+                    if (encInIdx >= 0) {
+                        val encInBuf = encoder.getInputBuffer(encInIdx)
+                        if (encInBuf != null) {
+                            encInBuf.clear()
+                            if (activePcm == null && pcmQueue.isNotEmpty()) {
+                                activePcm = pcmQueue.removeFirst()
+                                activePcmOffset = 0
+                            }
+                            val chunk = activePcm
+                            if (chunk != null) {
+                                val available = chunk.size - activePcmOffset
+                                val toCopy = minOf(available, encInBuf.remaining()).let { it - (it % 2) }
+                                if (toCopy > 0) {
+                                    encInBuf.put(chunk, activePcmOffset, toCopy)
+                                    val ptsUs = (totalOutSamples * 1_000_000L) / encSampleRate.toLong()
+                                    encoder.queueInputBuffer(encInIdx, 0, toCopy, ptsUs, 0)
+                                    totalOutSamples += (toCopy / 2).toLong()
+                                    activePcmOffset += toCopy
+                                    if (activePcmOffset >= chunk.size) {
+                                        activePcm = null
+                                        activePcmOffset = 0
+                                    }
+                                } else {
+                                    activePcm = null
+                                    activePcmOffset = 0
+                                    encoder.queueInputBuffer(encInIdx, 0, 0, 0L, 0)
+                                }
+                            } else if (decoderDone) {
+                                val ptsUs = (totalOutSamples * 1_000_000L) / encSampleRate.toLong()
+                                encoder.queueInputBuffer(encInIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                encoderInputDone = true
+                            }
+                        }
+                    }
+                }
+
+                // Drain encoder -> muxer
+                var drainMore = true
+                while (drainMore) {
+                    val encOutIdx = encoder.dequeueOutputBuffer(encInfo, timeoutUs)
+                    when {
+                        encOutIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> drainMore = false
+                        encOutIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            if (!muxerStarted) {
+                                muxerTrackIndex = muxer.addTrack(encoder.outputFormat)
+                                muxer.start()
+                                muxerStarted = true
+                            }
+                        }
+                        encOutIdx >= 0 -> {
+                            val encOutBuf = encoder.getOutputBuffer(encOutIdx)
+                            if (encOutBuf != null &&
+                                encInfo.size > 0 &&
+                                (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
+                                muxerStarted
+                            ) {
+                                encOutBuf.position(encInfo.offset)
+                                encOutBuf.limit(encInfo.offset + encInfo.size)
+                                muxer.writeSampleData(muxerTrackIndex, encOutBuf, encInfo)
+                            }
+                            encoder.releaseOutputBuffer(encOutIdx, false)
+                            if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                encoderDone = true
+                                drainMore = false
+                            }
+                        }
+                        else -> drainMore = false
+                    }
+                }
+            }
+
+            muxerStarted && totalOutSamples > 0L
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { if (muxerStarted) muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun downmixStereoPcm16ToMono(stereo: ByteArray): ByteArray {
+        val frameCount = stereo.size / 4
+        if (frameCount <= 0) return ByteArray(0)
+        val mono = ByteArray(frameCount * 2)
+        for (i in 0 until frameCount) {
+            val sOff = i * 4
+            val left = (stereo[sOff].toInt() and 0xFF) or (stereo[sOff + 1].toInt() shl 8)
+            val right = (stereo[sOff + 2].toInt() and 0xFF) or (stereo[sOff + 3].toInt() shl 8)
+            val avg = ((left.toShort().toInt() + right.toShort().toInt()) / 2).toShort().toInt()
+            val mOff = i * 2
+            mono[mOff] = (avg and 0xFF).toByte()
+            mono[mOff + 1] = ((avg shr 8) and 0xFF).toByte()
+        }
+        return mono
+    }
+
     suspend fun encodeAudioTrackFromUri(
         context: Context,
         uri: Uri,
@@ -1743,6 +2234,70 @@ class VoiceNotePlayer(private val context: Context) {
                 start()
             }
             isPrepared = true
+            player = mp
+            true
+        } catch (_: Exception) {
+            stop()
+            false
+        }
+    }
+
+    /**
+     * Previews a local audio Uri starting at [startPositionMs] without copying or encoding it first.
+     */
+    fun playUri(
+        uri: Uri,
+        startPositionMs: Int = 0,
+        looping: Boolean = false,
+        muted: Boolean = false,
+        onCompletion: () -> Unit = {},
+    ): Boolean {
+        stop()
+        val sessionId = playSessionId + 1L
+        playSessionId = sessionId
+        desiredPaused = false
+        desiredMuted = muted
+        isPrepared = false
+        return try {
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .build()
+                )
+                setDataSource(context, uri)
+                isLooping = looping
+                setOnPreparedListener { readyMp ->
+                    if (playSessionId != sessionId) {
+                        runCatching { readyMp.release() }
+                        return@setOnPreparedListener
+                    }
+                    isPrepared = true
+                    val vol = if (desiredMuted) 0f else 1f
+                    readyMp.setVolume(vol, vol)
+                    if (startPositionMs > 0) {
+                        runCatching { readyMp.seekTo(startPositionMs) }
+                    }
+                    if (!desiredPaused) {
+                        readyMp.start()
+                    }
+                }
+                setOnCompletionListener {
+                    if (!looping && playSessionId == sessionId) {
+                        stop()
+                        onCompletion()
+                    }
+                }
+                setOnErrorListener { _, _, _ ->
+                    if (playSessionId == sessionId) {
+                        stop()
+                        onCompletion()
+                    }
+                    true
+                }
+                prepareAsync()
+            }
             player = mp
             true
         } catch (_: Exception) {

@@ -7,7 +7,7 @@
     <string name="tab_updates">Updates</string>
     <string name="tab_communities">Communities</string>
     <string name="tab_calls">Calls</string>
-    <string name="search_chats_hint">Ask or search chats</string>
+    <string name="search_chats_hint">Ask VerdeAI or search</string>
     <string name="message_input_hint">Message</string>
     <string name="filter_all">All</string>
     <string name="filter_unread">Unread</string>

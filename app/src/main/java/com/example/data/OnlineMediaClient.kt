@@ -4,6 +4,8 @@ import android.content.Context
 import android.telephony.TelephonyManager
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -11,6 +13,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+
+enum class SongSource(val label: String, val badge: String) {
+    ALL("All", "All"),
+    ITUNES("iTunes", "iTunes"),
+    DEEZER("Deezer", "Deezer"),
+    AUDIUS("Audius", "Audius"),
+}
 
 data class CountryRegion(
     val code: String,
@@ -28,9 +37,12 @@ data class OnlineSongTrack(
     val previewUrl: String,
     val artworkUrl: String?,
     val durationSec: Long,
+    val source: SongSource = SongSource.ITUNES,
+    val isFullTrack: Boolean = false,
+    val playbackRef: String = previewUrl,
 ) {
     fun toAudioTrackInfo(): MediaHelper.AudioTrackInfo = MediaHelper.AudioTrackInfo(
-        dataUrl = previewUrl,
+        dataUrl = playbackRef.ifBlank { previewUrl },
         title = title.take(100),
         artist = artist.take(80),
         durationSec = durationSec.coerceIn(1L, 600L),
@@ -368,6 +380,221 @@ object OnlineMediaClient {
         }
     }
 
+    /**
+     * Fetches songs across one or all keyless APIs (iTunes, Deezer, Audius) in parallel.
+     */
+    suspend fun fetchSongsBySource(
+        source: SongSource,
+        query: String,
+        mood: String,
+        countryCode: String,
+        limit: Int = 25,
+    ): Result<List<OnlineSongTrack>> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        val cc = normalizeCountryCode(countryCode)
+        val region = regionForCode(cc)
+        val effectiveQuery = when {
+            trimmed.isNotEmpty() -> trimmed
+            mood != "Trending" -> mood
+            else -> ""
+        }
+
+        when (source) {
+            SongSource.ITUNES -> {
+                if (effectiveQuery.isEmpty()) fetchTopSongsForCountry(cc, limit)
+                else searchSongs(effectiveQuery, limit, cc)
+            }
+            SongSource.DEEZER -> {
+                if (effectiveQuery.isEmpty()) fetchTopDeezerSongs(limit)
+                else searchDeezerSongs(effectiveQuery, limit)
+            }
+            SongSource.AUDIUS -> {
+                if (effectiveQuery.isEmpty()) fetchTopAudiusSongs(limit)
+                else searchAudiusSongs(effectiveQuery, limit)
+            }
+            SongSource.ALL -> coroutineScope {
+                val perSource = (limit / 2).coerceIn(10, 20)
+                val itunesDef = async {
+                    if (effectiveQuery.isEmpty()) fetchTopSongsForCountry(cc, perSource)
+                    else searchSongs(effectiveQuery, perSource, cc)
+                }
+                val deezerDef = async {
+                    val dzQuery = effectiveQuery.ifEmpty { region.fallbackTrendingQuery }
+                    if (effectiveQuery.isEmpty()) fetchTopDeezerSongs(perSource)
+                    else searchDeezerSongs(dzQuery, perSource)
+                }
+                val audiusDef = async {
+                    if (effectiveQuery.isEmpty()) fetchTopAudiusSongs(12)
+                    else searchAudiusSongs(effectiveQuery, 12)
+                }
+
+                val itunesList = itunesDef.await().getOrDefault(emptyList())
+                val deezerList = deezerDef.await().getOrDefault(emptyList())
+                val audiusList = audiusDef.await().getOrDefault(emptyList())
+
+                if (itunesList.isEmpty() && deezerList.isEmpty() && audiusList.isEmpty()) {
+                    return@coroutineScope Result.failure(IllegalStateException("All music sources unavailable"))
+                }
+
+                val merged = mergeAndDeduplicateTracks(listOf(itunesList, deezerList, audiusList), maxTotal = 45)
+                Result.success(merged)
+            }
+        }
+    }
+
+    private fun mergeAndDeduplicateTracks(
+        buckets: List<List<OnlineSongTrack>>,
+        maxTotal: Int,
+    ): List<OnlineSongTrack> {
+        val seen = HashSet<String>()
+        val result = ArrayList<OnlineSongTrack>(maxTotal)
+        val maxLen = buckets.maxOfOrNull { it.size } ?: 0
+        for (idx in 0 until maxLen) {
+            for (bucket in buckets) {
+                val track = bucket.getOrNull(idx) ?: continue
+                val key = "${track.title.lowercase(Locale.ROOT).trim()}|${track.artist.lowercase(Locale.ROOT).trim()}"
+                if (seen.add(key)) {
+                    result.add(track)
+                    if (result.size >= maxTotal) return result
+                }
+            }
+        }
+        return result
+    }
+
+    suspend fun fetchTopDeezerSongs(limit: Int = 25): Result<List<OnlineSongTrack>> =
+        withContext(Dispatchers.IO) {
+            try {
+                val url = "https://api.deezer.com/chart/0/tracks?limit=${limit.coerceIn(1, 50)}"
+                Result.success(parseDeezerResults(httpGet(url)))
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    suspend fun searchDeezerSongs(
+        query: String,
+        limit: Int = 25,
+    ): Result<List<OnlineSongTrack>> = withContext(Dispatchers.IO) {
+        val clean = query.trim().ifBlank { "top hits" }
+        try {
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val url = "https://api.deezer.com/search/track?q=$encoded&limit=${limit.coerceIn(1, 50)}"
+            Result.success(parseDeezerResults(httpGet(url)))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun parseDeezerResults(body: String): List<OnlineSongTrack> {
+        val arr = JSONObject(body).optJSONArray("data") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val trackId = obj.optLong("id", -1L)
+                val title = obj.optString("title").trim()
+                val preview = obj.optString("preview").trim()
+                if (trackId <= 0L || title.isBlank() || !preview.startsWith("https://")) continue
+                val artistObj = obj.optJSONObject("artist")
+                val albumObj = obj.optJSONObject("album")
+                val artwork = albumObj?.optString("cover_medium")?.trim()?.takeIf { it.startsWith("https://") }
+                    ?: albumObj?.optString("cover")?.trim()?.takeIf { it.startsWith("https://") }
+                    ?: artistObj?.optString("picture_medium")?.trim()?.takeIf { it.startsWith("https://") }
+                // Use stable track API ref so 24-hour statuses never expire with signed CDN preview tokens
+                val stableRef = "https://api.deezer.com/track/$trackId"
+                add(
+                    OnlineSongTrack(
+                        id = "dz_$trackId",
+                        title = title,
+                        artist = artistObj?.optString("name")?.trim().orEmpty().ifBlank { "Unknown artist" },
+                        album = albumObj?.optString("title")?.trim().orEmpty(),
+                        previewUrl = preview,
+                        artworkUrl = artwork,
+                        durationSec = 30L,
+                        source = SongSource.DEEZER,
+                        isFullTrack = false,
+                        playbackRef = stableRef,
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun fetchTopAudiusSongs(limit: Int = 20): Result<List<OnlineSongTrack>> =
+        withContext(Dispatchers.IO) {
+            try {
+                val url = "https://api.audius.co/v1/tracks/trending?app_name=VerdeChat&limit=${limit.coerceIn(1, 50)}"
+                Result.success(parseAudiusResults(httpGet(url)))
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    suspend fun searchAudiusSongs(
+        query: String,
+        limit: Int = 20,
+    ): Result<List<OnlineSongTrack>> = withContext(Dispatchers.IO) {
+        val clean = query.trim().ifBlank { "trending" }
+        try {
+            val encoded = URLEncoder.encode(clean, "UTF-8")
+            val url = "https://api.audius.co/v1/tracks/search?query=$encoded&app_name=VerdeChat&limit=${limit.coerceIn(1, 50)}"
+            Result.success(parseAudiusResults(httpGet(url)))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun parseAudiusResults(body: String): List<OnlineSongTrack> {
+        val arr = JSONObject(body).optJSONArray("data") ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optBoolean("is_stream_gated", false)) continue
+                val id = obj.optString("id").trim()
+                val title = obj.optString("title").trim()
+                if (id.isBlank() || title.isBlank()) continue
+                val userObj = obj.optJSONObject("user")
+                val artworkObj = obj.optJSONObject("artwork")
+                val artwork = artworkObj?.optString("480x480")?.trim()?.takeIf { it.startsWith("https://") }
+                    ?: artworkObj?.optString("150x150")?.trim()?.takeIf { it.startsWith("https://") }
+                val durationSec = obj.optLong("duration", 30L).coerceIn(1L, 600L)
+                val streamUrl = "https://api.audius.co/v1/tracks/${encodePathSegment(id)}/stream?app_name=VerdeChat"
+                add(
+                    OnlineSongTrack(
+                        id = "au_$id",
+                        title = title,
+                        artist = userObj?.optString("name")?.trim().orEmpty().ifBlank { "Audius artist" },
+                        album = "Audius",
+                        previewUrl = streamUrl,
+                        artworkUrl = artwork,
+                        durationSec = durationSec,
+                        source = SongSource.AUDIUS,
+                        isFullTrack = true,
+                        playbackRef = streamUrl,
+                    )
+                )
+            }
+        }
+    }
+
+    /**
+     * Resolves stable API references (like Deezer track URLs whose CDN previews expire)
+     * into immediately playable HTTPS audio URLs. Passes through iTunes, Audius, and data URLs.
+     */
+    suspend fun resolvePlayableSongUrl(rawUrl: String): String? = withContext(Dispatchers.IO) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return@withContext null
+        if (trimmed.startsWith("https://api.deezer.com/track/")) {
+            return@withContext try {
+                val json = JSONObject(httpGet(trimmed))
+                json.optString("preview").trim().takeIf { it.startsWith("https://") }
+            } catch (_: Exception) {
+                null
+            }
+        }
+        trimmed
+    }
+
     private fun parseItunesResults(body: String): List<OnlineSongTrack> {
         val root = JSONObject(body)
         val arr = root.optJSONArray("results") ?: return emptyList()
@@ -384,13 +611,16 @@ object OnlineMediaClient {
                 val previewDur = (durationMs / 1000L).coerceIn(15L, 30L)
                 add(
                     OnlineSongTrack(
-                        id = trackId,
+                        id = "it_$trackId",
                         title = title,
                         artist = artist.ifBlank { "Unknown artist" },
                         album = obj.optString("collectionName").trim(),
                         previewUrl = preview,
                         artworkUrl = artwork,
                         durationSec = previewDur,
+                        source = SongSource.ITUNES,
+                        isFullTrack = false,
+                        playbackRef = preview,
                     )
                 )
             }

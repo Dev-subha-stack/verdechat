@@ -1450,15 +1450,22 @@ private fun StatusViewerDialog(
     }
 
     LaunchedEffect(current.id, current.songData) {
-        if (!current.songData.isNullOrBlank()) {
-            val started = songPlayer.play(
-                dataUrl = current.songData,
-                looping = true,
-                muted = isMuted,
-            )
-            isSongPlaying = started
-            if (isPaused && started) {
-                songPlayer.pause()
+        val rawSong = current.songData
+        if (!rawSong.isNullOrBlank()) {
+            val playableUrl = com.example.data.OnlineMediaClient.resolvePlayableSongUrl(rawSong)
+            if (!playableUrl.isNullOrBlank()) {
+                val started = songPlayer.play(
+                    dataUrl = playableUrl,
+                    looping = true,
+                    muted = isMuted,
+                )
+                isSongPlaying = started
+                if (isPaused && started) {
+                    songPlayer.pause()
+                }
+            } else {
+                songPlayer.stop()
+                isSongPlaying = false
             }
         } else {
             songPlayer.stop()

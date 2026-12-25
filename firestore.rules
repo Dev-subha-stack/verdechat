@@ -357,6 +357,21 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(schedId);
       }
 
+      // VerdeAI assistant conversation history strictly owned by userId
+      match /ai_messages/{msgId} {
+        allow get: if isOwner(userId) && isValidId(msgId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(msgId) &&
+                         incoming().keys().hasAll(['role', 'content', 'createdAt']) &&
+                         incoming().keys().hasOnly(['role', 'content', 'model', 'createdAt']) &&
+                         incoming().role in ['user', 'assistant'] &&
+                         incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 16000 &&
+                         (!('model' in incoming()) || (incoming().model is string && incoming().model.size() <= 80)) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(msgId);
+      }
+
       // Custom chat lists & filter chips strictly owned by userId
       match /chat_lists/{listId} {
         allow get: if isOwner(userId) && isValidId(listId);

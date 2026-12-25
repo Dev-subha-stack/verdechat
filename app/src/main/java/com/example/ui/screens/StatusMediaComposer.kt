@@ -112,13 +112,22 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.ui.graphics.asImageBitmap
+import android.graphics.BitmapFactory
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.material3.minimumInteractiveComponentSize
 import com.example.data.CountryRegion
 import com.example.data.MediaHelper
 import com.example.data.OnlineMediaClient
 import com.example.data.OnlineSongTrack
 import com.example.data.PreferencesManager
+import com.example.data.SongSource
 import com.example.data.VoiceNotePlayer
 import com.example.ui.components.AnimatedGifImage
 import com.example.ui.components.pressScale
@@ -333,20 +342,40 @@ fun StatusMusicPickerSheet(
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Search songs online, 1 = On device
     var songQuery by remember { mutableStateOf("") }
     var selectedMood by remember { mutableStateOf("Trending") }
+    var selectedSource by remember { mutableStateOf(SongSource.ALL) }
     var showCountryPicker by remember { mutableStateOf(false) }
     var onlineTracks by remember { mutableStateOf<List<OnlineSongTrack>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
 
     var draftTrack by remember(currentTrack) { mutableStateOf(currentTrack) }
+    var localMeta by remember { mutableStateOf<MediaHelper.LocalAudioMetadata?>(null) }
+    var trimStartSec by remember { mutableLongStateOf(0L) }
+    var trimDurationSec by remember { mutableLongStateOf(15L) }
     var title by remember(currentTrack) { mutableStateOf(currentTrack?.title.orEmpty()) }
     var artist by remember(currentTrack) { mutableStateOf(currentTrack?.artist.orEmpty()) }
     var isProcessing by remember { mutableStateOf(false) }
     var previewingKey by remember { mutableStateOf<String?>(null) }
 
+    val localArtworkBitmap = remember(localMeta?.artworkBytes) {
+        val bytes = localMeta?.artworkBytes ?: return@remember null
+        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+    }
+
     val previewPlayer = remember { VoiceNotePlayer(context) }
     DisposableEffect(Unit) {
         onDispose { previewPlayer.stop() }
+    }
+
+    // Auto-stop local clip preview when the trimmed window ends
+    LaunchedEffect(previewingKey, trimDurationSec) {
+        if (previewingKey == "local_trim") {
+            delay(trimDurationSec.coerceIn(3L, 30L) * 1000L)
+            if (previewingKey == "local_trim") {
+                previewPlayer.stop()
+                previewingKey = null
+            }
+        }
     }
 
     // Reset mood chip if the selected country doesn't list it
@@ -356,30 +385,21 @@ fun StatusMusicPickerSheet(
         }
     }
 
-    LaunchedEffect(activeTab, songQuery, selectedMood, activeRegion.code) {
+    LaunchedEffect(activeTab, songQuery, selectedMood, activeRegion.code, selectedSource) {
         if (activeTab != 0) return@LaunchedEffect
         isSearching = true
         searchError = null
         val trimmed = songQuery.trim()
-        val result = if (trimmed.isNotEmpty()) {
-            delay(320L)
-            OnlineMediaClient.searchSongs(
-                query = trimmed,
-                limit = 25,
-                countryCode = activeRegion.code,
-            )
-        } else if (selectedMood == "Trending") {
-            OnlineMediaClient.fetchTopSongsForCountry(
-                countryCode = activeRegion.code,
-                limit = 25,
-            )
-        } else {
-            OnlineMediaClient.searchSongs(
-                query = selectedMood,
-                limit = 25,
-                countryCode = activeRegion.code,
-            )
+        if (trimmed.isNotEmpty()) {
+            delay(300L)
         }
+        val result = OnlineMediaClient.fetchSongsBySource(
+            source = selectedSource,
+            query = trimmed,
+            mood = selectedMood,
+            countryCode = activeRegion.code,
+            limit = 30,
+        )
         result
             .onSuccess { list ->
                 isSearching = false
@@ -388,7 +408,7 @@ fun StatusMusicPickerSheet(
             .onFailure {
                 isSearching = false
                 onlineTracks = emptyList()
-                searchError = "Could not load songs for ${activeRegion.name}. Check connection or pick an audio file from your device."
+                searchError = "Could not load songs from ${selectedSource.label}. Check connection, switch source, or pick a song from your device."
             }
     }
 
@@ -400,14 +420,17 @@ fun StatusMusicPickerSheet(
             previewingKey = null
             scope.launch {
                 isProcessing = true
-                val info = MediaHelper.encodeAudioTrackFromUri(context, uri)
+                val meta = MediaHelper.inspectLocalAudio(context, uri)
                 isProcessing = false
-                if (info != null) {
-                    draftTrack = info
-                    title = info.title
-                    artist = info.artist
+                if (meta != null) {
+                    localMeta = meta
+                    draftTrack = null
+                    title = meta.title
+                    artist = meta.artist
+                    trimStartSec = 0L
+                    trimDurationSec = meta.durationSec.coerceIn(3L, 15L)
                 } else {
-                    onNotice("Song is too large (max ~450 KB clip). Please choose a shorter audio clip.")
+                    onNotice("Could not read that audio file. Please pick an MP3, M4A, AAC, WAV, or OGG file.")
                 }
             }
         }
@@ -455,9 +478,9 @@ fun StatusMusicPickerSheet(
                     )
                     Text(
                         text = if (activeTab == 0) {
-                            "Recommended for ${activeRegion.flag} ${activeRegion.name}"
+                            "iTunes, Deezer & Audius • ${activeRegion.flag} ${activeRegion.name}"
                         } else {
-                            "Pick an audio clip from your device"
+                            "Trim any song from your phone (no permission needed)"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = verde.textSecondary,
@@ -582,6 +605,49 @@ fun StatusMusicPickerSheet(
                         contentPadding = PaddingValues(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        items(SongSource.entries) { src ->
+                            val isSelected = selectedSource == src
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    previewPlayer.stop()
+                                    previewingKey = null
+                                    selectedSource = src
+                                },
+                                leadingIcon = if (src == SongSource.AUDIUS) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Filled.GraphicEq,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                } else null,
+                                label = {
+                                    Text(
+                                        when (src) {
+                                            SongSource.ALL -> "All sources"
+                                            SongSource.ITUNES -> "iTunes"
+                                            SongSource.DEEZER -> "Deezer"
+                                            SongSource.AUDIUS -> "Audius Full"
+                                        }
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = verde.accent,
+                                    selectedLabelColor = Color.White,
+                                    selectedLeadingIconColor = Color.White,
+                                ),
+                                modifier = Modifier.testTag("status_song_source_${src.name.lowercase()}"),
+                            )
+                        }
+                    }
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         item(key = "country_selector_chip") {
                             FilterChip(
                                 selected = savedCountryOverride != null,
@@ -657,7 +723,8 @@ fun StatusMusicPickerSheet(
                             ) {
                                 items(onlineTracks, key = { it.id }) { track ->
                                     val isThisPlaying = previewingKey == track.id
-                                    val isCurrent = currentTrack?.dataUrl == track.previewUrl
+                                    val isCurrent = currentTrack?.dataUrl == track.playbackRef ||
+                                        currentTrack?.dataUrl == track.previewUrl
                                     Surface(
                                         color = if (isCurrent) verde.accent.copy(alpha = 0.1f) else Color.Transparent,
                                         shape = RoundedCornerShape(14.dp),
@@ -707,13 +774,36 @@ fun StatusMusicPickerSheet(
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
-                                                Text(
-                                                    text = "${track.artist} • ${formatSongDuration(track.durationSec)}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = verde.textSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "${track.artist} • ${formatSongDuration(track.durationSec)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = verde.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    Surface(
+                                                        color = if (track.isFullTrack) {
+                                                            verde.accent.copy(alpha = 0.16f)
+                                                        } else {
+                                                            verde.chipUnselectedBg
+                                                        },
+                                                        shape = RoundedCornerShape(6.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = if (track.isFullTrack) "${track.source.badge} • Full" else track.source.badge,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = if (track.isFullTrack) verde.accent else verde.textSecondary,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                }
                                             }
                                             IconButton(
                                                 onClick = {
@@ -763,146 +853,434 @@ fun StatusMusicPickerSheet(
                     }
                 }
             } else {
-                Column(
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = 460.dp)
                         .padding(horizontal = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = { audioPicker.launch("audio/*") },
-                        enabled = !isProcessing,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("status_choose_audio_button"),
-                    ) {
-                        if (isProcessing) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text("Loading audio clip...")
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.AudioFile,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (draftTrack == null) "Choose song from device" else "Replace song clip")
-                        }
-                    }
-
-                    draftTrack?.let { track ->
-                        val localPreviewing = previewingKey == "local_draft"
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        if (localPreviewing) {
-                                            previewPlayer.stop()
-                                            previewingKey = null
-                                        } else {
-                                            val started = previewPlayer.play(
-                                                dataUrl = track.dataUrl,
-                                                looping = false,
-                                                muted = false,
-                                                onCompletion = { previewingKey = null },
-                                            )
-                                            previewingKey = if (started) "local_draft" else null
-                                            if (!started) {
-                                                onNotice("Could not preview this audio file.")
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(verde.accent)
-                                        .testTag("status_music_preview_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = if (localPreviewing) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                                        contentDescription = if (localPreviewing) "Stop preview" else "Preview song",
-                                        tint = Color.White,
-                                    )
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = title.ifBlank { track.title },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${artist.ifBlank { track.artist }} • ${formatSongDuration(track.durationSec)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = verde.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = title,
-                            onValueChange = { title = it.take(100) },
-                            label = { Text("Song title") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("status_song_title_input"),
-                        )
-
-                        OutlinedTextField(
-                            value = artist,
-                            onValueChange = { artist = it.take(80) },
-                            label = { Text("Artist") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("status_song_artist_input"),
-                        )
-
-                        Button(
-                            onClick = {
-                                previewPlayer.stop()
-                                onAttachTrack(
-                                    track.copy(
-                                        title = title.trim().ifBlank { "Status Song" }.take(100),
-                                        artist = artist.trim().ifBlank { "Music" }.take(80),
-                                    )
-                                )
-                                onDismiss()
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = verde.accent,
-                                contentColor = Color.White,
-                            ),
+                    item(key = "pick_local_audio") {
+                        OutlinedButton(
+                            onClick = { audioPicker.launch("audio/*") },
+                            enabled = !isProcessing,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("status_attach_music_confirm"),
+                                .heightIn(min = 50.dp)
+                                .testTag("status_choose_audio_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.MusicNote,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Attach song", fontWeight = FontWeight.SemiBold)
+                            if (isProcessing) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Text("Preparing clip...")
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.AudioFile,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (localMeta == null && draftTrack == null) "Choose any song from device"
+                                    else "Choose a different song"
+                                )
+                            }
+                        }
+                    }
+
+                    val selectedLocal = localMeta
+                    if (selectedLocal != null) {
+                        item(key = "local_trimmer") {
+                            val totalSec = selectedLocal.durationSec.coerceAtLeast(1L)
+                            val maxClipSec = totalSec.coerceAtMost(30L)
+                            val durationOptions = remember(totalSec) {
+                                listOf(10L, 15L, 20L, 25L, 30L)
+                                    .filter { it <= totalSec }
+                                    .ifEmpty { listOf(totalSec) }
+                            }
+                            val effectiveClipSec = trimDurationSec.coerceIn(1L, maxClipSec)
+                            val maxStartSec = (totalSec - effectiveClipSec).coerceAtLeast(0L)
+                            val effectiveStartSec = trimStartSec.coerceIn(0L, maxStartSec)
+                            val isTrimPreviewing = previewingKey == "local_trim"
+
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(52.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(verde.accent.copy(alpha = 0.16f)),
+                                        ) {
+                                            if (localArtworkBitmap != null) {
+                                                Image(
+                                                    bitmap = localArtworkBitmap,
+                                                    contentDescription = title.ifBlank { selectedLocal.title },
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Filled.MusicNote,
+                                                    contentDescription = null,
+                                                    tint = verde.accent,
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = title.ifBlank { selectedLocal.title },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${artist.ifBlank { selectedLocal.artist }} • ${formatSongDuration(totalSec)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = verde.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                if (isTrimPreviewing) {
+                                                    previewPlayer.stop()
+                                                    previewingKey = null
+                                                } else {
+                                                    val started = previewPlayer.playUri(
+                                                        uri = selectedLocal.uri,
+                                                        startPositionMs = (effectiveStartSec * 1000L).toInt(),
+                                                        looping = false,
+                                                        muted = false,
+                                                        onCompletion = { previewingKey = null },
+                                                    )
+                                                    previewingKey = if (started) "local_trim" else null
+                                                    if (!started) {
+                                                        onNotice("Could not preview this audio file.")
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(verde.accent)
+                                                .testTag("status_music_preview_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isTrimPreviewing) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                                contentDescription = if (isTrimPreviewing) "Stop preview" else "Preview clip",
+                                                tint = Color.White,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Surface(
+                                    color = verde.chipUnselectedBg.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ContentCut,
+                                                contentDescription = null,
+                                                tint = verde.accent,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "Trim highlight",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Text(
+                                                text = "${formatSongDuration(effectiveStartSec)} – ${formatSongDuration(effectiveStartSec + effectiveClipSec)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = verde.accent,
+                                            )
+                                        }
+
+                                        if (maxStartSec > 0L) {
+                                            Slider(
+                                                value = effectiveStartSec.toFloat(),
+                                                onValueChange = { newVal ->
+                                                    trimStartSec = newVal.toLong().coerceIn(0L, maxStartSec)
+                                                },
+                                                onValueChangeFinished = {
+                                                    if (isTrimPreviewing) {
+                                                        previewPlayer.playUri(
+                                                            uri = selectedLocal.uri,
+                                                            startPositionMs = (trimStartSec * 1000L).toInt(),
+                                                            looping = false,
+                                                            muted = false,
+                                                            onCompletion = { previewingKey = null },
+                                                        )
+                                                    }
+                                                },
+                                                valueRange = 0f..maxStartSec.toFloat(),
+                                                colors = SliderDefaults.colors(
+                                                    thumbColor = verde.accent,
+                                                    activeTrackColor = verde.accent,
+                                                ),
+                                                modifier = Modifier.testTag("status_trim_start_slider"),
+                                            )
+                                        }
+
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            items(durationOptions) { opt ->
+                                                val selected = effectiveClipSec == opt
+                                                FilterChip(
+                                                    selected = selected,
+                                                    onClick = {
+                                                        trimDurationSec = opt
+                                                        val newMaxStart = (totalSec - opt).coerceAtLeast(0L)
+                                                        if (trimStartSec > newMaxStart) trimStartSec = newMaxStart
+                                                    },
+                                                    label = { Text("${opt}s") },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = verde.accent,
+                                                        selectedLabelColor = Color.White,
+                                                    ),
+                                                    modifier = Modifier.testTag("status_trim_duration_$opt"),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = title,
+                                    onValueChange = { title = it.take(100) },
+                                    label = { Text("Song title") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("status_song_title_input"),
+                                )
+
+                                OutlinedTextField(
+                                    value = artist,
+                                    onValueChange = { artist = it.take(80) },
+                                    label = { Text("Artist") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("status_song_artist_input"),
+                                )
+
+                                Button(
+                                    onClick = {
+                                        previewPlayer.stop()
+                                        previewingKey = null
+                                        scope.launch {
+                                            isProcessing = true
+                                            val encoded = MediaHelper.trimAndEncodeAudioClip(
+                                                context = context,
+                                                uri = selectedLocal.uri,
+                                                startMs = effectiveStartSec * 1000L,
+                                                clipDurationMs = effectiveClipSec * 1000L,
+                                                title = title,
+                                                artist = artist,
+                                            )
+                                            isProcessing = false
+                                            if (encoded != null) {
+                                                onAttachTrack(encoded)
+                                                onDismiss()
+                                            } else {
+                                                onNotice("Could not compress this clip. Try a shorter duration (10s–15s) or another file.")
+                                            }
+                                        }
+                                    },
+                                    enabled = !isProcessing,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = verde.accent,
+                                        contentColor = Color.White,
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 50.dp)
+                                        .testTag("status_attach_music_confirm"),
+                                ) {
+                                    if (isProcessing) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Trimming & optimizing...", fontWeight = FontWeight.SemiBold)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.ContentCut,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Trim & attach ${effectiveClipSec}s clip", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (draftTrack != null) {
+                        item(key = "existing_draft") {
+                            val track = draftTrack ?: return@item
+                            val localPreviewing = previewingKey == "local_draft"
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                if (localPreviewing) {
+                                                    previewPlayer.stop()
+                                                    previewingKey = null
+                                                } else {
+                                                    scope.launch {
+                                                        val resolved = OnlineMediaClient.resolvePlayableSongUrl(track.dataUrl)
+                                                        if (resolved != null) {
+                                                            val started = previewPlayer.play(
+                                                                dataUrl = resolved,
+                                                                looping = false,
+                                                                muted = false,
+                                                                onCompletion = { previewingKey = null },
+                                                            )
+                                                            previewingKey = if (started) "local_draft" else null
+                                                            if (!started) onNotice("Could not preview this audio file.")
+                                                        } else {
+                                                            onNotice("Could not resolve preview URL.")
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(verde.accent)
+                                                .testTag("status_music_preview_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (localPreviewing) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                                contentDescription = if (localPreviewing) "Stop preview" else "Preview song",
+                                                tint = Color.White,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = title.ifBlank { track.title },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${artist.ifBlank { track.artist }} • ${formatSongDuration(track.durationSec)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = verde.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = title,
+                                    onValueChange = { title = it.take(100) },
+                                    label = { Text("Song title") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("status_song_title_input"),
+                                )
+
+                                OutlinedTextField(
+                                    value = artist,
+                                    onValueChange = { artist = it.take(80) },
+                                    label = { Text("Artist") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("status_song_artist_input"),
+                                )
+
+                                Button(
+                                    onClick = {
+                                        previewPlayer.stop()
+                                        onAttachTrack(
+                                            track.copy(
+                                                title = title.trim().ifBlank { "Status Song" }.take(100),
+                                                artist = artist.trim().ifBlank { "Music" }.take(80),
+                                            )
+                                        )
+                                        onDismiss()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = verde.accent,
+                                        contentColor = Color.White,
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 50.dp)
+                                        .testTag("status_attach_music_confirm"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MusicNote,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Attach song", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    } else {
+                        item(key = "local_hint") {
+                            Surface(
+                                color = verde.chipUnselectedBg.copy(alpha = 0.6f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "Supports MP3, M4A, AAC, WAV, OGG & FLAC of any size. VerdeChat trims your favorite 10–30 second highlight right on your device using zero storage permissions.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = verde.textSecondary,
+                                    modifier = Modifier.padding(14.dp),
+                                )
+                            }
                         }
                     }
                 }

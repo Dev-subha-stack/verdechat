@@ -126,6 +126,7 @@ import com.example.ui.screens.MediaPreviewDialog
 import com.example.ui.screens.MessageRequestsScreen
 import com.example.ui.screens.PinSetupDialog
 import com.example.ui.screens.PinVerifyDialog
+import com.example.ui.screens.VerdeAiScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StarredMessagesScreen
 import com.example.ui.screens.UpdatesTab
@@ -153,6 +154,7 @@ private sealed interface SubRoute {
     data object Archived : SubRoute
     data object LockedChats : SubRoute
     data object MessageRequests : SubRoute
+    data class VerdeAi(val initialPrompt: String? = null) : SubRoute
     data object AdminPanel : SubRoute
 }
 
@@ -327,6 +329,23 @@ private fun AuthenticatedApp(
             }
         },
     )
+
+    val verdeAiVm: VerdeAiViewModel = viewModel(
+        key = "verde_ai_${user.uid}",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                VerdeAiViewModel(app.applicationContext, user.uid)
+            }
+        },
+    )
+    val verdeAiMessages by verdeAiVm.messages.collectAsStateWithLifecycle()
+    val verdeAiStreaming by verdeAiVm.streamingReply.collectAsStateWithLifecycle()
+    val verdeAiGenerating by verdeAiVm.isGenerating.collectAsStateWithLifecycle()
+    val verdeAiError by verdeAiVm.errorMessage.collectAsStateWithLifecycle()
+    var pendingVerdeAiPrompt by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(user.uid) {
         vm.ensureInitialized(user)
@@ -568,6 +587,7 @@ private fun AuthenticatedApp(
                 is SubRoute.Archived -> SubRoute.Archived
                 is SubRoute.LockedChats -> SubRoute.LockedChats
                 is SubRoute.MessageRequests -> SubRoute.MessageRequests
+                is SubRoute.VerdeAi -> subRoute
                 is SubRoute.Chat -> if (chatReturnRoute != SubRoute.Home) subRoute else SubRoute.Home
                 else -> SubRoute.Home
             }
@@ -725,6 +745,23 @@ private fun AuthenticatedApp(
                     chatReturnRoute = SubRoute.MessageRequests
                     subRoute = SubRoute.Chat(cid)
                 },
+            )
+        } else if (route is SubRoute.VerdeAi) {
+            VerdeAiScreen(
+                messages = verdeAiMessages,
+                streamingReply = verdeAiStreaming,
+                isGenerating = verdeAiGenerating,
+                errorMessage = verdeAiError,
+                initialPrompt = pendingVerdeAiPrompt,
+                onConsumeInitialPrompt = { pendingVerdeAiPrompt = null },
+                onSendPrompt = { prompt -> verdeAiVm.sendPrompt(prompt) },
+                onStopGenerating = { verdeAiVm.stopGenerating() },
+                onRetryLast = { verdeAiVm.retryLast() },
+                onRegenerateLast = { verdeAiVm.regenerateLast() },
+                onClearConversation = { verdeAiVm.clearConversation { vm.emitNotice("VerdeAI chat cleared") } },
+                onDismissError = { verdeAiVm.dismissError() },
+                onNotice = { msg -> vm.emitNotice(msg) },
+                onBack = { subRoute = SubRoute.Home },
             )
         } else if (route is SubRoute.LockedChats) {
             LockedChatsScreen(
@@ -1048,6 +1085,10 @@ private fun AuthenticatedApp(
                                                     chatReturnRoute = SubRoute.Home
                                                     subRoute = SubRoute.Chat(cid, focusMessageId = mid)
                                                 },
+                                                onOpenVerdeAi = { prompt ->
+                                                    pendingVerdeAiPrompt = prompt
+                                                    subRoute = SubRoute.VerdeAi(prompt)
+                                                },
                                             )
                                         }
                                         VerticalDivider(color = verde.divider)
@@ -1166,6 +1207,10 @@ private fun AuthenticatedApp(
                                             allChats.firstOrNull { it.id == cid }?.let { vm.markChatOpened(it) }
                                             chatReturnRoute = SubRoute.Home
                                             subRoute = SubRoute.Chat(cid, focusMessageId = mid)
+                                        },
+                                        onOpenVerdeAi = { prompt ->
+                                            pendingVerdeAiPrompt = prompt
+                                            subRoute = SubRoute.VerdeAi(prompt)
                                         },
                                     )
                                 }

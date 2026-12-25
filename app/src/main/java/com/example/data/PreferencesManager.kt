@@ -92,6 +92,7 @@ class PreferencesManager(private val context: Context) {
         prefs[lockedChatsSecretCodeHashKey]?.takeIf { it.isNotBlank() }
     }
 
+
     val chatWallpapers: Flow<Map<String, String>> = context.verdeDataStore.data.map { prefs ->
         val raw = prefs[chatWallpapersJsonKey].orEmpty()
         if (raw.isBlank()) {
@@ -214,6 +215,7 @@ class PreferencesManager(private val context: Context) {
             prefs[hideLockedChatsKey] = false
         }
     }
+
 
     suspend fun markMediaDownloaded(messageId: String) {
         if (messageId.isBlank()) return
