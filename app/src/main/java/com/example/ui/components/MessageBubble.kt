@@ -30,6 +30,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -121,6 +122,8 @@ import com.example.data.MediaHelper
 import com.example.data.MessageType
 import com.example.ui.theme.AttachAudioColor
 import com.example.data.UserPublic
+import com.example.data.VerdeAiClient
+import com.example.data.VerdeAiModel
 import com.example.data.parsePollVoteIndices
 import com.example.ui.theme.AttachLocationColor
 import com.example.ui.theme.LocalVerdeColors
@@ -255,6 +258,7 @@ fun WhatsAppMessageBubble(
         message.replyToMessageId.isNullOrBlank() &&
         !message.forwarded &&
         !(isGroup && !isMine)
+    val isVerdeAiMessage = message.effect == VerdeAiClient.VERDE_AI_EFFECT && !message.deletedForEveryone
     val bubbleColor = if (isMine) verde.outgoingBubble else verde.incomingBubble
     val containerBubbleColor = if (isFramelessSticker) Color.Transparent else bubbleColor
     val firstUrl = remember(message.text, msgType) {
@@ -270,12 +274,27 @@ fun WhatsAppMessageBubble(
     }
     val bubbleBorder = if (isFramelessSticker) {
         null
+    } else if (isVerdeAiMessage) {
+        BorderStroke(1.dp, accent.copy(alpha = if (verde.isDark) 0.55f else 0.42f))
     } else if (mentionsMe) {
         BorderStroke(1.2.dp, accent.copy(alpha = 0.65f))
     } else if (verde.isDark) {
         BorderStroke(0.5.dp, Color.White.copy(alpha = if (isMine) 0.08f else 0.06f))
     } else {
         BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.04f))
+    }
+    var heartPopSeq by remember(message.id) { mutableIntStateOf(0) }
+    val heartPopScale = remember(message.id) { Animatable(0f) }
+    LaunchedEffect(heartPopSeq) {
+        if (heartPopSeq > 0) {
+            heartPopScale.snapTo(0.2f)
+            heartPopScale.animateTo(
+                targetValue = 1.2f,
+                animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium),
+            )
+            delay(260L)
+            heartPopScale.animateTo(0f, animationSpec = tween(180))
+        }
     }
     val isReadByOthers = message.readBy.any { it != currentUserId } || message.memberUids.size <= 1
     val requiresDownload = !isMine &&
@@ -301,6 +320,7 @@ fun WhatsAppMessageBubble(
         firstUrl == null &&
         !message.deletedForEveryone &&
         !message.burnAfterRead &&
+        !isVerdeAiMessage &&
         message.replyToMessageId.isNullOrBlank() &&
         !message.forwarded &&
         !(isGroup && !isMine) &&
@@ -378,10 +398,11 @@ fun WhatsAppMessageBubble(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 6.dp)
-                    .size(34.dp)
+                    .size(36.dp)
                     .graphicsLayer {
                         scaleX = badgeScale
                         scaleY = badgeScale
+                        rotationZ = -24f * (1f - replyProgress)
                         alpha = replyProgress
                     }
                     .clip(CircleShape)
@@ -448,14 +469,20 @@ fun WhatsAppMessageBubble(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(42.dp)
                                     .clip(CircleShape)
-                                    .background(if (picked) accent.copy(alpha = 0.2f) else Color.Transparent)
+                                    .background(if (picked) accent.copy(alpha = 0.22f) else Color.Transparent)
+                                    .then(
+                                        if (picked) Modifier.border(1.dp, accent.copy(alpha = 0.55f), CircleShape)
+                                        else Modifier
+                                    )
                                     .pressScale(0.82f)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onQuickReact(emoji)
-                                    },
+                                    }
+                                    .testTag("message_quick_react_${message.id}_$emoji"),
                             ) {
                                 Text(text = emoji, fontSize = 22.sp)
                             }
@@ -463,7 +490,8 @@ fun WhatsAppMessageBubble(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(36.dp)
+                                .minimumInteractiveComponentSize()
+                                .size(38.dp)
                                 .clip(CircleShape)
                                 .background(
                                     if (verde.isDark) Color.White.copy(alpha = 0.10f)
@@ -527,8 +555,16 @@ fun WhatsAppMessageBubble(
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onLongPressMessage()
                             },
+                            onDoubleClick = {
+                                if (!message.deletedForEveryone && !message.burnAfterRead) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    heartPopSeq += 1
+                                    onQuickReact("❤️")
+                                }
+                            },
                         ),
                 ) {
+                    Box {
                     Column(
                         modifier = Modifier
                             .animateContentSize(
@@ -544,7 +580,34 @@ fun WhatsAppMessageBubble(
                                 bottom = 6.dp,
                             ),
                     ) {
-                    if (isGroup && !isMine && !message.deletedForEveryone) {
+                    if (isVerdeAiMessage) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        ) {
+                            VerdeAiRing(size = 16.dp, strokeWidth = 2.dp, isThinking = false)
+                            Text(
+                                text = "VerdeAI",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = accent,
+                            )
+                            Surface(
+                                color = accent.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text(
+                                    text = VerdeAiModel.LABEL,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accent,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    } else if (isGroup && !isMine && !message.deletedForEveryone) {
                         Text(
                             text = message.senderName,
                             style = MaterialTheme.typography.labelMedium,
@@ -892,12 +955,27 @@ fun WhatsAppMessageBubble(
                                         }
                                     }
                                     val totalSecs = (message.mediaDurationSec ?: 0L).coerceAtLeast(0L)
-                                    val shownSecs = if (isPlayingAudio) {
-                                        (totalSecs * audioProgress).toLong().coerceIn(0L, totalSecs)
-                                    } else {
-                                        totalSecs
+                                    var isScrubbing by remember(message.id) { mutableStateOf(false) }
+                                    var scrubFraction by remember(message.id) { mutableFloatStateOf(0f) }
+                                    val displayProgress = when {
+                                        isScrubbing -> scrubFraction
+                                        isPlayingAudio -> audioProgress.coerceIn(0f, 1f)
+                                        else -> 0f
                                     }
-                                    val timeText = "${shownSecs / 60L}:${(shownSecs % 60L).toString().padStart(2, '0')}"
+                                    val elapsedSecs = (totalSecs * displayProgress).toLong().coerceIn(0L, totalSecs)
+                                    val formatSecs: (Long) -> String = { s ->
+                                        "${s / 60L}:${(s % 60L).toString().padStart(2, '0')}"
+                                    }
+                                    val timeText = if ((isPlayingAudio || isScrubbing) && totalSecs > 0L) {
+                                        "${formatSecs(elapsedSecs)} / ${formatSecs(totalSecs)}"
+                                    } else {
+                                        formatSecs(totalSecs)
+                                    }
+                                    val speedLabel = when (audioSpeed) {
+                                        1.5f -> "1.5x"
+                                        2.0f -> "2x"
+                                        else -> "1x"
+                                    }
 
                                     val isUploadedAudioFile = !message.mediaFileName.isNullOrBlank() &&
                                         !message.text.equals("Voice message", ignoreCase = true)
@@ -931,7 +1009,7 @@ fun WhatsAppMessageBubble(
                                             }
                                             if (isUploadedAudioFile) {
                                                 Text(
-                                                    text = timeText,
+                                                    text = formatSecs(if (isPlayingAudio || isScrubbing) elapsedSecs else totalSecs),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = verde.textSecondary,
                                                     fontSize = 10.sp,
@@ -940,10 +1018,10 @@ fun WhatsAppMessageBubble(
                                         }
                                         Spacer(Modifier.width(8.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Box(
+                                            BoxWithConstraints(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(30.dp)
+                                                    .height(32.dp)
                                                     .pointerInput(message.id, isPlayingAudio) {
                                                         detectTapGestures { offset ->
                                                             if (size.width > 0) {
@@ -957,23 +1035,32 @@ fun WhatsAppMessageBubble(
                                                         detectHorizontalDragGestures(
                                                             onDragStart = { offset ->
                                                                 if (size.width > 0) {
+                                                                    isScrubbing = true
                                                                     val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                                                    scrubFraction = frac
                                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                    onSeekAudio(frac)
                                                                 }
                                                             },
                                                             onHorizontalDrag = { change, _ ->
                                                                 change.consume()
                                                                 if (size.width > 0) {
-                                                                    val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                                                    onSeekAudio(frac)
+                                                                    scrubFraction = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
                                                                 }
+                                                            },
+                                                            onDragEnd = {
+                                                                onSeekAudio(scrubFraction)
+                                                                isScrubbing = false
+                                                            },
+                                                            onDragCancel = {
+                                                                isScrubbing = false
                                                             },
                                                         )
                                                     }
                                                     .testTag("audio_waveform_${message.id}"),
-                                                contentAlignment = Alignment.Center,
+                                                contentAlignment = Alignment.CenterStart,
                                             ) {
+                                                val trackWidth = maxWidth
+                                                val thumbSize = if (isScrubbing) 12.dp else 9.dp
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     verticalAlignment = Alignment.CenterVertically,
@@ -981,7 +1068,7 @@ fun WhatsAppMessageBubble(
                                                 ) {
                                                     bars.forEachIndexed { idx, amp ->
                                                         val fraction = idx.toFloat() / bars.size.coerceAtLeast(1)
-                                                        val active = isPlayingAudio && fraction <= audioProgress
+                                                        val active = (isPlayingAudio || isScrubbing) && fraction <= displayProgress
                                                         val barHeight = (4f + (amp / 100f) * 22f).dp
                                                         Box(
                                                             modifier = Modifier
@@ -989,11 +1076,22 @@ fun WhatsAppMessageBubble(
                                                                 .height(barHeight)
                                                                 .clip(RoundedCornerShape(3.dp))
                                                                 .background(
-                                                                    if (active) accent
+                                                                    if (active) audioBadgeColor
                                                                     else verde.textSecondary.copy(alpha = 0.42f)
                                                                 ),
                                                         )
                                                     }
+                                                }
+                                                if (isPlayingAudio || isScrubbing || !isUploadedAudioFile) {
+                                                    val thumbOffsetX = ((trackWidth - thumbSize) * displayProgress).coerceAtLeast(0.dp)
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .offset(x = thumbOffsetX)
+                                                            .size(thumbSize)
+                                                            .clip(CircleShape)
+                                                            .background(audioBadgeColor)
+                                                            .border(1.5.dp, Color.White, CircleShape),
+                                                    )
                                                 }
                                             }
                                             Row(
@@ -1004,28 +1102,36 @@ fun WhatsAppMessageBubble(
                                                 Text(
                                                     text = if (isUploadedAudioFile) message.mediaFileName.orEmpty() else timeText,
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = if (isPlayingAudio && !isUploadedAudioFile) accent else verde.textSecondary,
-                                                    fontWeight = if (isPlayingAudio && !isUploadedAudioFile) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if ((isPlayingAudio || isScrubbing) && !isUploadedAudioFile) audioBadgeColor else verde.textSecondary,
+                                                    fontWeight = if ((isPlayingAudio || isScrubbing) && !isUploadedAudioFile) FontWeight.SemiBold else FontWeight.Normal,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp),
                                                 )
-                                                Text(
-                                                    text = "${audioSpeed}x",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isPlayingAudio) Color.White else audioBadgeColor,
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(
-                                                            if (isPlayingAudio) audioBadgeColor else audioBadgeColor.copy(alpha = 0.14f)
-                                                        )
+                                                        .minimumInteractiveComponentSize()
+                                                        .clip(RoundedCornerShape(10.dp))
                                                         .clickable {
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                             onCycleAudioSpeed()
                                                         }
-                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                                )
+                                                        .testTag("audio_speed_toggle_${message.id}"),
+                                                ) {
+                                                    Text(
+                                                        text = speedLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isPlayingAudio || audioSpeed != 1.0f) Color.White else audioBadgeColor,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(
+                                                                if (isPlayingAudio || audioSpeed != 1.0f) audioBadgeColor else audioBadgeColor.copy(alpha = 0.14f)
+                                                            )
+                                                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                         IconButton(
@@ -1552,19 +1658,27 @@ fun WhatsAppMessageBubble(
                                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                                 )
                                             }
-                                            Text(
-                                                text = styledMessageText,
-                                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 21.sp),
-                                                color = verde.textPrimary,
-                                                modifier = if (firstUrl != null) {
-                                                    Modifier.clickable {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        runCatching { uriHandler.openUri(firstUrl) }
-                                                    }
-                                                } else {
-                                                    Modifier
-                                                },
-                                            )
+                                            if (isVerdeAiMessage) {
+                                                VerdeMarkdownContent(
+                                                    text = message.text,
+                                                    textColor = verde.textPrimary,
+                                                    accentColor = accent,
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = styledMessageText,
+                                                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 21.sp),
+                                                    color = verde.textPrimary,
+                                                    modifier = if (firstUrl != null) {
+                                                        Modifier.clickable {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            runCatching { uriHandler.openUri(firstUrl) }
+                                                        }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
+                                            }
                                             if (firstUrl != null) {
                                                 LinkPreviewCard(
                                                     url = firstUrl,
@@ -1602,7 +1716,7 @@ fun WhatsAppMessageBubble(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            if (!message.effect.isNullOrBlank() && !message.deletedForEveryone) {
+                            if (!message.effect.isNullOrBlank() && !isVerdeAiMessage && !message.deletedForEveryone) {
                                 val label = when (message.effect) {
                                     "CONFETTI" -> "🎉"
                                     "HEARTS" -> "❤️"
@@ -1654,7 +1768,21 @@ fun WhatsAppMessageBubble(
                             )
                         }
                     }
-                }
+                    }
+                    if (heartPopScale.value > 0.02f) {
+                        Text(
+                            text = "❤️",
+                            fontSize = 36.sp,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .graphicsLayer {
+                                    scaleX = heartPopScale.value
+                                    scaleY = heartPopScale.value
+                                    alpha = heartPopScale.value.coerceIn(0f, 1f)
+                                },
+                        )
+                    }
+                    }
                 }
                 if (isMine && !isFramelessSticker) {
                     Canvas(modifier = Modifier.size(width = 7.dp, height = 10.dp)) {

@@ -32,6 +32,76 @@ enum class VerdeAiModel(
     }
 }
 
+enum class VerdeAiMode(
+    val id: String,
+    val label: String,
+    val emoji: String,
+    val tagline: String,
+    val systemAddon: String,
+    val maxTokens: Int,
+) {
+    BALANCED(
+        id = "BALANCED",
+        label = "Balanced",
+        emoji = "✨",
+        tagline = "Clear, helpful answers for anything",
+        systemAddon = "Balance clarity and useful depth.",
+        maxTokens = 800,
+    ),
+    CONCISE(
+        id = "CONCISE",
+        label = "Concise",
+        emoji = "⚡",
+        tagline = "Fast, tight answers with zero fluff",
+        systemAddon = "Reply in 1–3 short sentences or tight bullets. No preamble.",
+        maxTokens = 384,
+    ),
+    TUTOR(
+        id = "TUTOR",
+        label = "Tutor",
+        emoji = "📚",
+        tagline = "Step-by-step explanations & analogies",
+        systemAddon = "Explain step by step with simple analogies and one quick check question if helpful.",
+        maxTokens = 900,
+    ),
+    CODER(
+        id = "CODER",
+        label = "Coder",
+        emoji = "💻",
+        tagline = "Clean, production-ready code & debugging",
+        systemAddon = "Give clean, ready-to-run code in tagged fenced blocks, note edge cases, stay crisp.",
+        maxTokens = 1100,
+    ),
+    TRANSLATOR(
+        id = "TRANSLATOR",
+        label = "Translator",
+        emoji = "🌍",
+        tagline = "Natural translations with tone notes",
+        systemAddon = "Give the natural translation first, then brief tone/pronunciation notes only if useful.",
+        maxTokens = 512,
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): VerdeAiMode =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: BALANCED
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class VerdeAiThread(
+    @DocumentId val id: String = "",
+    val title: String = "New chat",
+    val mode: String = VerdeAiMode.BALANCED.id,
+    val lastMessagePreview: String = "",
+    val messageCount: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val isLegacy: Boolean = false,
+) {
+    val modeEnum: VerdeAiMode get() = VerdeAiMode.fromRaw(mode)
+}
+
 @Keep
 @IgnoreExtraProperties
 data class VerdeAiMessage(
@@ -45,15 +115,19 @@ data class VerdeAiMessage(
 }
 
 object VerdeAiClient {
+    const val VERDE_AI_EFFECT = "verde_ai"
     private const val ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
     private const val CONNECT_TIMEOUT_MS = 12_000
     private const val READ_TIMEOUT_MS = 45_000
-    private const val MAX_CONTEXT_MESSAGES = 20
+    private const val MAX_CONTEXT_MESSAGES = 10
+    private const val OLD_MESSAGE_CHAR_CAP = 600
+    private const val LATEST_MESSAGE_CHAR_CAP = 4_000
+    const val FOLLOWUPS_MARKER = "<<<FOLLOWUPS>>>"
 
-    private const val SYSTEM_PROMPT = """You are VerdeAI (verde-1.2), a fast, helpful, and friendly AI assistant built right into VerdeChat.
-If asked which model or version you are, answer that you are verde-1.2.
-Keep answers clear, concise, and well-formatted with clean Markdown (bold headings, bullet points, or fenced code blocks when helpful).
-When the user asks you to draft a chat reply, translate text, summarize, brainstorm, or write code, give an immediately usable response."""
+    private const val SYSTEM_PROMPT = """You are VerdeAI (verde-1.2), built into VerdeChat. If asked your version/model, say verde-1.2.
+Use clean Markdown (headings, lists, tables, blockquotes, links, tagged fenced code). Be clear and concise.
+Only for substantive answers (skip greetings/thanks/short replies), end on a new line with:
+<<<FOLLOWUPS>>>["2-6 word prompt","2-6 word prompt","2-6 word prompt"]"""
 
     fun isConfigured(): Boolean {
         val key = apiKey()
@@ -69,6 +143,310 @@ When the user asks you to draft a chat reply, translate text, summarize, brainst
     }
 
     /**
+     * Generates up to 3 short, natural reply suggestions for the latest messages in a chat.
+     */
+    suspend fun generateSmartReplies(
+        conversationContext: String,
+    ): Result<List<String>> {
+        val system = """You are VerdeAI (verde-1.2). Suggest exactly 3 short, natural, conversational chat replies the user could send next.
+Rules:
+- Each reply must be 1 to 8 words, natural, and match the tone and language of the conversation.
+- Return ONLY a JSON array of 3 strings, e.g. ["Sounds good!","On my way","Can we do 5pm?"].
+- No markdown fences, no commentary."""
+        val result = completeText(
+            systemPrompt = system,
+            userPrompt = conversationContext.take(1_500),
+            temperature = 0.65,
+            maxTokens = 96,
+        )
+        return result.map { raw ->
+            val cleaned = raw
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val parsed = runCatching {
+                val arr = JSONArray(cleaned)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i).trim().trim('"')
+                        if (s.isNotEmpty() && s.length <= 60) add(s)
+                    }
+                }
+            }.getOrNull()
+            val list = parsed?.takeIf { it.isNotEmpty() } ?: cleaned
+                .lines()
+                .map { it.trim().removePrefix("-").removePrefix("•").replace(Regex("""^\d+[.)]\s*"""), "").trim().trim('"') }
+                .filter { it.isNotEmpty() && it.length <= 60 }
+            list.distinct().take(3)
+        }
+    }
+
+    /**
+     * Produces a concise bullet-point summary of recent or unread messages in a chat.
+     */
+    suspend fun summarizeConversation(
+        chatTitle: String,
+        transcript: String,
+    ): Result<String> {
+        val system = """You are VerdeAI (verde-1.2), summarizing a VerdeChat conversation clearly and accurately.
+If asked which model or version you are, answer verde-1.2.
+Return 3 to 5 crisp bullet points starting with "• " covering:
+- Main topics discussed
+- Key decisions or answers
+- Open questions or action items (if any)
+Keep the total summary under 160 words. Do not invent facts not in the messages."""
+        return completeText(
+            systemPrompt = system,
+            userPrompt = "Conversation: $chatTitle\n\nMessages:\n${transcript.take(4_200)}",
+            temperature = 0.3,
+            maxTokens = 280,
+        )
+    }
+
+    /**
+     * Generates a concise in-chat reply when a user tags @VerdeAI inside a conversation.
+     */
+    suspend fun answerMentionInChat(
+        chatTitle: String,
+        transcript: String,
+        prompt: String,
+    ): Result<String> {
+        val system = """You are VerdeAI (verde-1.2) responding inside a live VerdeChat conversation named "$chatTitle".
+If asked which model or version you are, answer that you are verde-1.2.
+Be helpful, direct, and concise (ideally 1–5 short sentences or brief bullets under 1,000 characters).
+Use the recent chat context only when relevant to the user's request."""
+        val userText = buildString {
+            if (transcript.isNotBlank()) {
+                appendLine("Recent chat context:")
+                appendLine(transcript.take(2_200))
+                appendLine()
+            }
+            appendLine("User request to @VerdeAI:")
+            append(prompt.take(1_200))
+        }
+        return completeText(
+            systemPrompt = system,
+            userPrompt = userText,
+            temperature = 0.6,
+            maxTokens = 380,
+        ).map { it.take(3_500) }
+    }
+
+    /**
+     * Generates a crisp 3–5 word title for a newly created VerdeAI conversation thread.
+     */
+    suspend fun generateThreadTitle(firstPrompt: String): Result<String> {
+        val system = """You are VerdeAI (verde-1.2). Generate a short, clear chat title (3 to 5 words max) for the user's message.
+Rules:
+- Return ONLY the plain title text, no quotes, no trailing period, no emojis."""
+        return completeText(
+            systemPrompt = system,
+            userPrompt = firstPrompt.take(400),
+            temperature = 0.4,
+            maxTokens = 24,
+        ).map { raw ->
+            raw.lineSequence().firstOrNull().orEmpty()
+                .trim().trim('"', '\'', '.', '!', '?')
+                .take(60)
+                .ifBlank { fallbackTitleFromPrompt(firstPrompt) }
+        }
+    }
+
+    /**
+     * Suggests 2–3 concise follow-up prompts the user can tap right after an assistant reply.
+     */
+    suspend fun generateFollowUpPrompts(
+        lastUserPrompt: String,
+        lastAssistantReply: String,
+    ): Result<List<String>> {
+        val system = """You are VerdeAI (verde-1.2). Suggest exactly 3 short follow-up questions or actions the user could tap next.
+Rules:
+- Each suggestion must be 2 to 7 words, specific to the answer just given.
+- Return ONLY a JSON array of 3 strings, e.g. ["Give a quick example","Make it shorter","Compare alternatives"].
+- No markdown fences, no commentary."""
+        val context = "User asked: ${lastUserPrompt.take(600)}\n\nAssistant replied: ${lastAssistantReply.take(1_200)}"
+        return completeText(
+            systemPrompt = system,
+            userPrompt = context,
+            temperature = 0.65,
+            maxTokens = 100,
+        ).map { raw ->
+            val cleaned = raw
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val parsed = runCatching {
+                val arr = JSONArray(cleaned)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i).trim().trim('"')
+                        if (s.isNotEmpty() && s.length <= 54) add(s)
+                    }
+                }
+            }.getOrNull()
+            val list = parsed?.takeIf { it.isNotEmpty() } ?: cleaned
+                .lines()
+                .map { it.trim().removePrefix("-").removePrefix("•").replace(Regex("""^\d+[.)]\s*"""), "").trim().trim('"') }
+                .filter { it.isNotEmpty() && it.length <= 54 }
+            list.distinct().take(3)
+        }
+    }
+
+    /**
+     * Hides the trailing `<<<FOLLOWUPS>>>[...]` block (and any partial `<<<...` prefix
+     * while streaming) so raw markers never flash in the UI.
+     */
+    fun stripFollowUpsFooterForDisplay(partial: String): String {
+        val markerIdx = partial.indexOf(FOLLOWUPS_MARKER)
+        if (markerIdx >= 0) {
+            return partial.substring(0, markerIdx).trimEnd()
+        }
+        // Check if the tail is a partial prefix of FOLLOWUPS_MARKER (at least "<<<").
+        val maxPrefix = minOf(partial.length, FOLLOWUPS_MARKER.length - 1)
+        for (len in maxPrefix downTo 3) {
+            if (partial.endsWith(FOLLOWUPS_MARKER.substring(0, len))) {
+                return partial.substring(0, partial.length - len).trimEnd()
+            }
+        }
+        return partial
+    }
+
+    /**
+     * Splits a completed assistant reply into `(cleanMarkdownBody, followUpSuggestions)`.
+     */
+    fun parseFollowUpsFooter(raw: String): Pair<String, List<String>> {
+        val markerIdx = raw.indexOf(FOLLOWUPS_MARKER)
+        if (markerIdx < 0) return raw.trim() to emptyList()
+        val body = raw.substring(0, markerIdx).trim()
+        val tail = raw.substring(markerIdx + FOLLOWUPS_MARKER.length)
+            .trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val jsonStart = tail.indexOf('[')
+        val jsonEnd = tail.lastIndexOf(']')
+        val parsed = if (jsonStart >= 0 && jsonEnd > jsonStart) {
+            runCatching {
+                val arr = JSONArray(tail.substring(jsonStart, jsonEnd + 1))
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i).trim().trim('"')
+                        if (s.isNotEmpty() && s.length <= 54) add(s)
+                    }
+                }
+            }.getOrNull().orEmpty()
+        } else {
+            emptyList()
+        }
+        return body to parsed.distinct().take(3)
+    }
+
+    fun fallbackTitleFromPrompt(prompt: String): String {
+        val normalized = prompt.trim().replace(Regex("""\s+"""), " ")
+        if (normalized.isEmpty()) return "New chat"
+        val fillerRegex = Regex(
+            """^(?:hi+|hello+|hey+|please|can you|could you|would you|will you|help me(?: to)?|i want you to|i need you to|tell me(?: about)?|explain(?: to me)?|give me(?: a| an| some)?|write(?: me)?(?: a| an)?|create(?: a| an)?|make(?: a| an)?|show me(?: how to)?|how do i|how can i|how to|what is|what are)\s+""",
+            RegexOption.IGNORE_CASE,
+        )
+        var core = normalized
+        repeat(2) {
+            val stripped = core.replaceFirst(fillerRegex, "").trim()
+            if (stripped.isNotBlank()) core = stripped
+        }
+        val words = core
+            .trim('"', '\'', '?', '!', '.', ',', ';', ':')
+            .split(' ')
+            .filter { it.isNotBlank() }
+            .take(5)
+            .joinToString(" ")
+        val candidate = words.ifBlank { normalized.split(' ').take(5).joinToString(" ") }
+        return candidate
+            .take(48)
+            .trimEnd('.', ',', ';', ':', '?', '!')
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            .ifBlank { "New chat" }
+    }
+
+    private suspend fun completeText(
+        systemPrompt: String,
+        userPrompt: String,
+        temperature: Double,
+        maxTokens: Int,
+        model: VerdeAiModel = VerdeAiModel.DEFAULT,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val key = apiKey()
+        if (!isConfigured()) {
+            return@withContext Result.failure(
+                IllegalStateException("GROQ_API_KEY is not configured yet. Add it in the AI Studio Secrets panel.")
+            )
+        }
+        val payload = JSONObject().apply {
+            put("model", model.id)
+            put(
+                "messages",
+                JSONArray().apply {
+                    put(JSONObject().apply { put("role", "system"); put("content", systemPrompt) })
+                    put(JSONObject().apply { put("role", "user"); put("content", userPrompt) })
+                }
+            )
+            put("stream", false)
+            put("temperature", temperature)
+            put("max_tokens", maxTokens)
+        }.toString()
+
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $key")
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { out ->
+                out.write(payload.toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                return@withContext Result.failure(IllegalStateException(parseErrorMessage(code, errBody)))
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val text = runCatching {
+                JSONObject(body)
+                    .optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?.optString("content", "")
+                    .orEmpty()
+                    .trim()
+            }.getOrDefault("")
+            if (text.isEmpty()) {
+                Result.failure(IllegalStateException("VerdeAI returned an empty response."))
+            } else {
+                Result.success(text)
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(
+                IllegalStateException(
+                    e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Could not reach VerdeAI right now. Check your connection and try again."
+                )
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
      * Streams a chat completion from Groq's OpenAI-compatible SSE endpoint.
      * Calls [onDelta] on the IO dispatcher for each streamed text chunk, then returns
      * the full accumulated assistant reply (or a readable failure).
@@ -76,6 +454,7 @@ When the user asks you to draft a chat reply, translate text, summarize, brainst
     suspend fun streamChatCompletion(
         history: List<VerdeAiMessage>,
         model: VerdeAiModel = VerdeAiModel.DEFAULT,
+        mode: VerdeAiMode = VerdeAiMode.BALANCED,
         onDelta: suspend (String) -> Unit,
     ): Result<String> = withContext(Dispatchers.IO) {
         val key = apiKey()
@@ -85,7 +464,7 @@ When the user asks you to draft a chat reply, translate text, summarize, brainst
             )
         }
 
-        val payload = buildRequestBody(history, model)
+        val payload = buildRequestBody(history, model, mode)
         var conn: HttpURLConnection? = null
         try {
             conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
@@ -176,33 +555,40 @@ When the user asks you to draft a chat reply, translate text, summarize, brainst
     private fun buildRequestBody(
         history: List<VerdeAiMessage>,
         model: VerdeAiModel,
+        mode: VerdeAiMode,
     ): String {
+        val combinedSystem = "$SYSTEM_PROMPT\n\nMode: ${mode.label}\n${mode.systemAddon}"
         val messagesJson = JSONArray().apply {
             put(
                 JSONObject().apply {
                     put("role", "system")
-                    put("content", SYSTEM_PROMPT)
+                    put("content", combinedSystem)
                 }
             )
-            history
+            val recent = history
                 .filter { it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }
                 .takeLast(MAX_CONTEXT_MESSAGES)
-                .forEach { msg ->
-                    put(
-                        JSONObject().apply {
-                            put("role", msg.role)
-                            put("content", msg.content.take(8_000))
-                        }
-                    )
+            recent.forEachIndexed { idx, msg ->
+                val cap = if (idx == recent.lastIndex && msg.role == "user") {
+                    LATEST_MESSAGE_CHAR_CAP
+                } else {
+                    OLD_MESSAGE_CHAR_CAP
                 }
+                put(
+                    JSONObject().apply {
+                        put("role", msg.role)
+                        put("content", msg.content.take(cap))
+                    }
+                )
+            }
         }
 
         return JSONObject().apply {
             put("model", model.id)
             put("messages", messagesJson)
             put("stream", true)
-            put("temperature", 0.7)
-            put("max_tokens", 1024)
+            put("temperature", if (mode == VerdeAiMode.CODER || mode == VerdeAiMode.TRANSLATOR) 0.4 else 0.7)
+            put("max_tokens", mode.maxTokens)
         }.toString()
     }
 

@@ -92,7 +92,11 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -120,6 +124,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -169,6 +174,8 @@ import com.example.data.SavedSticker
 import com.example.data.ScheduledMessageItem
 import com.example.data.UiState
 import com.example.data.UserPublic
+import com.example.data.VerdeAiClient
+import com.example.data.VerdeAiModel
 import com.example.data.VoiceNotePlayer
 import com.example.data.VoiceNoteRecorder
 import com.example.ui.components.ChatWallpaperBackground
@@ -179,6 +186,8 @@ import com.example.ui.components.PhotoViewerDialog
 import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.TypingIndicatorBubble
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.VerdeAiRing
+import com.example.ui.components.VerdeMarkdownContent
 import com.example.ui.components.WhatsAppMessageBubble
 import com.example.ui.components.pressScale
 import com.example.ui.components.rememberCameraCaptureLauncher
@@ -315,6 +324,16 @@ fun ChatDetailScreen(
     onAcceptRequest: () -> Unit = {},
     onDeclineRequest: () -> Unit = {},
     onBlockRequest: () -> Unit = {},
+    onCleanupExpiredMessages: (List<ChatMessage>) -> Unit = {},
+    smartReplies: List<String> = emptyList(),
+    isLoadingSmartReplies: Boolean = false,
+    onRequestSmartReplies: (List<ChatMessage>, Boolean) -> Unit = { _, _ -> },
+    onDismissSmartReplies: () -> Unit = {},
+    onSummarizeChat: (List<ChatMessage>, (Result<String>) -> Unit) -> Unit = { _, done ->
+        done(Result.failure(IllegalStateException("Summary unavailable")))
+    },
+    isVerdeAiThinking: Boolean = false,
+    onAskVerdeAi: (String, List<ChatMessage>) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -338,6 +357,10 @@ fun ChatDetailScreen(
     var showEmojiDrawer by remember(chat.id) { mutableStateOf(false) }
     var showGifPicker by remember(chat.id) { mutableStateOf(false) }
     var moreReactionTarget by remember(chat.id) { mutableStateOf<ChatMessage?>(null) }
+    var showSummarySheet by remember(chat.id) { mutableStateOf(false) }
+    var summaryLoading by remember(chat.id) { mutableStateOf(false) }
+    var summaryText by remember(chat.id) { mutableStateOf<String?>(null) }
+    var summaryError by remember(chat.id) { mutableStateOf<String?>(null) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showPollDialog by remember { mutableStateOf(false) }
     var showLocationDialog by remember { mutableStateOf(false) }
@@ -649,10 +672,35 @@ fun ChatDetailScreen(
                 .forEach { onMarkRead(it) }
         }
         val latest = messages.lastOrNull()
-        if (latest != null && !latest.effect.isNullOrBlank() && latest.id != lastEffectMessageId && !latest.deletedForEveryone) {
+        if (latest != null &&
+            !latest.effect.isNullOrBlank() &&
+            latest.effect != VerdeAiClient.VERDE_AI_EFFECT &&
+            latest.id != lastEffectMessageId &&
+            !latest.deletedForEveryone
+        ) {
             lastEffectMessageId = latest.id
             activeOverlayEffect = latest.effect
             overlayTriggerKey += 1
+        }
+    }
+
+    // Auto-cleanup expired disappearing messages on load and on each timer tick
+    LaunchedEffect(chat.id, chat.disappearingSeconds, messages.size, nowMillis) {
+        if (chat.disappearingSeconds > 0L && messages.isNotEmpty()) {
+            onCleanupExpiredMessages(messages)
+        }
+    }
+
+    // Clear stale smart replies after sending a message; generation is now on-demand
+    val latestNonSystem = remember(filteredMessages) {
+        filteredMessages.lastOrNull {
+            !it.deletedForEveryone && MessageType.fromRaw(it.messageType) != MessageType.SYSTEM
+        }
+    }
+    val verdeAiConfigured = remember { VerdeAiClient.isConfigured() }
+    LaunchedEffect(chat.id, latestNonSystem?.id) {
+        if (latestNonSystem?.senderId == currentUserId && smartReplies.isNotEmpty()) {
+            onDismissSmartReplies()
         }
     }
 
@@ -864,13 +912,53 @@ fun ChatDetailScreen(
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = chatTitle,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = chatTitle,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (chat.disappearingSeconds > 0L) {
+                                            val shortTimer = when {
+                                                chat.disappearingSeconds < 3600L -> "${chat.disappearingSeconds / 60L}m"
+                                                chat.disappearingSeconds < 86_400L -> "${chat.disappearingSeconds / 3600L}h"
+                                                else -> "${chat.disappearingSeconds / 86_400L}d"
+                                            }
+                                            Surface(
+                                                color = verde.accent.copy(alpha = 0.16f),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .clickable { showTimerDialog = true }
+                                                    .testTag("header_disappearing_badge"),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Timer,
+                                                        contentDescription = "Disappearing messages timer",
+                                                        tint = verde.accent,
+                                                        modifier = Modifier.size(11.dp),
+                                                    )
+                                                    Text(
+                                                        text = shortTimer,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = verde.accent,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     AnimatedContent(
                                         targetState = subtitle,
                                         transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
@@ -926,6 +1014,29 @@ fun ChatDetailScreen(
                                         },
                                     )
                                     if (!isRequestRestricted) {
+                                        DropdownMenuItem(
+                                            text = { Text("Summarize chat (${VerdeAiModel.LABEL})") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = verde.accent,
+                                                )
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                showSummarySheet = true
+                                                summaryText = null
+                                                summaryError = null
+                                                summaryLoading = true
+                                                onSummarizeChat(filteredMessages) { res ->
+                                                    summaryLoading = false
+                                                    res.onSuccess { summaryText = it }
+                                                        .onFailure { summaryError = it.localizedMessage ?: "Couldn't summarize this chat." }
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("menu_summarize_chat"),
+                                        )
                                         DropdownMenuItem(
                                             text = { Text("Schedule message") },
                                             leadingIcon = { Icon(Icons.Filled.ScheduleSend, contentDescription = null) },
@@ -1319,7 +1430,9 @@ fun ChatDetailScreen(
                                         onTapQuote = { quotedId ->
                                             val targetIdx = filteredMessages.indexOfFirst { it.id == quotedId }
                                             if (targetIdx >= 0) {
-                                                scope.launch { listState.animateScrollToItem(targetIdx + 1) }
+                                                val headerOffset = 1 + (if (chat.disappearingSeconds > 0L) 1 else 0) +
+                                                    (if (canLoadOlderMessages) 1 else 0)
+                                                scope.launch { listState.animateScrollToItem(targetIdx + headerOffset) }
                                             }
                                         },
                                         onTapImage = { activePlayerMessage = msg },
@@ -1450,6 +1563,43 @@ fun ChatDetailScreen(
                                             shrinkVertically(),
                                     ) {
                                         TypingIndicatorBubble()
+                                    }
+                                }
+
+                                // VerdeAI in-chat thinking indicator
+                                item(key = "verde_ai_thinking") {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = isVerdeAiThinking,
+                                        enter = fadeIn(tween(180)) + expandVertically(),
+                                        exit = fadeOut(tween(140)) + shrinkVertically(),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                        ) {
+                                            Surface(
+                                                color = verde.incomingBubble,
+                                                shape = RoundedCornerShape(16.dp),
+                                                border = BorderStroke(1.dp, verde.accent.copy(alpha = 0.4f)),
+                                                shadowElevation = 1.dp,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    modifier = Modifier
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                        .testTag("verde_ai_thinking_pill"),
+                                                ) {
+                                                    VerdeAiRing(size = 18.dp, strokeWidth = 2.2.dp, isThinking = true)
+                                                    Text(
+                                                        text = "VerdeAI (${VerdeAiModel.LABEL}) is thinking…",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = verde.textPrimary,
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1987,28 +2137,197 @@ fun ChatDetailScreen(
                             }
                         }
 
-                        // Group @Mention Autocomplete Card
-                        val mentionMatch = remember(inputText, isGroup) {
-                            if (!isGroup) null
+                        // Smart Reply chips (on-demand VerdeAI verde-1.2) above composer
+                        val canOfferSmartReplies = !isRequestRestricted &&
+                            !isRecording &&
+                            inputText.isBlank() &&
+                            verdeAiConfigured &&
+                            latestNonSystem != null &&
+                            latestNonSystem.senderId != currentUserId &&
+                            latestNonSystem.effect != VerdeAiClient.VERDE_AI_EFFECT
+                        val showSmartReplyStrip = !isRequestRestricted &&
+                            !isRecording &&
+                            inputText.isBlank() &&
+                            (smartReplies.isNotEmpty() || isLoadingSmartReplies)
+
+                        AnimatedVisibility(
+                            visible = canOfferSmartReplies && !showSmartReplyStrip,
+                            enter = fadeIn(tween(150)) + expandVertically(),
+                            exit = fadeOut(tween(100)) + shrinkVertically(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    color = verde.composerBackground,
+                                    shape = RoundedCornerShape(18.dp),
+                                    border = BorderStroke(0.8.dp, verde.accent.copy(alpha = 0.4f)),
+                                    shadowElevation = 1.dp,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onRequestSmartReplies(filteredMessages, false)
+                                        }
+                                        .testTag("suggest_replies_button"),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        VerdeAiRing(
+                                            size = 15.dp,
+                                            strokeWidth = 2.dp,
+                                            isThinking = false,
+                                        )
+                                        Text(
+                                            text = "Suggest replies",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = verde.textPrimary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showSmartReplyStrip,
+                            enter = fadeIn(tween(180)) + expandVertically(),
+                            exit = fadeOut(tween(120)) + shrinkVertically(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag("smart_replies_bar"),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState()),
+                                ) {
+                                    VerdeAiRing(
+                                        size = 18.dp,
+                                        strokeWidth = 2.2.dp,
+                                        isThinking = isLoadingSmartReplies,
+                                        modifier = Modifier.padding(end = 2.dp),
+                                    )
+                                    if (isLoadingSmartReplies && smartReplies.isEmpty()) {
+                                        Text(
+                                            text = "Suggesting replies…",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = verde.textSecondary,
+                                        )
+                                    } else {
+                                        smartReplies.forEachIndexed { idx, suggestion ->
+                                            Surface(
+                                                color = verde.composerBackground,
+                                                shape = RoundedCornerShape(18.dp),
+                                                border = BorderStroke(1.dp, verde.accent.copy(alpha = 0.4f)),
+                                                shadowElevation = 1.dp,
+                                                modifier = Modifier
+                                                    .heightIn(min = 36.dp)
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(18.dp))
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        inputState.setTextAndPlaceCursorAtEnd(suggestion)
+                                                        onDismissSmartReplies()
+                                                    }
+                                                    .testTag("smart_reply_chip_$idx"),
+                                            ) {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                                ) {
+                                                    Text(
+                                                        text = suggestion,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = verde.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRequestSmartReplies(filteredMessages, true) },
+                                    modifier = Modifier.testTag("smart_replies_refresh_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = "Refresh smart replies",
+                                        tint = verde.textSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onDismissSmartReplies,
+                                    modifier = Modifier.testTag("smart_replies_dismiss_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Dismiss smart replies",
+                                        tint = verde.textSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        // @Mention Autocomplete Card (@VerdeAI in all accepted chats + members in groups)
+                        val mentionMatch = remember(inputText, isRequestRestricted) {
+                            if (isRequestRestricted) null
                             else Regex("""(?:^|\s)@([^\s@]{0,24})$""").find(inputText)
                         }
-                        val mentionSuggestions = remember(mentionMatch?.groupValues?.getOrNull(1), chat.memberUids, chat.memberNames, publicUsers, currentUserId) {
+                        val mentionSuggestions = remember(
+                            mentionMatch?.groupValues?.getOrNull(1),
+                            isGroup,
+                            chat.memberUids,
+                            chat.memberNames,
+                            publicUsers,
+                            currentUserId,
+                        ) {
                             if (mentionMatch == null) emptyList()
                             else {
                                 val q = mentionMatch.groupValues[1].trim().lowercase()
-                                chat.memberUids
-                                    .filter { it != currentUserId }
-                                    .mapNotNull { uid ->
-                                        val profile = publicUsers.firstOrNull { it.userId == uid }
-                                        val name = profile?.displayName?.takeIf { it.isNotBlank() }
-                                            ?: chat.memberNames[uid]?.takeIf { it.isNotBlank() }
-                                            ?: return@mapNotNull null
-                                        Triple(uid, name, profile?.photoUrl)
-                                    }
-                                    .filter { (_, name, _) ->
-                                        q.isEmpty() || name.lowercase().contains(q)
-                                    }
-                                    .take(5)
+                                val aiEntry = if (
+                                    q.isEmpty() ||
+                                    "verdeai".contains(q) ||
+                                    "ai".startsWith(q) ||
+                                    "verde".contains(q)
+                                ) {
+                                    listOf(Triple("__verde_ai__", "VerdeAI", null as String?))
+                                } else emptyList()
+                                val memberEntries = if (isGroup) {
+                                    chat.memberUids
+                                        .filter { it != currentUserId }
+                                        .mapNotNull { uid ->
+                                            val profile = publicUsers.firstOrNull { it.userId == uid }
+                                            val name = profile?.displayName?.takeIf { it.isNotBlank() }
+                                                ?: chat.memberNames[uid]?.takeIf { it.isNotBlank() }
+                                                ?: return@mapNotNull null
+                                            Triple(uid, name, profile?.photoUrl)
+                                        }
+                                        .filter { (_, name, _) ->
+                                            q.isEmpty() || name.lowercase().contains(q)
+                                        }
+                                        .take(4)
+                                } else emptyList()
+                                aiEntry + memberEntries
                             }
                         }
                         AnimatedVisibility(
@@ -2029,6 +2348,7 @@ fun ChatDetailScreen(
                             ) {
                                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                                     mentionSuggestions.forEach { (uid, name, photoUrl) ->
+                                        val isAiSuggestion = uid == "__verde_ai__"
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -2046,21 +2366,38 @@ fun ChatDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         ) {
-                                            UserAvatar(
-                                                name = name,
-                                                photoUrl = photoUrl,
-                                                isGroup = false,
-                                                size = 32.dp,
-                                            )
-                                            Text(
-                                                text = name,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                color = verde.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
+                                            if (isAiSuggestion) {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.size(32.dp),
+                                                ) {
+                                                    VerdeAiRing(size = 26.dp, strokeWidth = 2.6.dp, isThinking = false)
+                                                }
+                                            } else {
+                                                UserAvatar(
+                                                    name = name,
+                                                    photoUrl = photoUrl,
+                                                    isGroup = false,
+                                                    size = 32.dp,
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = name,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = if (isAiSuggestion) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = verde.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (isAiSuggestion) {
+                                                    Text(
+                                                        text = "Ask ${VerdeAiModel.LABEL} in this chat",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = verde.textSecondary,
+                                                    )
+                                                }
+                                            }
                                             Text(
                                                 text = "@",
                                                 style = MaterialTheme.typography.labelLarge,
@@ -2345,17 +2682,29 @@ fun ChatDetailScreen(
                                                     onEditMessage(editMsg.id, inputText)
                                                     editingTarget = null
                                                 } else {
+                                                    val sentText = inputText
                                                     val effectToPlay = if (isIntroTextOnlyMode) null else selectedEffect
+                                                    val burnNow = if (isIntroTextOnlyMode) false else burnAfterReadMode
                                                     onSendText(
-                                                        inputText,
+                                                        sentText,
                                                         if (isIntroTextOnlyMode) null else replyTarget,
-                                                        if (isIntroTextOnlyMode) false else burnAfterReadMode,
+                                                        burnNow,
                                                         effectToPlay,
                                                     )
+                                                    if (!isRequestRestricted && !burnNow &&
+                                                        Regex("""@verdeai\b""", RegexOption.IGNORE_CASE).containsMatchIn(sentText)
+                                                    ) {
+                                                        val prompt = sentText
+                                                            .replace(Regex("""@verdeai\b""", RegexOption.IGNORE_CASE), "")
+                                                            .trim()
+                                                            .ifBlank { "Summarize or help with the latest messages." }
+                                                        onAskVerdeAi(prompt, filteredMessages)
+                                                    }
                                                     if (!effectToPlay.isNullOrBlank()) {
                                                         activeOverlayEffect = effectToPlay
                                                         overlayTriggerKey += 1
                                                     }
+                                                    onDismissSmartReplies()
                                                     replyTarget = null
                                                     burnAfterReadMode = false
                                                     selectedEffect = null
@@ -2853,5 +3202,109 @@ fun ChatDetailScreen(
                 }
             },
         )
+    }
+
+    if (showSummarySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSummarySheet = false },
+            modifier = Modifier.testTag("chat_summary_sheet"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    VerdeAiRing(size = 26.dp, strokeWidth = 2.8.dp, isThinking = summaryLoading)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Chat Summary",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Powered by VerdeAI • ${VerdeAiModel.LABEL}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = verde.textSecondary,
+                        )
+                    }
+                }
+                HorizontalDivider(color = verde.divider)
+                when {
+                    summaryLoading -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 16.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.5.dp,
+                                color = verde.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "Reading recent messages…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = verde.textSecondary,
+                            )
+                        }
+                    }
+                    summaryError != null -> {
+                        Text(
+                            text = summaryError.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    !summaryText.isNullOrBlank() -> {
+                        Surface(
+                            color = verde.accent.copy(alpha = if (verde.isDark) 0.12f else 0.08f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(0.8.dp, verde.accent.copy(alpha = 0.28f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            VerdeMarkdownContent(
+                                text = summaryText.orEmpty(),
+                                textColor = verde.textPrimary,
+                                accentColor = verde.accent,
+                                modifier = Modifier.padding(14.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!summaryText.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(summaryText.orEmpty()))
+                                showSummarySheet = false
+                            },
+                            modifier = Modifier.testTag("copy_chat_summary_button"),
+                        ) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy")
+                        }
+                    }
+                    Button(
+                        onClick = { showSummarySheet = false },
+                        colors = ButtonDefaults.buttonColors(containerColor = verde.accent),
+                        modifier = Modifier.testTag("dismiss_chat_summary_button"),
+                    ) {
+                        Text("Done", color = Color.White)
+                    }
+                }
+            }
+        }
     }
 }

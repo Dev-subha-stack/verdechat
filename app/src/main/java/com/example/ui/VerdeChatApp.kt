@@ -341,9 +341,13 @@ private fun AuthenticatedApp(
             }
         },
     )
+    val verdeAiThreads by verdeAiVm.threads.collectAsStateWithLifecycle()
+    val verdeAiActiveThreadId by verdeAiVm.activeThreadId.collectAsStateWithLifecycle()
+    val verdeAiMode by verdeAiVm.activeMode.collectAsStateWithLifecycle()
     val verdeAiMessages by verdeAiVm.messages.collectAsStateWithLifecycle()
     val verdeAiStreaming by verdeAiVm.streamingReply.collectAsStateWithLifecycle()
     val verdeAiGenerating by verdeAiVm.isGenerating.collectAsStateWithLifecycle()
+    val verdeAiFollowUps by verdeAiVm.followUpSuggestions.collectAsStateWithLifecycle()
     val verdeAiError by verdeAiVm.errorMessage.collectAsStateWithLifecycle()
     var pendingVerdeAiPrompt by remember { mutableStateOf<String?>(null) }
 
@@ -757,17 +761,30 @@ private fun AuthenticatedApp(
             )
         } else if (route is SubRoute.VerdeAi) {
             VerdeAiScreen(
+                threads = verdeAiThreads,
+                activeThreadId = verdeAiActiveThreadId,
+                activeMode = verdeAiMode,
                 messages = verdeAiMessages,
                 streamingReply = verdeAiStreaming,
                 isGenerating = verdeAiGenerating,
+                followUpSuggestions = verdeAiFollowUps,
                 errorMessage = verdeAiError,
                 initialPrompt = pendingVerdeAiPrompt,
                 onConsumeInitialPrompt = { pendingVerdeAiPrompt = null },
+                onStartNewChat = { verdeAiVm.startNewChat() },
+                onSelectThread = { thread -> verdeAiVm.selectThread(thread) },
+                onSelectMode = { mode -> verdeAiVm.setMode(mode) },
+                onRenameThread = { id, title ->
+                    verdeAiVm.renameThread(id, title) { vm.emitNotice("Chat renamed") }
+                },
+                onDeleteThread = { id ->
+                    verdeAiVm.deleteThread(id) { vm.emitNotice("Chat deleted") }
+                },
                 onSendPrompt = { prompt -> verdeAiVm.sendPrompt(prompt) },
                 onStopGenerating = { verdeAiVm.stopGenerating() },
                 onRetryLast = { verdeAiVm.retryLast() },
                 onRegenerateLast = { verdeAiVm.regenerateLast() },
-                onClearConversation = { verdeAiVm.clearConversation { vm.emitNotice("VerdeAI chat cleared") } },
+                onClearConversation = { verdeAiVm.clearConversation { vm.emitNotice("VerdeAI chat deleted") } },
                 onDismissError = { verdeAiVm.dismissError() },
                 onNotice = { msg -> vm.emitNotice(msg) },
                 onBack = { subRoute = SubRoute.Home },
@@ -1479,6 +1496,9 @@ private fun ChatDetailHost(
     val scheduledMessages by vm.scheduledMessages.collectAsStateWithLifecycle()
     val savedStickers by vm.savedStickers.collectAsStateWithLifecycle()
     val pendingUploads by vm.pendingUploads.collectAsStateWithLifecycle()
+    val smartRepliesByChat by vm.smartRepliesByChat.collectAsStateWithLifecycle()
+    val smartRepliesLoadingChatId by vm.smartRepliesLoadingChatId.collectAsStateWithLifecycle()
+    val verdeAiThinkingChatIds by vm.verdeAiThinkingChatIds.collectAsStateWithLifecycle()
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -1687,6 +1707,24 @@ private fun ChatDetailHost(
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        },
+        onCleanupExpiredMessages = { allMsgs ->
+            vm.cleanupExpiredMessages(chat, allMsgs)
+        },
+        smartReplies = smartRepliesByChat[chat.id].orEmpty(),
+        isLoadingSmartReplies = smartRepliesLoadingChatId == chat.id,
+        onRequestSmartReplies = { msgs, force ->
+            vm.generateSmartReplies(chat, msgs, force)
+        },
+        onDismissSmartReplies = {
+            vm.clearSmartReplies(chat.id)
+        },
+        onSummarizeChat = { msgs, onResult ->
+            vm.summarizeChat(chat, msgs, onResult)
+        },
+        isVerdeAiThinking = chat.id in verdeAiThinkingChatIds,
+        onAskVerdeAi = { prompt, recentMsgs ->
+            vm.askVerdeAiInChat(chat, prompt, recentMsgs)
         },
     )
 }

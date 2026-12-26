@@ -2183,7 +2183,7 @@ class VoiceNotePlayer(private val context: Context) {
                 val vol = if (muted) 0f else 1f
                 setVolume(vol, vol)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && speed != 1.0f) {
-                    playbackParams = playbackParams.setSpeed(speed)
+                    runCatching { playbackParams = playbackParams.setSpeed(speed.coerceIn(0.5f, 3.0f)) }
                 }
                 setOnCompletionListener {
                     if (!looping) {
@@ -2223,7 +2223,7 @@ class VoiceNotePlayer(private val context: Context) {
                 val vol = if (muted) 0f else 1f
                 setVolume(vol, vol)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && speed != 1.0f) {
-                    playbackParams = playbackParams.setSpeed(speed)
+                    runCatching { playbackParams = playbackParams.setSpeed(speed.coerceIn(0.5f, 3.0f)) }
                 }
                 setOnCompletionListener {
                     if (!looping && playSessionId == sessionId) {

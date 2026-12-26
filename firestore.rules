@@ -372,6 +372,44 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(msgId);
       }
 
+      // VerdeAI multi-thread conversation history strictly owned by userId
+      match /ai_threads/{threadId} {
+        allow get: if isOwner(userId) && isValidId(threadId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(threadId) &&
+                         incoming().keys().hasAll(['title', 'mode', 'messageCount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['title', 'mode', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt']) &&
+                         incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 80 &&
+                         incoming().mode in ['BALANCED', 'CONCISE', 'TUTOR', 'CODER', 'TRANSLATOR'] &&
+                         (!('lastMessagePreview' in incoming()) || (incoming().lastMessagePreview is string && incoming().lastMessagePreview.size() <= 160)) &&
+                         incoming().messageCount is int && incoming().messageCount >= 0 && incoming().messageCount <= 10000 &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow update: if isOwner(userId) && isValidId(threadId) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'mode', 'lastMessagePreview', 'messageCount', 'updatedAt']) &&
+                         incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 80 &&
+                         incoming().mode in ['BALANCED', 'CONCISE', 'TUTOR', 'CODER', 'TRANSLATOR'] &&
+                         (!('lastMessagePreview' in incoming()) || (incoming().lastMessagePreview is string && incoming().lastMessagePreview.size() <= 160)) &&
+                         incoming().messageCount is int && incoming().messageCount >= 0 && incoming().messageCount <= 10000 &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow delete: if isOwner(userId) && isValidId(threadId);
+
+        match /messages/{msgId} {
+          allow get: if isOwner(userId) && isValidId(threadId) && isValidId(msgId);
+          allow list: if isOwner(userId) && isValidId(threadId);
+          allow create: if isOwner(userId) && isValidId(threadId) && isValidId(msgId) &&
+                           incoming().keys().hasAll(['role', 'content', 'createdAt']) &&
+                           incoming().keys().hasOnly(['role', 'content', 'model', 'createdAt']) &&
+                           incoming().role in ['user', 'assistant'] &&
+                           incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 16000 &&
+                           (!('model' in incoming()) || (incoming().model is string && incoming().model.size() <= 80)) &&
+                           incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(threadId) && isValidId(msgId);
+        }
+      }
+
       // Per-device FCM push tokens strictly owned by userId (read by Admin SDK in Cloud Functions only)
       match /fcm_tokens/{tokenId} {
         allow get: if isOwner(userId) && isValidId(tokenId);

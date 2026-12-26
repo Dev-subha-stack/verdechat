@@ -64,6 +64,32 @@
       },
       "required": ["token", "platform", "updatedAt"]
     },
+    "AiThread": {
+      "title": "AiThread",
+      "description": "Owner-only VerdeAI conversation thread with mode preset.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "mode": { "type": "string", "enum": ["BALANCED", "CONCISE", "TUTOR", "CODER", "TRANSLATOR"] },
+        "lastMessagePreview": { "type": "string" },
+        "messageCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "mode", "messageCount", "createdAt", "updatedAt"]
+    },
+    "AiMessage": {
+      "title": "AiMessage",
+      "description": "Message inside a VerdeAI conversation thread.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string" },
+        "model": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["role", "content", "createdAt"]
+    },
     "ChatThread": {
       "title": "ChatThread",
       "description": "Direct, Group, or Community announcement chat thread.",
@@ -250,6 +276,14 @@
     "/users/{userId}/fcm_tokens/{tokenId}": {
       "schema": { "$ref": "#/entities/FcmToken" },
       "description": "Per-device FCM push notification tokens isolated to the owning user."
+    },
+    "/users/{userId}/ai_threads/{threadId}": {
+      "schema": { "$ref": "#/entities/AiThread" },
+      "description": "Owner-only VerdeAI conversation threads."
+    },
+    "/users/{userId}/ai_threads/{threadId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/AiMessage" },
+      "description": "Messages belonging to a VerdeAI conversation thread."
     },
     "/users_public/{userId}": {
       "schema": { "$ref": "#/entities/UserPublic" },

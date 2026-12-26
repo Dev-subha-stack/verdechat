@@ -1335,6 +1335,76 @@ class MessagingRepository(
         }
     }
 
+    /**
+     * Auto-cleans expired disappearing messages while respecting Firestore rules:
+     * - Messages sent by the current user are permanently deleted (+ media chunks purged).
+     * - Messages sent by peers are hidden via deletedForUids so they never reappear.
+     */
+    suspend fun cleanupExpiredMessages(
+        chat: ChatThread,
+        expiredMessages: List<ChatMessage>,
+        allLoadedMessages: List<ChatMessage>,
+    ): Result<Int> {
+        if (chat.disappearingSeconds <= 0L || expiredMessages.isEmpty()) return Result.success(0)
+        val path = "chats/${chat.id}"
+        return try {
+            val uid = requireUserId()
+            val batchTargets = expiredMessages
+                .filter { MessageType.fromRaw(it.messageType) != MessageType.SYSTEM && it.id.isNotBlank() }
+                .take(40)
+            if (batchTargets.isEmpty()) return Result.success(0)
+
+            val ownExpiredIds = mutableListOf<String>()
+            val batch = db.batch()
+            var ops = 0
+            for (msg in batchTargets) {
+                val msgRef = db.collection("chats").document(chat.id).collection("messages").document(msg.id)
+                if (msg.senderId == uid) {
+                    batch.delete(msgRef)
+                    ownExpiredIds.add(msg.id)
+                    ops++
+                } else if (uid !in msg.deletedForUids) {
+                    batch.update(
+                        msgRef,
+                        mapOf(
+                            "deletedForUids" to FieldValue.arrayUnion(uid),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    ops++
+                }
+            }
+            if (ops > 0) {
+                batch.commit().await()
+                ownExpiredIds.forEach { msgId ->
+                    cleanupScope.launch { purgeMediaChunks(chat.id, msgId, uid) }
+                }
+                // Clear stale chat list preview if the newest loaded message just expired
+                val expiredIds = batchTargets.map { it.id }.toSet()
+                val newestLoaded = allLoadedMessages.lastOrNull {
+                    MessageType.fromRaw(it.messageType) != MessageType.SYSTEM
+                }
+                if (newestLoaded != null && newestLoaded.id in expiredIds) {
+                    runCatching {
+                        db.document(path).update(
+                            mapOf(
+                                "lastMessageText" to "Disappearing messages cleared",
+                                "lastMessageType" to MessageType.TEXT.name,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
+                        ).await()
+                    }
+                }
+            }
+            Result.success(ops)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("MessagingRepository", "Failed to cleanup expired disappearing messages", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateGroupPermissions(
         chatId: String,
         editSettingsAdminsOnly: Boolean,

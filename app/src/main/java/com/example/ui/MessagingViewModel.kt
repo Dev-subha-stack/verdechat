@@ -36,6 +36,7 @@ import com.example.data.StatusUpdate
 import com.example.data.UiState
 import com.example.data.UserPrivate
 import com.example.data.UserPublic
+import com.example.data.VerdeAiClient
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
@@ -75,6 +76,20 @@ class MessagingViewModel(
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
+
+    private val _smartRepliesByChat = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val smartRepliesByChat: StateFlow<Map<String, List<String>>> = _smartRepliesByChat
+
+    private val _smartRepliesLoadingChatId = MutableStateFlow<String?>(null)
+    val smartRepliesLoadingChatId: StateFlow<String?> = _smartRepliesLoadingChatId
+
+    private val _verdeAiThinkingChatIds = MutableStateFlow<Set<String>>(emptySet())
+    val verdeAiThinkingChatIds: StateFlow<Set<String>> = _verdeAiThinkingChatIds
+
+    private val smartRepliesCacheByChat = mutableMapOf<String, Pair<String, List<String>>>()
+    private val summaryCacheByChat = mutableMapOf<String, Pair<String, String>>()
+    private val lastAiMentionByChat = mutableMapOf<String, Pair<String, Long>>()
+    private val cleaningExpiredMessageIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     val scheduledMessages: StateFlow<List<ScheduledMessageItem>> =
         repository.observeScheduledMessages(currentUserId)
@@ -1336,6 +1351,169 @@ class MessagingViewModel(
             repository.setDisappearingTimer(chatId, seconds).onSuccess {
                 _events.tryEmit(if (seconds == 0L) "Disappearing messages turned off" else "Disappearing messages updated")
             }
+        }
+    }
+
+    fun cleanupExpiredMessages(chat: ChatThread, allLoadedMessages: List<ChatMessage>) {
+        if (chat.disappearingSeconds <= 0L) return
+        val nowMs = System.currentTimeMillis()
+        val expiryMs = chat.disappearingSeconds * 1000L
+        val candidates = allLoadedMessages.filter { msg ->
+            if (MessageType.fromRaw(msg.messageType) == MessageType.SYSTEM) return@filter false
+            if (msg.id.isBlank()) return@filter false
+            val sentAt = msg.createdAt?.toDate()?.time ?: return@filter false
+            val isExpired = (nowMs - sentAt) >= expiryMs
+            val key = "${chat.id}:${msg.id}"
+            isExpired && key !in cleaningExpiredMessageIds &&
+                (msg.senderId == currentUserId || currentUserId !in msg.deletedForUids)
+        }
+        if (candidates.isEmpty()) return
+        val keys = candidates.map { "${chat.id}:${it.id}" }
+        cleaningExpiredMessageIds.addAll(keys)
+        viewModelScope.launch {
+            repository.cleanupExpiredMessages(chat, candidates, allLoadedMessages)
+                .onFailure {
+                    cleaningExpiredMessageIds.removeAll(keys.toSet())
+                }
+        }
+    }
+
+    fun clearSmartReplies(chatId: String) {
+        _smartRepliesByChat.value = _smartRepliesByChat.value - chatId
+    }
+
+    fun generateSmartReplies(
+        chat: ChatThread,
+        messages: List<ChatMessage>,
+        force: Boolean = false,
+    ) {
+        if (!VerdeAiClient.isConfigured()) return
+        val recent = messages
+            .filter { !it.deletedForEveryone && MessageType.fromRaw(it.messageType) != MessageType.SYSTEM }
+            .takeLast(6)
+        val latest = recent.lastOrNull() ?: return
+        if (latest.senderId == currentUserId && !force) return
+
+        // Serve cached replies instantly when the latest message hasn't changed
+        val cached = smartRepliesCacheByChat[chat.id]
+        if (!force && cached != null && cached.first == latest.id && cached.second.isNotEmpty()) {
+            _smartRepliesByChat.value = _smartRepliesByChat.value + (chat.id to cached.second)
+            return
+        }
+        if (_smartRepliesLoadingChatId.value == chat.id) return
+
+        _smartRepliesLoadingChatId.value = chat.id
+
+        val transcript = recent.joinToString("\n") { msg ->
+            val speaker = if (msg.senderId == currentUserId) "Me" else msg.senderName.ifBlank { "Peer" }
+            val body = msg.text.ifBlank { "[${msg.messageType.lowercase()}]" }.take(220)
+            "$speaker: $body"
+        }
+
+        viewModelScope.launch {
+            VerdeAiClient.generateSmartReplies(transcript)
+                .onSuccess { replies ->
+                    if (replies.isNotEmpty()) {
+                        smartRepliesCacheByChat[chat.id] = latest.id to replies
+                        _smartRepliesByChat.value = _smartRepliesByChat.value + (chat.id to replies)
+                    }
+                }
+                .onFailure { err ->
+                    if (force) {
+                        _events.tryEmit(err.localizedMessage ?: "Couldn't generate smart replies")
+                    }
+                }
+            if (_smartRepliesLoadingChatId.value == chat.id) {
+                _smartRepliesLoadingChatId.value = null
+            }
+        }
+    }
+
+    fun summarizeChat(
+        chat: ChatThread,
+        messages: List<ChatMessage>,
+        onResult: (Result<String>) -> Unit,
+    ) {
+        val visible = messages
+            .filter { !it.deletedForEveryone && MessageType.fromRaw(it.messageType) != MessageType.SYSTEM }
+            .takeLast(25)
+        if (visible.isEmpty()) {
+            onResult(Result.failure(IllegalStateException("There are no messages to summarize yet.")))
+            return
+        }
+        val latestId = visible.last().id
+        val cached = summaryCacheByChat[chat.id]
+        if (cached != null && latestId.isNotBlank() && cached.first == latestId) {
+            onResult(Result.success(cached.second))
+            return
+        }
+        val transcript = visible.joinToString("\n") { msg ->
+            val speaker = if (msg.senderId == currentUserId) "Me" else msg.senderName.ifBlank { "Member" }
+            val body = msg.text.ifBlank { "[${msg.messageType.lowercase()}]" }.take(300)
+            "$speaker: $body"
+        }
+        val chatTitle = chat.resolveDisplayName(currentUserId)
+        viewModelScope.launch {
+            val res = VerdeAiClient.summarizeConversation(chatTitle, transcript)
+            res.onSuccess { summary ->
+                if (latestId.isNotBlank() && summary.isNotBlank()) {
+                    summaryCacheByChat[chat.id] = latestId to summary
+                }
+            }
+            onResult(res)
+        }
+    }
+
+    fun askVerdeAiInChat(
+        chat: ChatThread,
+        prompt: String,
+        recentMessages: List<ChatMessage>,
+    ) {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isEmpty()) return
+        if (!VerdeAiClient.isConfigured()) {
+            _events.tryEmit("Add GROQ_API_KEY in AI Studio Secrets to use @VerdeAI.")
+            return
+        }
+        if (chat.id in _verdeAiThinkingChatIds.value) return
+        val now = System.currentTimeMillis()
+        val normalized = cleanPrompt.lowercase()
+        val lastCall = lastAiMentionByChat[chat.id]
+        if (lastCall != null && lastCall.first == normalized && (now - lastCall.second) < 3_000L) return
+        lastAiMentionByChat[chat.id] = normalized to now
+        _verdeAiThinkingChatIds.value = _verdeAiThinkingChatIds.value + chat.id
+
+        val transcript = recentMessages
+            .filter { !it.deletedForEveryone && MessageType.fromRaw(it.messageType) != MessageType.SYSTEM }
+            .takeLast(8)
+            .joinToString("\n") { msg ->
+                val speaker = when {
+                    msg.effect == VerdeAiClient.VERDE_AI_EFFECT -> "VerdeAI"
+                    msg.senderId == currentUserId -> currentDisplayName()
+                    else -> msg.senderName.ifBlank { "Member" }
+                }
+                val body = msg.text.ifBlank { "[${msg.messageType.lowercase()}]" }.take(260)
+                "$speaker: $body"
+            }
+
+        val chatTitle = chat.resolveDisplayName(currentUserId)
+        viewModelScope.launch {
+            VerdeAiClient.answerMentionInChat(chatTitle, transcript, cleanPrompt)
+                .onSuccess { reply ->
+                    repository.sendMessage(
+                        chat = chat,
+                        senderName = currentDisplayName(),
+                        messageType = MessageType.TEXT,
+                        text = reply,
+                        effect = VerdeAiClient.VERDE_AI_EFFECT,
+                    ).onFailure {
+                        _events.tryEmit(it.localizedMessage ?: "VerdeAI reply could not be posted")
+                    }
+                }
+                .onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "VerdeAI couldn't respond right now")
+                }
+            _verdeAiThinkingChatIds.value = _verdeAiThinkingChatIds.value - chat.id
         }
     }
 
