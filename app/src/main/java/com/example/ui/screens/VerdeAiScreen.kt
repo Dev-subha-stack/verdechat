@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,13 +33,11 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -51,30 +48,19 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -82,13 +68,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,12 +97,10 @@ import com.example.data.VerdeAiClient
 import com.example.data.VerdeAiMessage
 import com.example.data.VerdeAiMode
 import com.example.data.VerdeAiModel
-import com.example.data.VerdeAiThread
 import com.example.ui.components.VerdeAiRing
 import com.example.ui.components.VerdeMarkdownContent
 import com.example.ui.components.pressScale
 import com.example.ui.theme.LocalVerdeColors
-import kotlinx.coroutines.launch
 
 private data class AiPromptSuggestion(
     val title: String,
@@ -138,8 +120,6 @@ private val VERDE_AI_SUGGESTIONS = listOf(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun VerdeAiScreen(
-    threads: List<VerdeAiThread>,
-    activeThreadId: String?,
     activeMode: VerdeAiMode,
     messages: List<VerdeAiMessage>,
     streamingReply: String?,
@@ -148,11 +128,7 @@ fun VerdeAiScreen(
     errorMessage: String?,
     initialPrompt: String? = null,
     onConsumeInitialPrompt: () -> Unit = {},
-    onStartNewChat: () -> Unit,
-    onSelectThread: (VerdeAiThread) -> Unit,
     onSelectMode: (VerdeAiMode) -> Unit,
-    onRenameThread: (String, String) -> Unit,
-    onDeleteThread: (String) -> Unit,
     onSendPrompt: (String) -> Unit,
     onStopGenerating: () -> Unit,
     onRetryLast: () -> Unit,
@@ -166,27 +142,14 @@ fun VerdeAiScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
-    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val isConfigured = remember { VerdeAiClient.isConfigured() }
 
     var inputText by remember { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
-    var renameTarget by remember { mutableStateOf<VerdeAiThread?>(null) }
-    var renameDraft by remember { mutableStateOf("") }
-    var deleteTarget by remember { mutableStateOf<VerdeAiThread?>(null) }
     val listState = rememberLazyListState()
 
-    val activeThread = remember(threads, activeThreadId) {
-        threads.firstOrNull { it.id == activeThreadId }
-    }
-
     BackHandler {
-        if (drawerState.isOpen) {
-            scope.launch { drawerState.close() }
-        } else {
-            onBack()
-        }
+        onBack()
     }
 
     var lastConsumedInitialPrompt by remember { mutableStateOf<String?>(null) }
@@ -195,7 +158,6 @@ fun VerdeAiScreen(
         if (seed.isNotEmpty() && seed != lastConsumedInitialPrompt) {
             lastConsumedInitialPrompt = seed
             onConsumeInitialPrompt()
-            onStartNewChat()
             onSendPrompt(seed)
         }
     }
@@ -209,263 +171,73 @@ fun VerdeAiScreen(
         }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ModalDrawerSheet(
-                drawerContainerColor = verde.composerBackground,
-                modifier = Modifier
-                    .widthIn(max = 310.dp)
-                    .testTag("verde_ai_history_drawer"),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .statusBarsPadding()
-                        .windowInsetsPadding(WindowInsets.navigationBars)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                    ) {
-                        VerdeAiRing(size = 26.dp, strokeWidth = 2.8.dp, isThinking = isGenerating)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "VerdeAI Chats",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = verde.textPrimary,
-                            )
-                            Text(
-                                text = VerdeAiModel.LABEL,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = verde.textSecondary,
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onStartNewChat()
-                            scope.launch { drawerState.close() }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = verde.accent),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("verde_ai_drawer_new_chat"),
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("New chat", color = Color.White, fontWeight = FontWeight.SemiBold)
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-                    HorizontalDivider(color = verde.divider, thickness = 0.6.dp)
-                    Spacer(Modifier.height(10.dp))
-
-                    if (threads.isEmpty()) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            Column {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = verde.topBarContainer,
+                        titleContentColor = verde.topBarContent,
+                        navigationIconContentColor = verde.topBarContent,
+                        actionIconContentColor = verde.topBarContent,
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("verde_ai_back_button"),
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    imageVector = Icons.Filled.Forum,
-                                    contentDescription = null,
-                                    tint = verde.textSecondary.copy(alpha = 0.5f),
-                                    modifier = Modifier.size(34.dp),
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = "No saved conversations yet",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = verde.textSecondary,
-                                )
-                            }
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
-                    } else {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.weight(1f),
+                    },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 4.dp),
                         ) {
-                            items(threads, key = { it.id }) { thread ->
-                                val selected = thread.id == activeThreadId
-                                Surface(
-                                    color = if (selected) verde.accent.copy(alpha = if (verde.isDark) 0.22f else 0.14f)
-                                    else Color.Transparent,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = if (selected) BorderStroke(0.8.dp, verde.accent.copy(alpha = 0.45f)) else null,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSelectThread(thread)
-                                            scope.launch { drawerState.close() }
-                                        }
-                                        .testTag("verde_ai_thread_item_${thread.id}"),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
-                                    ) {
-                                        Text(
-                                            text = thread.modeEnum.emoji,
-                                            fontSize = 16.sp,
-                                            modifier = Modifier.padding(end = 8.dp),
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = thread.title.ifBlank { "New chat" },
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                color = verde.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (thread.lastMessagePreview.isNotBlank()) {
-                                                Text(
-                                                    text = thread.lastMessagePreview,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = verde.textSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                        if (!thread.isLegacy) {
-                                            IconButton(
-                                                onClick = {
-                                                    renameDraft = thread.title
-                                                    renameTarget = thread
-                                                },
-                                                modifier = Modifier.testTag("verde_ai_rename_thread_${thread.id}"),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Edit,
-                                                    contentDescription = "Rename chat",
-                                                    tint = verde.textSecondary,
-                                                    modifier = Modifier.size(17.dp),
-                                                )
-                                            }
-                                        }
-                                        IconButton(
-                                            onClick = { deleteTarget = thread },
-                                            modifier = Modifier.testTag("verde_ai_delete_thread_${thread.id}"),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Delete,
-                                                contentDescription = "Delete chat",
-                                                tint = verde.textSecondary,
-                                                modifier = Modifier.size(17.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    ) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = {
-                Column {
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = verde.topBarContainer,
-                            titleContentColor = verde.topBarContent,
-                            navigationIconContentColor = verde.topBarContent,
-                            actionIconContentColor = verde.topBarContent,
-                        ),
-                        navigationIcon = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = onBack,
-                                    modifier = Modifier.testTag("verde_ai_back_button"),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                                }
-                                IconButton(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        scope.launch { drawerState.open() }
-                                    },
-                                    modifier = Modifier.testTag("verde_ai_history_button"),
-                                ) {
-                                    Icon(Icons.Filled.Menu, contentDescription = "Chat history")
-                                }
-                            }
-                        },
-                        title = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(vertical = 4.dp),
-                            ) {
-                                VerdeAiRing(size = 28.dp, strokeWidth = 3.2.dp, isThinking = isGenerating)
-                                Spacer(Modifier.width(8.dp))
-                                Column {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = activeThread?.title?.takeIf { it.isNotBlank() } ?: "VerdeAI",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = verde.topBarContent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Icon(
-                                            imageVector = Icons.Filled.Verified,
-                                            contentDescription = "Official assistant",
-                                            tint = verde.accent,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    }
+                            VerdeAiRing(size = 28.dp, strokeWidth = 3.2.dp, isThinking = isGenerating)
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "${VerdeAiModel.LABEL} • ${activeMode.label}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = verde.topBarSecondaryContent,
+                                        text = "VerdeAI",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = verde.topBarContent,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.testTag("verde_ai_version_label"),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Filled.Verified,
+                                        contentDescription = "Official assistant",
+                                        tint = verde.accent,
+                                        modifier = Modifier.size(15.dp),
                                     )
                                 }
+                                Text(
+                                    text = "${VerdeAiModel.LABEL} • ${activeMode.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = verde.topBarSecondaryContent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("verde_ai_version_label"),
+                                )
                             }
-                        },
-                        actions = {
+                        }
+                    },
+                    actions = {
+                        if (messages.isNotEmpty() || isGenerating) {
                             IconButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onStartNewChat()
-                                },
-                                modifier = Modifier.testTag("verde_ai_new_chat_button"),
+                                onClick = { showClearConfirm = true },
+                                modifier = Modifier.testTag("verde_ai_clear_button"),
                             ) {
-                                Icon(Icons.Filled.Add, contentDescription = "New chat")
+                                Icon(Icons.Filled.DeleteSweep, contentDescription = "Clear chat")
                             }
-                            if (messages.isNotEmpty() || isGenerating) {
-                                IconButton(
-                                    onClick = { showClearConfirm = true },
-                                    modifier = Modifier.testTag("verde_ai_clear_button"),
-                                ) {
-                                    Icon(Icons.Filled.DeleteSweep, contentDescription = "Delete current chat")
-                                }
-                            }
-                        },
-                    )
+                        }
+                    },
+                )
                     // Mode Preset Chip Strip
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -813,14 +585,13 @@ fun VerdeAiScreen(
                     }
                 }
             }
-        }
     }
 
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("Delete this chat?") },
-            text = { Text("This deletes the current VerdeAI conversation from your account.") },
+            title = { Text("Clear conversation?") },
+            text = { Text("This clears your VerdeAI messages from your account.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -829,70 +600,11 @@ fun VerdeAiScreen(
                     },
                     modifier = Modifier.testTag("verde_ai_confirm_clear_button"),
                 ) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                    Text("Clear", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) {
-                    Text("Cancel")
-                }
-            },
-        )
-    }
-
-    renameTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            title = { Text("Rename chat") },
-            text = {
-                OutlinedTextField(
-                    value = renameDraft,
-                    onValueChange = { renameDraft = it.take(80) },
-                    singleLine = true,
-                    label = { Text("Chat title") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("verde_ai_rename_input"),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = renameDraft.isNotBlank(),
-                    onClick = {
-                        onRenameThread(target.id, renameDraft.trim())
-                        renameTarget = null
-                    },
-                    modifier = Modifier.testTag("verde_ai_confirm_rename_button"),
-                ) {
-                    Text("Save")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) {
-                    Text("Cancel")
-                }
-            },
-        )
-    }
-
-    deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("Delete \"${target.title}\"?") },
-            text = { Text("This removes this VerdeAI conversation and its messages from your account.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteThread(target.id)
-                        deleteTarget = null
-                    },
-                    modifier = Modifier.testTag("verde_ai_confirm_delete_thread_button"),
-                ) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
                     Text("Cancel")
                 }
             },

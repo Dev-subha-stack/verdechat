@@ -341,8 +341,6 @@ private fun AuthenticatedApp(
             }
         },
     )
-    val verdeAiThreads by verdeAiVm.threads.collectAsStateWithLifecycle()
-    val verdeAiActiveThreadId by verdeAiVm.activeThreadId.collectAsStateWithLifecycle()
     val verdeAiMode by verdeAiVm.activeMode.collectAsStateWithLifecycle()
     val verdeAiMessages by verdeAiVm.messages.collectAsStateWithLifecycle()
     val verdeAiStreaming by verdeAiVm.streamingReply.collectAsStateWithLifecycle()
@@ -761,8 +759,6 @@ private fun AuthenticatedApp(
             )
         } else if (route is SubRoute.VerdeAi) {
             VerdeAiScreen(
-                threads = verdeAiThreads,
-                activeThreadId = verdeAiActiveThreadId,
                 activeMode = verdeAiMode,
                 messages = verdeAiMessages,
                 streamingReply = verdeAiStreaming,
@@ -771,20 +767,12 @@ private fun AuthenticatedApp(
                 errorMessage = verdeAiError,
                 initialPrompt = pendingVerdeAiPrompt,
                 onConsumeInitialPrompt = { pendingVerdeAiPrompt = null },
-                onStartNewChat = { verdeAiVm.startNewChat() },
-                onSelectThread = { thread -> verdeAiVm.selectThread(thread) },
                 onSelectMode = { mode -> verdeAiVm.setMode(mode) },
-                onRenameThread = { id, title ->
-                    verdeAiVm.renameThread(id, title) { vm.emitNotice("Chat renamed") }
-                },
-                onDeleteThread = { id ->
-                    verdeAiVm.deleteThread(id) { vm.emitNotice("Chat deleted") }
-                },
                 onSendPrompt = { prompt -> verdeAiVm.sendPrompt(prompt) },
                 onStopGenerating = { verdeAiVm.stopGenerating() },
                 onRetryLast = { verdeAiVm.retryLast() },
                 onRegenerateLast = { verdeAiVm.regenerateLast() },
-                onClearConversation = { verdeAiVm.clearConversation { vm.emitNotice("VerdeAI chat deleted") } },
+                onClearConversation = { verdeAiVm.clearConversation { vm.emitNotice("VerdeAI chat cleared") } },
                 onDismissError = { verdeAiVm.dismissError() },
                 onNotice = { msg -> vm.emitNotice(msg) },
                 onBack = { subRoute = SubRoute.Home },
