@@ -1008,4 +1008,52 @@ test("Message Requests enforce single intro TEXT, hidden read receipts, and reci
   );
 });
 
+test("FCM tokens subcollection is strictly isolated to owning user", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 1000);
+  const tokenDocId = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 
+  // Owner can register and refresh a device FCM token
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).set({
+      token: "fcm_sample_token_value_1234567890",
+      platform: "android",
+      deviceName: "Pixel 8",
+      appVersion: "1.0",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").get()
+  );
+
+  // Other users and unauthenticated clients cannot read, create, update, or delete Alice's tokens
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).delete()
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).get()
+  );
+
+  // Reject unexpected extra fields and invalid platforms
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc("bad_token_doc").set({
+      token: "fcm_sample_token_value_1234567890",
+      platform: "symbian",
+      updatedAt: now,
+    })
+  );
+
+  // Owner can remove token on sign-out / toggle off
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).delete()
+  );
+});

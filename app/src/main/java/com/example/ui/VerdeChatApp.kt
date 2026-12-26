@@ -674,11 +674,17 @@ private fun AuthenticatedApp(
                 onTestNotification = {
                     val targetChat = allChats.firstOrNull()
                     if (targetChat != null) {
+                        val isGroup = ChatType.fromRaw(targetChat.chatType) != ChatType.DIRECT
+                        val peerUid = targetChat.memberUids.firstOrNull { it != user.uid }.orEmpty()
+                        val avatarUrl = targetChat.resolveAvatarUrl(user.uid, publicUsers, selfPhotoUrl)
                         NotificationHelper.showIncomingMessageNotification(
                             context = context,
                             chatId = targetChat.id,
                             chatTitle = targetChat.resolveDisplayName(user.uid),
                             senderName = targetChat.resolveDisplayName(user.uid),
+                            senderId = peerUid,
+                            senderPhotoUrl = avatarUrl,
+                            isGroup = isGroup,
                             messageText = "Hey! Try replying directly from this notification.",
                             memberUids = targetChat.memberUids,
                         )
@@ -696,8 +702,11 @@ private fun AuthenticatedApp(
                 },
                 onSignOut = {
                     MessageListenerService.stop(context)
-                    MessageNotificationState.clearAll(context)
-                    signOut(credentialManager, scope)
+                    NotificationHelper.clearAllChatNotifications(context)
+                    signOut(
+                        credentialManager = credentialManager,
+                        scope = scope,
+                    )
                 },
             )
         } else if (route is SubRoute.AdminPanel && vm.isAdmin) {

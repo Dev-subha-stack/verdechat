@@ -275,7 +275,6 @@ class MessagingViewModel(
                         lastText = chat.lastMessageText,
                     )
                     val sharedKey = MessageNotificationState.snapshotKey(chat)
-                    val claimedShared = MessageNotificationState.tryClaimSeen(appContext, chat.id, sharedKey)
                     val isNewTimestamp = prev == null || updatedMs > prev.updatedMs
                     val messageMetadataChanged = prev == null ||
                         prev.lastSenderId != currentSnapshot.lastSenderId ||
@@ -287,7 +286,7 @@ class MessagingViewModel(
                     if (chat.id == activeOpenChatId && isAppInForeground && chat.isUnreadFor(currentUserId)) {
                         markChatOpened(chat)
                     }
-                    if (claimedShared &&
+                    val claimedShared = if (
                         (isNewTimestamp || messageMetadataChanged) &&
                         updatedMs > 0L &&
                         shouldNotifyHere &&
@@ -297,7 +296,27 @@ class MessagingViewModel(
                         currentUserId !in chat.mutedBy &&
                         (prev != null || updatedMs > System.currentTimeMillis() - 60_000L)
                     ) {
+                        MessageNotificationState.tryClaimIncomingAlert(
+                            context = appContext,
+                            chatId = chat.id,
+                            senderId = chat.lastMessageSenderId,
+                            text = chat.lastMessageText,
+                            timestampMs = updatedMs,
+                            seenKey = sharedKey,
+                        )
+                    } else {
+                        MessageNotificationState.markSeen(appContext, chat.id, sharedKey)
+                        false
+                    }
+                    if (claimedShared) {
                         val title = chat.resolveDisplayName(currentUserId)
+                        val isGroupChat = ChatType.fromRaw(chat.chatType) != ChatType.DIRECT
+                        val usersList = (publicUsers.value as? UiState.Success)?.data.orEmpty()
+                        val avatarUrl = if (isGroupChat) {
+                            chat.avatarUrl
+                        } else {
+                            usersList.firstOrNull { it.userId == chat.lastMessageSenderId }?.photoUrl
+                        }
                         if (chat.isPendingIncomingFor(currentUserId)) {
                             if (chat.requestIntroSent) {
                                 NotificationHelper.showMessageRequestNotification(
@@ -313,7 +332,13 @@ class MessagingViewModel(
                                 chatId = chat.id,
                                 chatTitle = title,
                                 senderName = chat.lastMessageSenderName.ifBlank { title },
-                                messageText = chat.lastMessageText,
+                                senderId = chat.lastMessageSenderId,
+                                senderPhotoUrl = avatarUrl,
+                                isGroup = isGroupChat,
+                                messageText = NotificationHelper.formatMessagePreview(
+                                    chat.lastMessageType,
+                                    chat.lastMessageText,
+                                ),
                                 memberUids = chat.memberUids,
                                 timestampMs = updatedMs,
                             )

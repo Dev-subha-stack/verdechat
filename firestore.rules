@@ -372,6 +372,29 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(msgId);
       }
 
+      // Per-device FCM push tokens strictly owned by userId (read by Admin SDK in Cloud Functions only)
+      match /fcm_tokens/{tokenId} {
+        allow get: if isOwner(userId) && isValidId(tokenId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(tokenId) &&
+                         incoming().keys().hasAll(['token', 'platform', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['token', 'platform', 'deviceName', 'appVersion', 'updatedAt']) &&
+                         incoming().token is string && incoming().token.size() >= 10 && incoming().token.size() <= 4096 &&
+                         incoming().platform in ['android', 'ios', 'web'] &&
+                         (!('deviceName' in incoming()) || (incoming().deviceName is string && incoming().deviceName.size() <= 80)) &&
+                         (!('appVersion' in incoming()) || (incoming().appVersion is string && incoming().appVersion.size() <= 40)) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow update: if isOwner(userId) && isValidId(tokenId) &&
+                         incoming().keys().hasAll(['token', 'platform', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['token', 'platform', 'deviceName', 'appVersion', 'updatedAt']) &&
+                         incoming().token is string && incoming().token.size() >= 10 && incoming().token.size() <= 4096 &&
+                         incoming().platform in ['android', 'ios', 'web'] &&
+                         (!('deviceName' in incoming()) || (incoming().deviceName is string && incoming().deviceName.size() <= 80)) &&
+                         (!('appVersion' in incoming()) || (incoming().appVersion is string && incoming().appVersion.size() <= 40)) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow delete: if isOwner(userId) && isValidId(tokenId);
+      }
+
       // Custom chat lists & filter chips strictly owned by userId
       match /chat_lists/{listId} {
         allow get: if isOwner(userId) && isValidId(listId);

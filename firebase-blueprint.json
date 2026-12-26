@@ -51,6 +51,19 @@
       },
       "required": ["userId", "peerUid", "peerName", "callType", "direction", "durationSeconds", "createdAt"]
     },
+    "FcmToken": {
+      "title": "FcmToken",
+      "description": "Per-device Firebase Cloud Messaging registration token for push notifications.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "description": "FCM registration token" },
+        "platform": { "type": "string", "enum": ["android", "ios", "web"] },
+        "deviceName": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["token", "platform", "updatedAt"]
+    },
     "ChatThread": {
       "title": "ChatThread",
       "description": "Direct, Group, or Community announcement chat thread.",
@@ -233,6 +246,10 @@
     "/users/{userId}/calls/{callId}": {
       "schema": { "$ref": "#/entities/CallLog" },
       "description": "Per-user call log history."
+    },
+    "/users/{userId}/fcm_tokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/FcmToken" },
+      "description": "Per-device FCM push notification tokens isolated to the owning user."
     },
     "/users_public/{userId}": {
       "schema": { "$ref": "#/entities/UserPublic" },

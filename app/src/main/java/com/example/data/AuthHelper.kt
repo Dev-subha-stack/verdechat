@@ -260,12 +260,14 @@ fun sendPasswordReset(
 fun signOut(
     credentialManager: CredentialManager,
     scope: CoroutineScope,
+    beforeSignOut: suspend () -> Unit = {},
     onSignOutComplete: () -> Unit = {},
 ) {
     pendingSignUpDisplayName = null
     scope.launch {
         withContext(NonCancellable) {
             try {
+                runCatching { beforeSignOut() }
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")

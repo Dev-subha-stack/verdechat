@@ -135,25 +135,34 @@ class MessageListenerService : Service() {
                     chats.forEach { chat ->
                         val updatedMs = chat.updatedAt?.toDate()?.time ?: 0L
                         val key = MessageNotificationState.snapshotKey(chat)
-                        val alreadySeen = MessageNotificationState.getSeenKey(applicationContext, chat.id)
-                        if (alreadySeen == null) {
-                            MessageNotificationState.markSeen(applicationContext, chat.id, key)
-                        } else if (alreadySeen != key &&
-                            updatedMs > System.currentTimeMillis() - RECENT_CATCHUP_WINDOW_MS
-                        ) {
-                            maybeNotifyIncomingMessage(uid, chat)
-                        } else {
-                            MessageNotificationState.markSeen(applicationContext, chat.id, key)
+                        val claimed = MessageNotificationState.tryClaimIncomingAlert(
+                            context = applicationContext,
+                            chatId = chat.id,
+                            senderId = chat.lastMessageSenderId,
+                            text = chat.lastMessageText,
+                            timestampMs = updatedMs,
+                            seenKey = key,
+                        )
+                        if (claimed && updatedMs > System.currentTimeMillis() - RECENT_CATCHUP_WINDOW_MS) {
+                            notifyIncomingMessage(uid, chat, updatedMs)
                         }
                     }
                     return@addSnapshotListener
                 }
 
                 chats.forEach { chat ->
+                    val updatedMs = chat.updatedAt?.toDate()?.time ?: 0L
                     val key = MessageNotificationState.snapshotKey(chat)
-                    val prevKey = MessageNotificationState.getSeenKey(applicationContext, chat.id)
-                    if (prevKey != key) {
-                        maybeNotifyIncomingMessage(uid, chat)
+                    val claimed = MessageNotificationState.tryClaimIncomingAlert(
+                        context = applicationContext,
+                        chatId = chat.id,
+                        senderId = chat.lastMessageSenderId,
+                        text = chat.lastMessageText,
+                        timestampMs = updatedMs,
+                        seenKey = key,
+                    )
+                    if (claimed) {
+                        notifyIncomingMessage(uid, chat, updatedMs)
                     }
                 }
             }
@@ -210,14 +219,9 @@ class MessageListenerService : Service() {
             }
     }
 
-    private fun maybeNotifyIncomingMessage(currentUid: String, chat: ChatThread) {
-        val updatedMs = chat.updatedAt?.toDate()?.time ?: 0L
-        val key = MessageNotificationState.snapshotKey(chat)
+    private fun notifyIncomingMessage(currentUid: String, chat: ChatThread, updatedMs: Long) {
         val shouldNotify = !MessageNotificationState.isAppInForeground ||
             chat.id != MessageNotificationState.activeOpenChatId
-
-        if (!MessageNotificationState.tryClaimSeen(applicationContext, chat.id, key)) return
-
         if (!shouldNotify) return
         if (updatedMs <= 0L) return
         if (chat.lastMessageSenderId.isBlank() || chat.lastMessageSenderId == currentUid) return
@@ -237,12 +241,19 @@ class MessageListenerService : Service() {
             return
         }
         if (chat.isDeclinedRequest()) return
+        val isGroupChat = ChatType.fromRaw(chat.chatType) != ChatType.DIRECT
         NotificationHelper.showIncomingMessageNotification(
             context = applicationContext,
             chatId = chat.id,
             chatTitle = title,
             senderName = chat.lastMessageSenderName.ifBlank { title },
-            messageText = chat.lastMessageText.ifBlank { "New message" },
+            senderId = chat.lastMessageSenderId,
+            senderPhotoUrl = if (isGroupChat) chat.avatarUrl else null,
+            isGroup = isGroupChat,
+            messageText = NotificationHelper.formatMessagePreview(
+                chat.lastMessageType,
+                chat.lastMessageText,
+            ),
             memberUids = chat.memberUids,
             timestampMs = updatedMs,
         )
