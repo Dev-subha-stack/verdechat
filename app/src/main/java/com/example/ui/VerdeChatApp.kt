@@ -102,12 +102,18 @@ import com.example.data.ChatType
 import com.example.data.MediaHelper
 import com.example.data.MessageListenerService
 import com.example.data.MessageNotificationState
+import com.example.data.AppReleaseInfo
+import com.example.data.AppUpdateManager
 import com.example.data.MessagingRepository
 import com.example.data.NotificationHelper
 import com.example.data.PreferencesManager
 import com.example.data.UiState
+import com.example.data.VerdeAiClient
 import com.example.data.authStateFlow
 import com.example.data.signOut
+import com.example.ui.components.PublishUpdateDialog
+import com.example.ui.components.UpdateAvailableDialog
+import com.example.ui.components.VerdeAiKnowledgeDialog
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.rememberCameraCaptureLauncher
 import com.example.ui.screens.ActiveCallSession
@@ -165,6 +171,8 @@ fun VerdeChatRoot(
     launchCallSessionId: String? = null,
     launchAutoAnswerCall: Boolean = false,
     onConsumeLaunchCall: () -> Unit = {},
+    launchOpenUpdateDialog: Boolean = false,
+    onConsumeLaunchUpdateDialog: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { PreferencesManager(context) }
@@ -277,6 +285,8 @@ fun VerdeChatRoot(
                     launchCallSessionId = launchCallSessionId,
                     launchAutoAnswerCall = launchAutoAnswerCall,
                     onConsumeLaunchCall = onConsumeLaunchCall,
+                    launchOpenUpdateDialog = launchOpenUpdateDialog,
+                    onConsumeLaunchUpdateDialog = onConsumeLaunchUpdateDialog,
                 )
             }
         }
@@ -312,11 +322,45 @@ private fun AuthenticatedApp(
     launchCallSessionId: String?,
     launchAutoAnswerCall: Boolean,
     onConsumeLaunchCall: () -> Unit,
+    launchOpenUpdateDialog: Boolean,
+    onConsumeLaunchUpdateDialog: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    var pendingUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var isCheckingUpdates by remember { mutableStateOf(false) }
+    var showPublishUpdateDialog by remember { mutableStateOf(false) }
+    var currentPublishedRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var isPublishingUpdate by remember { mutableStateOf(false) }
+    var showAiKnowledgeDialog by remember { mutableStateOf(false) }
+    var currentAiKnowledge by remember { mutableStateOf("") }
+    var isSavingAiKnowledge by remember { mutableStateOf(false) }
+
+    LaunchedEffect(user.uid) {
+        VerdeAiClient.refreshDynamicKnowledge(context)
+    }
+
+    LaunchedEffect(user.uid, launchOpenUpdateDialog) {
+        if (launchOpenUpdateDialog) {
+            onConsumeLaunchUpdateDialog()
+            val cached = AppUpdateManager.getPendingUpdate(context)
+            if (cached != null) {
+                pendingUpdateRelease = cached
+            } else {
+                AppUpdateManager.checkAndStoreUpdate(context, fromScheduledAlarm = false)
+                    .onSuccess { remote ->
+                        if (remote != null && remote.latestVersionCode > com.example.BuildConfig.VERSION_CODE) {
+                            pendingUpdateRelease = remote
+                        }
+                    }
+            }
+        } else if (AppUpdateManager.shouldShowPopup(context)) {
+            pendingUpdateRelease = AppUpdateManager.getPendingUpdate(context)
+        }
+    }
 
     val vm: MessagingViewModel = viewModel(
         key = user.uid,
@@ -703,6 +747,43 @@ private fun AuthenticatedApp(
                 onOpenAdminPanel = {
                     if (vm.isAdmin) subRoute = SubRoute.AdminPanel
                 },
+                isCheckingUpdates = isCheckingUpdates,
+                onCheckForUpdates = {
+                    scope.launch {
+                        isCheckingUpdates = true
+                        AppUpdateManager.checkAndStoreUpdate(context, fromScheduledAlarm = false)
+                            .onSuccess { remote ->
+                                if (remote != null && remote.latestVersionCode > com.example.BuildConfig.VERSION_CODE) {
+                                    pendingUpdateRelease = remote
+                                } else {
+                                    snackbarHostState.showSnackbar("You're on the latest version (v${com.example.BuildConfig.VERSION_NAME})")
+                                }
+                            }
+                            .onFailure {
+                                snackbarHostState.showSnackbar("Could not check for updates right now")
+                            }
+                        isCheckingUpdates = false
+                    }
+                },
+                onOpenPublishUpdate = {
+                    if (vm.isAdmin) {
+                        scope.launch {
+                            AppUpdateManager.fetchLatestRelease(context).onSuccess { existing ->
+                                currentPublishedRelease = existing
+                            }
+                            showPublishUpdateDialog = true
+                        }
+                    }
+                },
+                onOpenAiKnowledge = {
+                    if (vm.isAdmin) {
+                        scope.launch {
+                            currentAiKnowledge = VerdeAiClient.refreshDynamicKnowledge(context, force = true)
+                                .getOrElse { VerdeAiClient.getCachedKnowledge(context) }
+                            showAiKnowledgeDialog = true
+                        }
+                    }
+                },
                 onSignOut = {
                     MessageListenerService.stop(context)
                     NotificationHelper.clearAllChatNotifications(context)
@@ -759,6 +840,9 @@ private fun AuthenticatedApp(
                 },
             )
         } else if (route is SubRoute.VerdeAi) {
+            LaunchedEffect(Unit) {
+                VerdeAiClient.refreshDynamicKnowledge(context)
+            }
             VerdeAiScreen(
                 activeMode = verdeAiMode,
                 messages = verdeAiMessages,
@@ -1351,6 +1435,77 @@ private fun AuthenticatedApp(
                     direction = direction,
                     durationSeconds = duration,
                 )
+            },
+        )
+    }
+
+    // App Update Popup (never interrupts an active or incoming call)
+    val updatePopup = pendingUpdateRelease
+    if (updatePopup != null && activeCall == null && incomingCall == null) {
+        UpdateAvailableDialog(
+            release = updatePopup,
+            onUpdateNow = {
+                AppUpdateManager.openUpdatePage(context, updatePopup.updateUrl)
+                if (!updatePopup.forceUpdate) {
+                    AppUpdateManager.dismissForToday(context, updatePopup.latestVersionCode)
+                    pendingUpdateRelease = null
+                }
+            },
+            onLater = {
+                AppUpdateManager.dismissForToday(context, updatePopup.latestVersionCode)
+                pendingUpdateRelease = null
+            },
+        )
+    }
+
+    // Admin Release Publisher Dialog
+    if (showPublishUpdateDialog && vm.isAdmin) {
+        PublishUpdateDialog(
+            initialRelease = currentPublishedRelease,
+            isSaving = isPublishingUpdate,
+            onDismiss = {
+                if (!isPublishingUpdate) showPublishUpdateDialog = false
+            },
+            onPublish = { info ->
+                scope.launch {
+                    isPublishingUpdate = true
+                    AppUpdateManager.publishRelease(context, info)
+                        .onSuccess {
+                            currentPublishedRelease = info
+                            showPublishUpdateDialog = false
+                            snackbarHostState.showSnackbar("Published v${info.latestVersionName} (code ${info.latestVersionCode})")
+                        }
+                        .onFailure { err ->
+                            snackbarHostState.showSnackbar(err.localizedMessage ?: "Could not publish release")
+                        }
+                    isPublishingUpdate = false
+                }
+            },
+        )
+    }
+
+    // Admin Live VerdeAI Knowledge Editor Dialog
+    if (showAiKnowledgeDialog && vm.isAdmin) {
+        VerdeAiKnowledgeDialog(
+            initialKnowledge = currentAiKnowledge,
+            isSaving = isSavingAiKnowledge,
+            onDismiss = {
+                if (!isSavingAiKnowledge) showAiKnowledgeDialog = false
+            },
+            onSave = { newText ->
+                scope.launch {
+                    isSavingAiKnowledge = true
+                    VerdeAiClient.saveDynamicKnowledge(context, newText)
+                        .onSuccess {
+                            currentAiKnowledge = newText
+                            showAiKnowledgeDialog = false
+                            snackbarHostState.showSnackbar("VerdeAI knowledge updated & synced")
+                        }
+                        .onFailure { err ->
+                            snackbarHostState.showSnackbar(err.localizedMessage ?: "Could not save knowledge")
+                        }
+                    isSavingAiKnowledge = false
+                }
             },
         )
     }

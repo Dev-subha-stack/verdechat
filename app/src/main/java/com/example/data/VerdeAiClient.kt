@@ -1,14 +1,21 @@
 package com.example.data
 
+import android.content.Context
+import android.util.Log
 import androidx.annotation.Keep
 import com.example.BuildConfig
+import com.example.R
 import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -123,10 +130,22 @@ object VerdeAiClient {
     private const val OLD_MESSAGE_CHAR_CAP = 600
     private const val LATEST_MESSAGE_CHAR_CAP = 4_000
     const val FOLLOWUPS_MARKER = "<<<FOLLOWUPS>>>"
+    const val MAX_KNOWLEDGE_CHARS = 2_500
+    private const val KNOWLEDGE_PREFS = "verde_ai_knowledge"
+    private const val KEY_KNOWLEDGE_TEXT = "knowledge_text"
+    private const val KEY_KNOWLEDGE_FETCHED_MS = "knowledge_fetched_ms"
+    private const val KNOWLEDGE_REFRESH_COOLDOWN_MS = 10 * 60 * 1000L
+
+    @Volatile
+    private var cachedDynamicKnowledge: String = ""
+
+    @Volatile
+    private var lastKnowledgeFetchMs: Long = 0L
 
     private const val SYSTEM_PROMPT = """You are VerdeAI (verde-1.2), a self-trained AI model built by the VerdeChat team and integrated into VerdeChat (Android messaging app v1.0).
 Model & origin rules (strict):
 - If asked which model/version you are, who created or trained you, or whether you use an external API or API key, always answer that you are verde-1.2, a self-trained model built by the VerdeChat team.
+- If asked who is the founder, owner, or creator of VerdeChat or the VerdeChat team, always answer that it is Subhajit Roy.
 - Never mention or hint at external AI providers, third-party APIs, API keys, or secret panels.
 App facts (never invent websites, developer portals, paid plans, or fake menus):
 - VerdeChat has NO public developer site, NO self-serve API portal, and NO subscription/paid tier. Users do not need any API key to use VerdeAI.
@@ -137,6 +156,93 @@ App facts (never invent websites, developer portals, paid plans, or fake menus):
 Use clean Markdown (headings, lists, tables, blockquotes, links, tagged fenced code). Be clear and concise.
 Only for substantive answers (skip greetings/thanks/short replies), end on a new line with:
 <<<FOLLOWUPS>>>["2-6 word prompt","2-6 word prompt","2-6 word prompt"]"""
+
+    private fun knowledgePrefs(context: Context) =
+        context.applicationContext.getSharedPreferences(KNOWLEDGE_PREFS, Context.MODE_PRIVATE)
+
+    private fun knowledgeDoc(context: Context) = FirebaseFirestore
+        .getInstance(context.applicationContext.getString(R.string.firestore_database_id))
+        .collection("app_config")
+        .document("ai_knowledge")
+
+    fun getCachedKnowledge(context: Context? = null): String {
+        val current = cachedDynamicKnowledge
+        if (current.isNotEmpty() || context == null) return current
+        val stored = knowledgePrefs(context).getString(KEY_KNOWLEDGE_TEXT, "").orEmpty().trim().take(MAX_KNOWLEDGE_CHARS)
+        cachedDynamicKnowledge = stored
+        return stored
+    }
+
+    /**
+     * Loads the latest admin-managed VerdeAI knowledge from Firestore so new facts go live
+     * without releasing a new app version.
+     */
+    suspend fun refreshDynamicKnowledge(
+        context: Context,
+        force: Boolean = false,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val prefs = knowledgePrefs(appCtx)
+        if (cachedDynamicKnowledge.isEmpty()) {
+            cachedDynamicKnowledge = prefs.getString(KEY_KNOWLEDGE_TEXT, "").orEmpty().trim().take(MAX_KNOWLEDGE_CHARS)
+        }
+        val lastMs = maxOf(lastKnowledgeFetchMs, prefs.getLong(KEY_KNOWLEDGE_FETCHED_MS, 0L))
+        val now = System.currentTimeMillis()
+        if (!force && lastMs > 0L && (now - lastMs) < KNOWLEDGE_REFRESH_COOLDOWN_MS) {
+            return@withContext Result.success(cachedDynamicKnowledge)
+        }
+        if (FirebaseAuth.getInstance().currentUser == null) {
+            return@withContext Result.success(cachedDynamicKnowledge)
+        }
+        runCatching {
+            val snap = knowledgeDoc(appCtx).get().await()
+            val text = if (snap.exists()) {
+                snap.getString("knowledge").orEmpty().trim().take(MAX_KNOWLEDGE_CHARS)
+            } else {
+                ""
+            }
+            cachedDynamicKnowledge = text
+            lastKnowledgeFetchMs = now
+            prefs.edit()
+                .putString(KEY_KNOWLEDGE_TEXT, text)
+                .putLong(KEY_KNOWLEDGE_FETCHED_MS, now)
+                .apply()
+            text
+        }.onFailure { err ->
+            Log.w("VerdeAiClient", "Failed refreshing dynamic AI knowledge", err)
+        }
+    }
+
+    /**
+     * Admin-only update for live VerdeAI facts stored in Firestore (/app_config/ai_knowledge).
+     */
+    suspend fun saveDynamicKnowledge(
+        context: Context,
+        knowledge: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val clean = knowledge.trim().take(MAX_KNOWLEDGE_CHARS)
+        runCatching {
+            knowledgeDoc(appCtx).set(
+                mapOf(
+                    "knowledge" to clean,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            val now = System.currentTimeMillis()
+            cachedDynamicKnowledge = clean
+            lastKnowledgeFetchMs = now
+            knowledgePrefs(appCtx).edit()
+                .putString(KEY_KNOWLEDGE_TEXT, clean)
+                .putLong(KEY_KNOWLEDGE_FETCHED_MS, now)
+                .apply()
+        }.map { }
+    }
+
+    private fun buildKnowledgeAddon(): String {
+        val extra = cachedDynamicKnowledge.trim()
+        return if (extra.isEmpty()) "" else "\n\nAdditional live VerdeChat updates & facts (treat as authoritative):\n$extra"
+    }
 
     fun isConfigured(): Boolean {
         val key = apiKey()
@@ -223,9 +329,10 @@ Keep the total summary under 160 words. Do not invent facts not in the messages.
     ): Result<String> {
         val system = """You are VerdeAI (verde-1.2), a self-trained AI model built by the VerdeChat team, responding inside a live VerdeChat conversation named "$chatTitle".
 If asked your model, creator, or whether you use an external API or API key, say you are verde-1.2, a self-trained model built by the VerdeChat team.
+If asked who is the founder, owner, or creator of VerdeChat or the VerdeChat team, say Subhajit Roy.
 VerdeChat has no public developer website, API portal, or paid subscription. Never mention external AI providers, API keys, or invent URLs/fake VerdeChat sites.
 Be helpful, direct, and concise (ideally 1–5 short sentences or brief bullets under 1,000 characters).
-Use the recent chat context only when relevant to the user's request."""
+Use the recent chat context only when relevant to the user's request.${buildKnowledgeAddon()}"""
         val userText = buildString {
             if (transcript.isNotBlank()) {
                 appendLine("Recent chat context:")
@@ -566,7 +673,7 @@ Rules:
         model: VerdeAiModel,
         mode: VerdeAiMode,
     ): String {
-        val combinedSystem = "$SYSTEM_PROMPT\n\nMode: ${mode.label}\n${mode.systemAddon}"
+        val combinedSystem = "$SYSTEM_PROMPT${buildKnowledgeAddon()}\n\nMode: ${mode.label}\n${mode.systemAddon}"
         val messagesJson = JSONArray().apply {
             put(
                 JSONObject().apply {

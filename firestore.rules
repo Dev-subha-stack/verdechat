@@ -822,5 +822,34 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(reportId);
     }
+
+    // 9. App Release & Update Metadata (read by signed-in users, managed strictly by admin)
+    match /app_config/{docId} {
+      allow get: if isSignedIn() && docId == 'release';
+      allow list: if false;
+      allow create, update: if isAdmin() && docId == 'release' &&
+                               incoming().keys().hasAll(['latestVersionCode', 'latestVersionName', 'updateUrl', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['latestVersionCode', 'latestVersionName', 'updateUrl', 'changelog', 'forceUpdate', 'updatedAt']) &&
+                               incoming().latestVersionCode is int && incoming().latestVersionCode >= 1 && incoming().latestVersionCode <= 1000000 &&
+                               incoming().latestVersionName is string && incoming().latestVersionName.size() >= 1 && incoming().latestVersionName.size() <= 40 &&
+                               incoming().updateUrl is string && incoming().updateUrl.size() >= 8 && incoming().updateUrl.size() <= 500 &&
+                               incoming().updateUrl.matches('^https://.*') &&
+                               (!('changelog' in incoming()) || (incoming().changelog is string && incoming().changelog.size() <= 1000)) &&
+                               (!('forceUpdate' in incoming()) || incoming().forceUpdate is bool) &&
+                               incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isAdmin() && docId == 'release';
+    }
+
+    // 10. Dynamic VerdeAI Knowledge Base (read by signed-in users, managed strictly by admin)
+    match /app_config/ai_knowledge {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+                               incoming().keys().hasAll(['knowledge', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['knowledge', 'updatedAt']) &&
+                               incoming().knowledge is string && incoming().knowledge.size() <= 4000 &&
+                               incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isAdmin();
+    }
   }
 }

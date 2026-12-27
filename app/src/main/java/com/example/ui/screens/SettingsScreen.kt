@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.CameraAlt
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
@@ -163,6 +166,10 @@ fun SettingsScreen(
         onFinished: (Boolean, String?) -> Unit,
     ) -> Unit = { _, _, _, _, _, done -> done(false, "Unavailable") },
     onOpenAdminPanel: () -> Unit = {},
+    isCheckingUpdates: Boolean = false,
+    onCheckForUpdates: () -> Unit = {},
+    onOpenPublishUpdate: () -> Unit = {},
+    onOpenAiKnowledge: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -605,6 +612,30 @@ fun SettingsScreen(
                                 },
                                 testTag = "settings_admin_panel_item",
                             )
+                            SettingsRowDivider()
+                            SettingsNavRow(
+                                icon = Icons.Filled.NewReleases,
+                                iconTint = verde.accent,
+                                title = "Publish app update",
+                                subtitle = "Announce a new release for daily 3 AM checks",
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenPublishUpdate()
+                                },
+                                testTag = "settings_publish_update_item",
+                            )
+                            SettingsRowDivider()
+                            SettingsNavRow(
+                                icon = Icons.Filled.AutoAwesome,
+                                iconTint = verde.brandGreen,
+                                title = "Train VerdeAI knowledge",
+                                subtitle = "Feed live app info without updating the APK",
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenAiKnowledge()
+                                },
+                                testTag = "settings_ai_knowledge_item",
+                            )
                         }
                     }
                 }
@@ -618,6 +649,20 @@ fun SettingsScreen(
                 Column {
                     SettingsSectionHeader("About")
                     SettingsGroupCard(cardBg = cardBg) {
+                        SettingsNavRow(
+                            icon = Icons.Filled.SystemUpdate,
+                            iconTint = verde.accent,
+                            title = "Check for updates",
+                            subtitle = if (isCheckingUpdates) "Checking..." else "Version ${BuildConfig.VERSION_NAME} • Daily check at 3:00 AM",
+                            onClick = {
+                                if (!isCheckingUpdates) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onCheckForUpdates()
+                                }
+                            },
+                            testTag = "settings_check_updates_item",
+                        )
+                        SettingsRowDivider()
                         SettingsNavRow(
                             icon = Icons.Filled.Info,
                             iconTint = verde.accent,

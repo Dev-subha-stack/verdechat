@@ -58,6 +58,16 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".data.AppUpdateCheckReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="com.aistudio.verdechat.mrxkqp.ACTION_DAILY_UPDATE_CHECK" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".data.MessageListenerService"
             android:exported="false"
