@@ -641,36 +641,42 @@ service cloud.firestore {
       }
     }
 
-    // 4. Status Updates (with audience privacy enforcement)
+    // 4. Status Updates (strictly restricted to author and allowedUids — accepted contacts only)
     match /statuses/{statusId} {
       allow get: if isSignedIn() && isValidId(statusId) && resource != null && (
-        existing().visibility == 'PUBLIC' ||
         existing().authorId == request.auth.uid ||
         ('allowedUids' in existing() && request.auth.uid in existing().allowedUids)
       );
       allow list: if isSignedIn() && (
-        resource.data.visibility == 'PUBLIC' ||
         resource.data.authorId == request.auth.uid ||
         ('allowedUids' in resource.data && request.auth.uid in resource.data.allowedUids)
       );
       allow create: if isSignedIn() && isValidId(statusId) &&
                        incoming().authorId == request.auth.uid &&
+                       incoming().visibility == 'PRIVATE' &&
                        incoming().keys().hasAll(['authorId', 'authorName', 'statusType', 'text', 'backgroundColorHex', 'visibility', 'viewedBy', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'statusType', 'text', 'backgroundColorHex', 'mediaData', 'songData', 'songTitle', 'songArtist', 'songDurationSec', 'visibility', 'audienceMode', 'allowedUids', 'viewedBy', 'viewerTimestamps', 'reactions', 'createdAt', 'updatedAt']) &&
                        isValidStatusUpdate(incoming());
       allow update: if isSignedIn() && isValidId(statusId) &&
-                       (
-                         existing().visibility == 'PUBLIC' ||
-                         existing().authorId == request.auth.uid ||
-                         ('allowedUids' in existing() && request.auth.uid in existing().allowedUids)
-                       ) &&
                        isValidStatusUpdate(incoming()) &&
                        incoming().authorId == existing().authorId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['viewedBy', 'viewerTimestamps', 'reactions', 'updatedAt']) &&
-                       listOnlyAddedSelf(existing().viewedBy, incoming().viewedBy, request.auth.uid) &&
-                       mapOnlyChangedSelf(existing().get('viewerTimestamps', {}), incoming().get('viewerTimestamps', {}), request.auth.uid) &&
-                       mapOnlyChangedSelf(existing().get('reactions', {}), incoming().get('reactions', {}), request.auth.uid);
+                       (
+                         (
+                           existing().authorId == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['visibility', 'allowedUids', 'updatedAt'])
+                         ) ||
+                         (
+                           (
+                             existing().authorId == request.auth.uid ||
+                             ('allowedUids' in existing() && request.auth.uid in existing().allowedUids)
+                           ) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['viewedBy', 'viewerTimestamps', 'reactions', 'updatedAt']) &&
+                           listOnlyAddedSelf(existing().viewedBy, incoming().viewedBy, request.auth.uid) &&
+                           mapOnlyChangedSelf(existing().get('viewerTimestamps', {}), incoming().get('viewerTimestamps', {}), request.auth.uid) &&
+                           mapOnlyChangedSelf(existing().get('reactions', {}), incoming().get('reactions', {}), request.auth.uid)
+                         )
+                       );
       allow delete: if isSignedIn() && isValidId(statusId) && existing().authorId == request.auth.uid;
     }
 

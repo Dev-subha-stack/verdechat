@@ -254,15 +254,6 @@ class MessagingRepository(
         val path = "statuses"
         val cutoff = Timestamp(Date(System.currentTimeMillis() - STATUS_TTL_MS))
 
-        val publicFlow = db.collection("statuses")
-            .whereEqualTo("visibility", "PUBLIC")
-            .whereGreaterThan("createdAt", cutoff)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(60L)
-            .snapshots()
-            .map { it.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-            .wrapFirestoreFlow(path)
-
         val sharedFlow = db.collection("statuses")
             .whereArrayContains("allowedUids", effectiveUid)
             .whereGreaterThan("createdAt", cutoff)
@@ -288,7 +279,7 @@ class MessagingRepository(
         }
 
         emitAll(
-            combine(publicFlow, sharedFlow, ownFlow, clockTickerFlow) { pub, shared, own, nowMs ->
+            combine(sharedFlow, ownFlow, clockTickerFlow) { shared, own, nowMs ->
                 // Auto-delete any of the signed-in user's own statuses once past 24 hours
                 val expiredRefs = own.filter { st ->
                     st.id.isNotBlank() && st.authorId == currentUid && st.isExpiredAt(nowMs) &&
@@ -302,7 +293,7 @@ class MessagingRepository(
                             }
                     }
                 }
-                (pub + shared + own)
+                (shared + own)
                     .distinctBy { it.id }
                     .filter { st -> !st.isExpiredAt(nowMs) }
                     .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
@@ -1708,12 +1699,9 @@ class MessagingRepository(
                 it.length + mediaLen + songLen <= 920_000
             }
             val cleanMode = if (audienceMode in listOf("ALL", "ONLY", "EXCEPT")) audienceMode else "ALL"
-            val visibility = if (cleanMode == "ALL") "PUBLIC" else "PRIVATE"
-            val cleanAllowed = if (cleanMode == "ALL") {
-                emptyList()
-            } else {
-                (allowedUids.filter { it.isNotBlank() } + uid).distinct().take(200)
-            }
+            // Never broadcast statuses publicly: always scope to explicit allowedUids (accepted contacts + author).
+            val visibility = "PRIVATE"
+            val cleanAllowed = (allowedUids.filter { it.isNotBlank() } + uid).distinct().take(200)
             val payload = mapOf(
                 "authorId" to uid,
                 "authorName" to authorName.ifBlank { "You" }.take(80),
@@ -1742,6 +1730,86 @@ class MessagingRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Keeps the current user's active statuses in sync when a chat request is accepted,
+     * declined, or a user is blocked/unblocked.
+     */
+    suspend fun syncStatusAudienceForPeer(peerUid: String, add: Boolean) {
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
+        if (peerUid.isBlank() || peerUid == uid) return
+        val nowMs = System.currentTimeMillis()
+        runCatching {
+            val snap = db.collection("statuses")
+                .whereEqualTo("authorId", uid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(60L)
+                .get()
+                .await()
+            val docs = snap.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val batch = db.batch()
+            var ops = 0
+            docs.filter { it.id.isNotBlank() && !it.isExpiredAt(nowMs) }.forEach { st ->
+                val updatedAllowed = if (add) {
+                    if (st.audienceMode != "ALL") return@forEach
+                    (st.allowedUids + uid + peerUid).distinct().take(200)
+                } else {
+                    if (peerUid !in st.allowedUids && st.visibility != "PUBLIC") return@forEach
+                    ((st.allowedUids - peerUid) + uid).distinct().take(200)
+                }
+                if (updatedAllowed != st.allowedUids || st.visibility != "PRIVATE") {
+                    batch.update(
+                        db.document("statuses/${st.id}"),
+                        mapOf(
+                            "visibility" to "PRIVATE",
+                            "allowedUids" to updatedAllowed,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                    ops++
+                }
+            }
+            if (ops > 0) batch.commit().await()
+        }.onFailure { err ->
+            Log.w("MessagingRepo", "Failed syncing status audience for $peerUid", err)
+        }
+    }
+
+    /**
+     * One-time safety migration converting any active legacy PUBLIC statuses owned by [uid]
+     * to PRIVATE scoped strictly to [acceptedPeerUids] + [uid].
+     */
+    suspend fun lockDownLegacyPublicOwnStatuses(uid: String, acceptedPeerUids: Set<String>) {
+        val currentUid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
+        if (uid != currentUid) return
+        val nowMs = System.currentTimeMillis()
+        runCatching {
+            val snap = db.collection("statuses")
+                .whereEqualTo("authorId", currentUid)
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(60L)
+                .get()
+                .await()
+            val docs = snap.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val batch = db.batch()
+            var ops = 0
+            docs.filter { it.id.isNotBlank() && !it.isExpiredAt(nowMs) && it.visibility == "PUBLIC" }.forEach { st ->
+                val lockedAllowed = (acceptedPeerUids + currentUid).distinct().take(200)
+                batch.update(
+                    db.document("statuses/${st.id}"),
+                    mapOf(
+                        "visibility" to "PRIVATE",
+                        "allowedUids" to lockedAllowed,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+                ops++
+            }
+            if (ops > 0) batch.commit().await()
+        }.onFailure { err ->
+            Log.w("MessagingRepo", "Failed locking down legacy public statuses", err)
         }
     }
 

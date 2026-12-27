@@ -12,6 +12,7 @@ import com.example.data.CallType
 import com.example.data.Channel
 import com.example.data.ChannelPost
 import com.example.data.ChatMessage
+import com.example.data.ChatRequestStatus
 import com.example.data.ChatThread
 import com.example.data.ChatType
 import com.example.data.Community
@@ -433,9 +434,53 @@ class MessagingViewModel(
         }
     }
 
+    private var legacyStatusesLockedDown = false
+
+    private fun computeAcceptedPeerUids(
+        chatList: List<ChatThread>,
+        blockedUids: Set<String>,
+    ): Set<String> {
+        val accepted = mutableSetOf<String>()
+        val restricted = blockedUids.toMutableSet()
+        chatList.forEach { chat ->
+            if (ChatType.fromRaw(chat.chatType) != ChatType.DIRECT || chat.memberUids.size <= 1) {
+                return@forEach
+            }
+            val peerUid = chat.memberUids.firstOrNull { it != currentUserId } ?: return@forEach
+            when (chat.effectiveRequestStatus()) {
+                ChatRequestStatus.ACCEPTED -> accepted.add(peerUid)
+                ChatRequestStatus.PENDING, ChatRequestStatus.DECLINED -> restricted.add(peerUid)
+            }
+        }
+        return accepted - restricted
+    }
+
+    val acceptedPeerUids: StateFlow<Set<String>> = combine(chats, userPrivate) { chatsState, privState ->
+        val chatList = (chatsState as? UiState.Success)?.data.orEmpty()
+        val blocked = (privState as? UiState.Success)?.data?.blockedUids.orEmpty().toSet()
+        computeAcceptedPeerUids(chatList, blocked)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptySet(),
+    )
+
     val statuses: StateFlow<UiState<List<StatusUpdate>>> =
-        repository.observeStatuses(currentUserId)
-            .toUiStateFlow("statuses", "Unable to load status updates")
+        combine(
+            repository.observeStatuses(currentUserId),
+            acceptedPeerUids,
+        ) { rawList, acceptedUids ->
+            if (!legacyStatusesLockedDown && rawList.any { it.authorId == currentUserId && it.visibility == "PUBLIC" }) {
+                legacyStatusesLockedDown = true
+                viewModelScope.launch {
+                    repository.lockDownLegacyPublicOwnStatuses(currentUserId, acceptedUids)
+                }
+            }
+            rawList.filter { st ->
+                st.authorId == currentUserId ||
+                    (st.authorId in acceptedUids && currentUserId in st.allowedUids)
+            }
+        }.toUiStateFlow("statuses", "Unable to load status updates")
 
     val channels: StateFlow<UiState<List<Channel>>> =
         repository.observeChannels()
@@ -1289,6 +1334,10 @@ class MessagingViewModel(
         viewModelScope.launch {
             repository.acceptChatRequest(chat.id)
                 .onSuccess {
+                    val peerUid = chat.memberUids.firstOrNull { it != currentUserId }
+                    if (!peerUid.isNullOrBlank()) {
+                        repository.syncStatusAudienceForPeer(peerUid, add = true)
+                    }
                     _events.tryEmit("Chat request accepted")
                     onDone()
                 }
@@ -1300,6 +1349,10 @@ class MessagingViewModel(
         viewModelScope.launch {
             repository.declineChatRequest(chat.id)
                 .onSuccess {
+                    val peerUid = chat.memberUids.firstOrNull { it != currentUserId }
+                    if (!peerUid.isNullOrBlank()) {
+                        repository.syncStatusAudienceForPeer(peerUid, add = false)
+                    }
                     NotificationHelper.cancelNotification(appContext, chat.id)
                     _events.tryEmit("Request declined")
                     onDone()
@@ -1312,6 +1365,7 @@ class MessagingViewModel(
         viewModelScope.launch {
             repository.blockAndDeclineRequest(chat.id, senderUid)
                 .onSuccess {
+                    repository.syncStatusAudienceForPeer(senderUid, add = false)
                     NotificationHelper.cancelNotification(appContext, chat.id)
                     _events.tryEmit("Blocked $senderName")
                     onDone()
@@ -1472,7 +1526,7 @@ class MessagingViewModel(
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) return
         if (!VerdeAiClient.isConfigured()) {
-            _events.tryEmit("Add GROQ_API_KEY in AI Studio Secrets to use @VerdeAI.")
+            _events.tryEmit("VerdeAI is temporarily unavailable right now.")
             return
         }
         if (chat.id in _verdeAiThinkingChatIds.value) return
@@ -1540,14 +1594,15 @@ class MessagingViewModel(
     ) {
         viewModelScope.launch {
             val profile = (userPrivate.value as? UiState.Success)?.data
+            val currentChats = (chats.value as? UiState.Success)?.data.orEmpty()
+            val accepted = computeAcceptedPeerUids(
+                chatList = currentChats,
+                blockedUids = profile?.blockedUids.orEmpty().toSet(),
+            )
             val allowedUids = when (audienceMode) {
-                "ONLY" -> (selectedUids + currentUserId).distinct()
-                "EXCEPT" -> {
-                    val allPeerIds = (publicUsers.value as? UiState.Success)?.data.orEmpty().map { it.userId }
-                    val excluded = selectedUids.toSet()
-                    (allPeerIds.filterNot { it in excluded } + currentUserId).distinct()
-                }
-                else -> emptyList()
+                "ONLY" -> (selectedUids.filter { it in accepted } + currentUserId).distinct()
+                "EXCEPT" -> ((accepted - selectedUids.toSet()) + currentUserId).distinct()
+                else -> (accepted + currentUserId).distinct()
             }
             repository.postStatus(
                 authorName = currentDisplayName(),
@@ -1564,9 +1619,9 @@ class MessagingViewModel(
                 allowedUids = allowedUids,
             ).onSuccess {
                 val msg = when (audienceMode) {
-                    "ONLY" -> "Status shared with selected contacts"
+                    "ONLY" -> "Status shared with selected accepted contacts"
                     "EXCEPT" -> "Status posted with exclusions"
-                    else -> "Status posted"
+                    else -> "Status shared with accepted contacts"
                 }
                 _events.tryEmit(msg)
             }.onFailure {
@@ -1826,6 +1881,15 @@ class MessagingViewModel(
         viewModelScope.launch {
             repository.toggleBlockedUser(targetUid, block)
                 .onSuccess {
+                    if (block) {
+                        repository.syncStatusAudienceForPeer(targetUid, add = false)
+                    } else {
+                        val currentChats = (chats.value as? UiState.Success)?.data.orEmpty()
+                        val remainingBlocked = ((userPrivate.value as? UiState.Success)?.data?.blockedUids.orEmpty().toSet()) - targetUid
+                        if (targetUid in computeAcceptedPeerUids(currentChats, remainingBlocked)) {
+                            repository.syncStatusAudienceForPeer(targetUid, add = true)
+                        }
+                    }
                     _events.tryEmit(
                         if (block) "Blocked $displayName" else "Unblocked $displayName"
                     )

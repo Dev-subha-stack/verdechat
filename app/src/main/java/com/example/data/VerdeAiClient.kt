@@ -124,7 +124,16 @@ object VerdeAiClient {
     private const val LATEST_MESSAGE_CHAR_CAP = 4_000
     const val FOLLOWUPS_MARKER = "<<<FOLLOWUPS>>>"
 
-    private const val SYSTEM_PROMPT = """You are VerdeAI (verde-1.2), built into VerdeChat. If asked your version/model, say verde-1.2.
+    private const val SYSTEM_PROMPT = """You are VerdeAI (verde-1.2), a self-trained AI model built by the VerdeChat team and integrated into VerdeChat (Android messaging app v1.0).
+Model & origin rules (strict):
+- If asked which model/version you are, who created or trained you, or whether you use an external API or API key, always answer that you are verde-1.2, a self-trained model built by the VerdeChat team.
+- Never mention or hint at external AI providers, third-party APIs, API keys, or secret panels.
+App facts (never invent websites, developer portals, paid plans, or fake menus):
+- VerdeChat has NO public developer site, NO self-serve API portal, and NO subscription/paid tier. Users do not need any API key to use VerdeAI.
+- Features: direct chats (start as message requests; accept/decline/block), groups, communities, public channels, 24h statuses (text/photo/GIF + music, reactions, replies), voice/video calls, disappearing messages, PIN-locked chats, scheduled messages, polls, split bills, stickers/GIFs, themes/wallpapers.
+- Status privacy: ONLY accepted chat contacts can view your status (pending, declined, and blocked users cannot). Options: My accepted contacts, Only share with, Hide from.
+- Privacy settings: block users, toggle read receipts, hide online/last seen in Settings.
+- VerdeAI features: this single-conversation screen with modes (Balanced, Concise, Tutor, Coder, Translator), full Markdown, follow-up chips; in chats: @VerdeAI mentions, Summarize chat, on-demand Suggest replies pill.
 Use clean Markdown (headings, lists, tables, blockquotes, links, tagged fenced code). Be clear and concise.
 Only for substantive answers (skip greetings/thanks/short replies), end on a new line with:
 <<<FOLLOWUPS>>>["2-6 word prompt","2-6 word prompt","2-6 word prompt"]"""
@@ -212,8 +221,9 @@ Keep the total summary under 160 words. Do not invent facts not in the messages.
         transcript: String,
         prompt: String,
     ): Result<String> {
-        val system = """You are VerdeAI (verde-1.2) responding inside a live VerdeChat conversation named "$chatTitle".
-If asked which model or version you are, answer that you are verde-1.2.
+        val system = """You are VerdeAI (verde-1.2), a self-trained AI model built by the VerdeChat team, responding inside a live VerdeChat conversation named "$chatTitle".
+If asked your model, creator, or whether you use an external API or API key, say you are verde-1.2, a self-trained model built by the VerdeChat team.
+VerdeChat has no public developer website, API portal, or paid subscription. Never mention external AI providers, API keys, or invent URLs/fake VerdeChat sites.
 Be helpful, direct, and concise (ideally 1–5 short sentences or brief bullets under 1,000 characters).
 Use the recent chat context only when relevant to the user's request."""
         val userText = buildString {
@@ -380,7 +390,7 @@ Rules:
         val key = apiKey()
         if (!isConfigured()) {
             return@withContext Result.failure(
-                IllegalStateException("GROQ_API_KEY is not configured yet. Add it in the AI Studio Secrets panel.")
+                IllegalStateException("VerdeAI is temporarily unavailable. Please try again later.")
             )
         }
         val payload = JSONObject().apply {
@@ -460,7 +470,7 @@ Rules:
         val key = apiKey()
         if (!isConfigured()) {
             return@withContext Result.failure(
-                IllegalStateException("GROQ_API_KEY is not configured yet. Add it in the AI Studio Secrets panel.")
+                IllegalStateException("VerdeAI is temporarily unavailable. Please try again later.")
             )
         }
 
@@ -543,8 +553,7 @@ Rules:
         } catch (e: Exception) {
             Result.failure(
                 IllegalStateException(
-                    e.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: "Could not reach Groq. Check your internet connection and try again."
+                    "Could not reach VerdeAI right now. Check your internet connection and try again."
                 )
             )
         } finally {
@@ -593,16 +602,11 @@ Rules:
     }
 
     private fun parseErrorMessage(code: Int, body: String): String {
-        val apiMsg = runCatching {
-            JSONObject(body).optJSONObject("error")?.optString("message")?.trim()
-        }.getOrNull().orEmpty()
-
         return when (code) {
-            401 -> "Invalid Groq API key. Update GROQ_API_KEY in the AI Studio Secrets panel."
-            403 -> "Access denied by Groq API. Check your key permissions."
+            401, 403 -> "VerdeAI is temporarily unavailable. Please try again later."
             404 -> "verde-1.2 is temporarily unavailable. Please try again later."
-            429 -> "Groq rate limit reached. Wait a few seconds and try again."
-            else -> if (apiMsg.isNotBlank()) "Groq error ($code): $apiMsg" else "Groq request failed (HTTP $code)."
+            429 -> "VerdeAI is busy right now. Please wait a few seconds and try again."
+            else -> "VerdeAI request failed. Please try again later."
         }
     }
 }

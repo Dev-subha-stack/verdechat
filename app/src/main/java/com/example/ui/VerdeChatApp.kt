@@ -363,6 +363,7 @@ private fun AuthenticatedApp(
     val publicUsersState by vm.publicUsers.collectAsStateWithLifecycle()
     val chatsState by vm.chats.collectAsStateWithLifecycle()
     val statusesState by vm.statuses.collectAsStateWithLifecycle()
+    val acceptedPeerUids by vm.acceptedPeerUids.collectAsStateWithLifecycle()
     val channelsState by vm.channels.collectAsStateWithLifecycle()
     val communitiesState by vm.communities.collectAsStateWithLifecycle()
     val callsState by vm.callLogs.collectAsStateWithLifecycle()
@@ -1235,6 +1236,7 @@ private fun AuthenticatedApp(
                                     currentUserId = user.uid,
                                     userPrivate = userPrivate,
                                     publicUsers = publicUsers,
+                                    acceptedPeerUids = acceptedPeerUids,
                                     statusesState = statusesState,
                                     channelsState = channelsState,
                                     onPostStatus = { type, text, bg, media, song, audienceMode, selectedUids ->

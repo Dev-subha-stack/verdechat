@@ -305,6 +305,7 @@ fun UpdatesTab(
     currentUserId: String,
     userPrivate: UserPrivate?,
     publicUsers: List<UserPublic> = emptyList(),
+    acceptedPeerUids: Set<String> = emptySet(),
     statusesState: UiState<List<StatusUpdate>>,
     channelsState: UiState<List<Channel>>,
     onPostStatus: (
@@ -379,12 +380,11 @@ fun UpdatesTab(
             delay(waitMs)
         }
     }
-    val statuses = remember(rawStatuses, currentUserId, nowMs) {
+    val statuses = remember(rawStatuses, currentUserId, acceptedPeerUids, nowMs) {
         rawStatuses.filter { st ->
             !st.isExpiredAt(nowMs) && (
                 st.authorId == currentUserId ||
-                    st.visibility == "PUBLIC" ||
-                    currentUserId in st.allowedUids
+                    (st.authorId in acceptedPeerUids && currentUserId in st.allowedUids)
                 )
         }
     }
@@ -955,8 +955,8 @@ fun UpdatesTab(
     if (showPrivacyDialog) {
         StatusPrivacyDialog(
             currentMode = statusAudienceMode,
-            currentSelectedUids = statusAudienceUids,
-            availableUsers = publicUsers.filter { it.userId != currentUserId },
+            currentSelectedUids = statusAudienceUids.filter { it in acceptedPeerUids },
+            availableUsers = publicUsers.filter { it.userId != currentUserId && it.userId in acceptedPeerUids },
             onDismiss = { showPrivacyDialog = false },
             onSave = { mode, uids ->
                 statusAudienceMode = mode
@@ -964,9 +964,9 @@ fun UpdatesTab(
                 showPrivacyDialog = false
                 onNotice(
                     when (mode) {
-                        "ONLY" -> "Next status will be shared with ${uids.size} selected contact(s)"
+                        "ONLY" -> "Next status will be shared with ${uids.size} accepted contact(s)"
                         "EXCEPT" -> "Next status will be hidden from ${uids.size} contact(s)"
-                        else -> "Next status will be visible to everyone"
+                        else -> "Next status will be visible to accepted contacts"
                     }
                 )
             },
@@ -2532,9 +2532,9 @@ private fun StatusPrivacyDialog(
     }
 
     val options = listOf(
-        Triple("ALL", "Everyone", "All VerdeChat contacts can view your status"),
-        Triple("ONLY", "Only share with...", "Only selected people can view your status"),
-        Triple("EXCEPT", "Hide from...", "Everyone except selected people can view"),
+        Triple("ALL", "My accepted contacts", "Only people with an accepted chat request can view"),
+        Triple("ONLY", "Only share with...", "Only selected accepted contacts can view"),
+        Triple("EXCEPT", "Hide from...", "Accepted contacts except selected can view"),
     )
 
     AlertDialog(

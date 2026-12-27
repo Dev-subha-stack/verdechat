@@ -316,7 +316,7 @@ fun VerdeAiScreen(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = "Add your Groq key as GROQ_API_KEY in the AI Studio Secrets panel to start chatting with VerdeAI.",
+                                text = "VerdeAI is temporarily unavailable right now. Please check back soon.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = verde.textPrimary,
                             )
