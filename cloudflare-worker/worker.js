@@ -6,7 +6,7 @@
  * (`Authorization: Bearer <firebase_id_token>`).
  *
  * Routes:
- *   POST /generate-image   { "prompt": "...", "steps": 4 } -> { "imageBase64": "...", "mimeType": "image/jpeg" }
+ *   POST /generate-image   { "prompt": "...", "steps": 2 } -> { "imageBase64": "...", "mimeType": "image/jpeg" }
  *   POST /analyze-image    { "prompt": "...", "imageDataUrl": "data:image/...;base64,..." } -> { "analysis": "..." }
  *
  * Required Worker config (set via Wrangler secrets or Cloudflare Dashboard — never in APK):
@@ -69,7 +69,7 @@ export default {
     }
 
     if (url.pathname === "/generate-image") {
-      const prompt = String(body?.prompt || "").trim().slice(0, 1000);
+      const prompt = String(body?.prompt || "").trim().replace(/\s+/g, " ").slice(0, 400);
       if (!prompt) {
         return json({ error: "Prompt is required" }, 400, cors);
       }
@@ -90,10 +90,11 @@ export default {
       }
 
       try {
-        const output = await runWorkersAi(env, IMAGE_MODEL, {
+        const imagePayload = {
           prompt,
-          steps: Math.min(Math.max(Number(body?.steps) || 4, 1), 8),
-        });
+          steps: Math.min(Math.max(Number(body?.steps) || 2, 1), 4),
+        };
+        const output = await runImageGenerationWithFallback(env, imagePayload);
         const imageBase64 =
           typeof output?.image === "string"
             ? output.image
@@ -108,12 +109,12 @@ export default {
     }
 
     if (url.pathname === "/analyze-image") {
-      const prompt = String(body?.prompt || "Analyze this image clearly and concisely.").trim().slice(0, 2000);
+      const prompt = String(body?.prompt || "Describe this image concisely.").trim().slice(0, 800);
       const imageDataUrl = String(body?.imageDataUrl || "").trim();
       const base64 = imageDataUrl.includes("base64,")
         ? imageDataUrl.split("base64,")[1]
         : imageDataUrl;
-      if (!base64 || base64.length > 1_200_000) {
+      if (!base64 || base64.length > 450_000) {
         return json({ error: "Valid image payload required" }, 400, cors);
       }
 
@@ -124,7 +125,7 @@ export default {
             {
               role: "system",
               content:
-                "You are VerdeAI (verde-1.2), built by the VerdeChat team (AI trained by sub_terra). Analyze images accurately and concisely in clean Markdown.",
+                "VerdeAI (verde-1.3, by VerdeChat / sub_terra). Describe clearly and concisely.",
             },
             {
               role: "user",
@@ -132,7 +133,7 @@ export default {
             },
           ],
           image: Array.from(bytes),
-          max_tokens: 700,
+          max_tokens: 320,
         });
         const analysis =
           output?.response ||
@@ -151,6 +152,42 @@ export default {
     return json({ error: "Not found" }, 404, cors);
   },
 };
+
+async function runImageGenerationWithFallback(env, payload) {
+  const primaryAccount = (env.CF_IMAGE_PRIMARY_ACCOUNT_ID || env.CF_ACCOUNT_ID || "").trim();
+  const primaryToken = (env.CF_IMAGE_PRIMARY_API_TOKEN || "").trim();
+  if (primaryAccount && primaryToken) {
+    try {
+      const resp = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${primaryAccount}/ai/run/${IMAGE_MODEL}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${primaryToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        }
+      );
+      if (resp.ok) {
+        return resp.json();
+      }
+      // Fall back to default binding / secondary token on quota, auth, or server error
+      const shouldFallback =
+        resp.status === 401 ||
+        resp.status === 402 ||
+        resp.status === 403 ||
+        resp.status === 429 ||
+        resp.status >= 500;
+      if (!shouldFallback) {
+        throw new Error(`Primary image generation HTTP ${resp.status}`);
+      }
+    } catch {
+      // Proceed to fallback below
+    }
+  }
+  return runWorkersAi(env, IMAGE_MODEL, payload);
+}
 
 async function runWorkersAi(env, model, payload) {
   if (env.AI && typeof env.AI.run === "function") {

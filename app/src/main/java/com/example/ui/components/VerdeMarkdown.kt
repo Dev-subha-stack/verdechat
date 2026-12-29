@@ -60,7 +60,7 @@ import com.example.ui.theme.LocalVerdeColors
 import kotlinx.coroutines.delay
 
 /**
- * Shared rich Markdown renderer for VerdeAI (verde-1.2), @VerdeAI chat bubbles,
+ * Shared rich Markdown renderer for VerdeAI (verde-1.3), @VerdeAI chat bubbles,
  * and Chat Summary sheets.
  *
  * Supports H1–H6 headings, bold/italic/bold-italic, strikethrough, inline code,

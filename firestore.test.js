@@ -1120,7 +1120,7 @@ test("VerdeAI ai_messages allow compact imageDataUrl and block invalid or cross-
     aliceDb.collection("users").doc(ALICE_UID).collection("ai_messages").doc("ai_img_1").set({
       role: "user",
       content: "Describe this screenshot",
-      model: "verde-1.2",
+      model: "verde-1.3",
       imageDataUrl: "data:image/jpeg;base64," + "a".repeat(2000),
       createdAt: now,
     })

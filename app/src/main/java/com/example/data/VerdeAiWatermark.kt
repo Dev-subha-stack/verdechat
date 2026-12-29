@@ -63,7 +63,7 @@ object VerdeAiWatermark {
         }
 
         val titleText = "VerdeAI"
-        val subText = "verde-1.2"
+        val subText = "verde-1.3"
         val titleWidth = titlePaint.measureText(titleText)
         val subWidth = subPaint.measureText(subText)
         val textBlockWidth = maxOf(titleWidth, subWidth)
@@ -130,7 +130,7 @@ object VerdeAiWatermark {
         }
         canvas.drawCircle(ringCx, ringCy, (ringDiameter - ringStroke) / 2f, ringPaint)
 
-        // Text stack ("VerdeAI" / "verde-1.2")
+        // Text stack ("VerdeAI" / "verde-1.3")
         val textX = pillRect.left + padH + ringDiameter + gap
         val topOfText = pillRect.centerY() - textBlockHeight / 2f
         val titleBaseline = topOfText - titleMetrics.ascent

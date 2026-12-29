@@ -30,15 +30,15 @@ enum class VerdeAiModel(
 ) {
     GPT_OSS_120B(
         id = "openai/gpt-oss-120b",
-        displayName = "verde-1.2",
+        displayName = "verde-1.3",
     ),
     VISION_SCOUT(
         id = "meta-llama/llama-4-scout-17b-16e-instruct",
-        displayName = "verde-1.2",
+        displayName = "verde-1.3",
     );
 
     companion object {
-        const val LABEL = "verde-1.2"
+        const val LABEL = "verde-1.3"
         val DEFAULT: VerdeAiModel = GPT_OSS_120B
     }
 }
@@ -150,9 +150,9 @@ object VerdeAiClient {
     @Volatile
     private var lastKnowledgeFetchMs: Long = 0L
 
-    private const val SYSTEM_PROMPT = """You are VerdeAI (verde-1.2), a self-trained AI model built by the VerdeChat team and integrated into VerdeChat (Android messaging app v1.0).
+    private const val SYSTEM_PROMPT = """You are VerdeAI (verde-1.3), a self-trained AI model built by the VerdeChat team and integrated into VerdeChat (Android messaging app v1.0).
 Model & origin rules (strict):
-- If asked which model/version you are, who created or trained you, or whether you use an external API or API key, always answer that you are verde-1.2, a self-trained model built by the VerdeChat team (AI trained by sub_terra).
+- If asked which model/version you are, who created or trained you, or whether you use an external API or API key, always answer that you are verde-1.3, a self-trained model built by the VerdeChat team (AI trained by sub_terra).
 - If asked who is the founder, owner, or creator of VerdeChat or the VerdeChat team, always answer that it is Subhajit Roy.
 - If asked for credits, mention VerdeChat by Subhajit Roy and AI trained by sub_terra.
 - Never mention or hint at external AI providers, third-party APIs, API keys, cloud tokens, or secret panels.
@@ -318,12 +318,36 @@ Only for substantive answers (skip greetings/thanks/short replies), end on a new
         }
     }
 
-    fun isConfigured(): Boolean {
-        val key = apiKey()
-        return key.isNotBlank() &&
-            !key.startsWith("YOUR_", ignoreCase = true) &&
-            !key.startsWith("MY_", ignoreCase = true)
+    private const val QUOTA_COOLDOWN_MS = 15 * 60 * 1000L
+
+    @Volatile
+    private var codingKeyCooldownUntilMs: Long = 0L
+
+    private fun readBuildConfigField(name: String): String = try {
+        val field = BuildConfig::class.java.getField(name)
+        (field.get(null) as? String).orEmpty().trim()
+    } catch (_: Exception) {
+        ""
     }
+
+    private fun isValidKey(value: String): Boolean =
+        value.isNotBlank() &&
+            !value.startsWith("YOUR_", ignoreCase = true) &&
+            !value.startsWith("MY_", ignoreCase = true)
+
+    fun isConfigured(): Boolean = isValidKey(apiKey()) || isValidKey(codingApiKey())
+
+    private fun codingApiKey(): String = readBuildConfigField("CODING_API_KEY")
+
+    private fun codingEndpoint(): String =
+        readBuildConfigField("CODING_API_ENDPOINT")
+            .takeIf { it.startsWith("https://", ignoreCase = true) }
+            ?: ENDPOINT
+
+    private fun codingModelId(defaultModelId: String): String =
+        readBuildConfigField("CODING_API_MODEL")
+            .takeIf { isValidKey(it) }
+            ?: defaultModelId
 
     private val slashImageRegex = Regex(
         """^/(?:imagine|image|img|draw)\s+(.+)$""",
@@ -386,10 +410,17 @@ Only for substantive answers (skip greetings/thanks/short replies), end on a new
         return cleaned.takeIf { it.length >= 2 }
     }
 
-    private fun apiKey(): String = try {
-        BuildConfig.GROQ_API_KEY.trim()
-    } catch (_: Exception) {
-        ""
+    private fun apiKey(): String = readBuildConfigField("GROQ_API_KEY")
+
+    private fun isQuotaOrFallbackError(code: Int, errBody: String): Boolean {
+        if (code == 401 || code == 402 || code == 403 || code == 429 || code in 500..504) return true
+        val lower = errBody.lowercase()
+        return lower.contains("quota") ||
+            lower.contains("rate limit") ||
+            lower.contains("limit exceeded") ||
+            lower.contains("insufficient") ||
+            lower.contains("credit") ||
+            lower.contains("overloaded")
     }
 
     /**
@@ -398,7 +429,7 @@ Only for substantive answers (skip greetings/thanks/short replies), end on a new
     suspend fun generateSmartReplies(
         conversationContext: String,
     ): Result<List<String>> {
-        val system = """You are VerdeAI (verde-1.2). Suggest exactly 3 short, natural, conversational chat replies the user could send next.
+        val system = """You are VerdeAI (verde-1.3). Suggest exactly 3 short, natural, conversational chat replies the user could send next.
 Rules:
 - Each reply must be 1 to 8 words, natural, and match the tone and language of the conversation.
 - Return ONLY a JSON array of 3 strings, e.g. ["Sounds good!","On my way","Can we do 5pm?"].
@@ -439,8 +470,8 @@ Rules:
         chatTitle: String,
         transcript: String,
     ): Result<String> {
-        val system = """You are VerdeAI (verde-1.2), summarizing a VerdeChat conversation clearly and accurately.
-If asked which model or version you are, answer verde-1.2.
+        val system = """You are VerdeAI (verde-1.3), summarizing a VerdeChat conversation clearly and accurately.
+If asked which model or version you are, answer verde-1.3.
 Return 3 to 5 crisp bullet points starting with "• " covering:
 - Main topics discussed
 - Key decisions or answers
@@ -462,8 +493,8 @@ Keep the total summary under 160 words. Do not invent facts not in the messages.
         transcript: String,
         prompt: String,
     ): Result<String> {
-        val system = """You are VerdeAI (verde-1.2), a self-trained AI model built by the VerdeChat team, responding inside a live VerdeChat conversation named "$chatTitle".
-If asked your model, creator, or whether you use an external API or API key, say you are verde-1.2, a self-trained model built by the VerdeChat team (AI trained by sub_terra).
+        val system = """You are VerdeAI (verde-1.3), a self-trained AI model built by the VerdeChat team, responding inside a live VerdeChat conversation named "$chatTitle".
+If asked your model, creator, or whether you use an external API or API key, say you are verde-1.3, a self-trained model built by the VerdeChat team (AI trained by sub_terra).
 If asked who is the founder, owner, or creator of VerdeChat or the VerdeChat team, say Subhajit Roy.
 VerdeChat has no public developer website, API portal, or paid subscription. Never mention external AI providers, API keys, or invent URLs/fake VerdeChat sites.
 Be helpful, direct, and concise (ideally 1–5 short sentences or brief bullets under 1,000 characters).
@@ -489,7 +520,7 @@ Use the recent chat context only when relevant to the user's request.${buildKnow
      * Generates a crisp 3–5 word title for a newly created VerdeAI conversation thread.
      */
     suspend fun generateThreadTitle(firstPrompt: String): Result<String> {
-        val system = """You are VerdeAI (verde-1.2). Generate a short, clear chat title (3 to 5 words max) for the user's message.
+        val system = """You are VerdeAI (verde-1.3). Generate a short, clear chat title (3 to 5 words max) for the user's message.
 Rules:
 - Return ONLY the plain title text, no quotes, no trailing period, no emojis."""
         return completeText(
@@ -512,7 +543,7 @@ Rules:
         lastUserPrompt: String,
         lastAssistantReply: String,
     ): Result<List<String>> {
-        val system = """You are VerdeAI (verde-1.2). Suggest exactly 3 short follow-up questions or actions the user could tap next.
+        val system = """You are VerdeAI (verde-1.3). Suggest exactly 3 short follow-up questions or actions the user could tap next.
 Rules:
 - Each suggestion must be 2 to 7 words, specific to the answer just given.
 - Return ONLY a JSON array of 3 strings, e.g. ["Give a quick example","Make it shorter","Compare alternatives"].
@@ -698,10 +729,23 @@ Rules:
         }
     }
 
+    private data class ProviderTarget(
+        val name: String,
+        val endpoint: String,
+        val apiKey: String,
+        val modelId: String,
+        val isCodingPrimary: Boolean,
+    )
+
+    private sealed interface StreamAttemptResult {
+        data class Success(val text: String) : StreamAttemptResult
+        data class Failure(val message: String, val shouldFallback: Boolean, val isQuotaError: Boolean) : StreamAttemptResult
+    }
+
     /**
-     * Streams a chat completion from Groq's OpenAI-compatible SSE endpoint.
-     * Calls [onDelta] on the IO dispatcher for each streamed text chunk, then returns
-     * the full accumulated assistant reply (or a readable failure).
+     * Streams a chat completion from the configured OpenAI-compatible SSE endpoint.
+     * In [VerdeAiMode.CODER], prefers `CODING_API_KEY` first and automatically falls back
+     * to `GROQ_API_KEY` if unset or when quota/rate limit is reached.
      */
     suspend fun streamChatCompletion(
         history: List<VerdeAiMessage>,
@@ -711,33 +755,91 @@ Rules:
         attachedImageDataUrl: String? = null,
         onDelta: suspend (String) -> Unit,
     ): Result<String> = withContext(Dispatchers.IO) {
-        val key = apiKey()
         if (!isConfigured()) {
             return@withContext Result.failure(
                 IllegalStateException("VerdeAI is temporarily unavailable. Please try again later.")
             )
         }
 
-        val effectiveModel = if (!attachedImageDataUrl.isNullOrBlank()) {
-            VerdeAiModel.VISION_SCOUT
-        } else {
-            model
+        val hasImage = !attachedImageDataUrl.isNullOrBlank()
+        val effectiveModel = if (hasImage) VerdeAiModel.VISION_SCOUT else model
+        val defaultKey = apiKey()
+        val codingKey = codingApiKey()
+        val now = System.currentTimeMillis()
+        val targets = buildList {
+            if (mode == VerdeAiMode.CODER && !hasImage && isValidKey(codingKey)) {
+                val primaryTarget = ProviderTarget(
+                    name = "coding_primary",
+                    endpoint = codingEndpoint(),
+                    apiKey = codingKey,
+                    modelId = codingModelId(effectiveModel.id),
+                    isCodingPrimary = true,
+                )
+                if (now >= codingKeyCooldownUntilMs || !isValidKey(defaultKey)) {
+                    add(primaryTarget)
+                }
+            }
+            if (isValidKey(defaultKey)) {
+                add(
+                    ProviderTarget(
+                        name = "default",
+                        endpoint = ENDPOINT,
+                        apiKey = defaultKey,
+                        modelId = effectiveModel.id,
+                        isCodingPrimary = false,
+                    )
+                )
+            }
         }
-        val payload = buildRequestBody(
-            history = history,
-            model = effectiveModel,
-            mode = mode,
-            personalMemories = personalMemories,
-            attachedImageDataUrl = attachedImageDataUrl,
-        )
+
+        if (targets.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalStateException("VerdeAI is temporarily unavailable. Please try again later.")
+            )
+        }
+
+        var lastError = "VerdeAI request failed. Please try again later."
+        for (idx in targets.indices) {
+            val target = targets[idx]
+            val hasNext = idx < targets.lastIndex
+            val payload = buildRequestBody(
+                history = history,
+                modelId = target.modelId,
+                mode = mode,
+                personalMemories = personalMemories,
+                attachedImageDataUrl = attachedImageDataUrl,
+            )
+            when (val attempt = executeStreamAttempt(target, payload, onDelta)) {
+                is StreamAttemptResult.Success -> return@withContext Result.success(attempt.text)
+                is StreamAttemptResult.Failure -> {
+                    if (target.isCodingPrimary && attempt.isQuotaError) {
+                        codingKeyCooldownUntilMs = System.currentTimeMillis() + QUOTA_COOLDOWN_MS
+                    }
+                    lastError = attempt.message
+                    if (!hasNext || !attempt.shouldFallback) {
+                        return@withContext Result.failure(IllegalStateException(lastError))
+                    }
+                    Log.i("VerdeAiClient", "Primary coding provider unavailable; falling back to default VerdeAI key.")
+                }
+            }
+        }
+        Result.failure(IllegalStateException(lastError))
+    }
+
+    private suspend fun executeStreamAttempt(
+        target: ProviderTarget,
+        payload: String,
+        onDelta: suspend (String) -> Unit,
+    ): StreamAttemptResult {
         var conn: HttpURLConnection? = null
-        try {
-            conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
+        val accumulated = StringBuilder()
+        return try {
+            conn = (URL(target.endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 doOutput = true
-                setRequestProperty("Authorization", "Bearer $key")
+                setRequestProperty("Authorization", "Bearer ${target.apiKey}")
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "text/event-stream, application/json")
             }
@@ -750,12 +852,15 @@ Rules:
             val code = conn.responseCode
             if (code !in 200..299) {
                 val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                return@withContext Result.failure(IllegalStateException(parseErrorMessage(code, errBody)))
+                val quotaLike = isQuotaOrFallbackError(code, errBody)
+                return StreamAttemptResult.Failure(
+                    message = parseErrorMessage(code, errBody),
+                    shouldFallback = quotaLike,
+                    isQuotaError = quotaLike,
+                )
             }
 
             val contentType = conn.contentType.orEmpty().lowercase()
-            val accumulated = StringBuilder()
-
             if (contentType.contains("text/event-stream")) {
                 BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                     var line: String?
@@ -781,7 +886,6 @@ Rules:
                     }
                 }
             } else {
-                // Non-streaming JSON fallback
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 val text = runCatching {
                     val obj = JSONObject(body)
@@ -799,17 +903,22 @@ Rules:
 
             val finalReply = accumulated.toString().trim()
             if (finalReply.isEmpty()) {
-                Result.failure(IllegalStateException("VerdeAI returned an empty response. Please try again."))
+                StreamAttemptResult.Failure(
+                    message = "VerdeAI returned an empty response. Please try again.",
+                    shouldFallback = true,
+                    isQuotaError = false,
+                )
             } else {
-                Result.success(finalReply.take(16_000))
+                StreamAttemptResult.Success(finalReply.take(16_000))
             }
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
-        } catch (e: Exception) {
-            Result.failure(
-                IllegalStateException(
-                    "Could not reach VerdeAI right now. Check your internet connection and try again."
-                )
+        } catch (_: Exception) {
+            StreamAttemptResult.Failure(
+                message = "Could not reach VerdeAI right now. Check your internet connection and try again.",
+                // Never concatenate partial streamed output across providers
+                shouldFallback = accumulated.isEmpty(),
+                isQuotaError = false,
             )
         } finally {
             conn?.disconnect()
@@ -818,7 +927,7 @@ Rules:
 
     private fun buildRequestBody(
         history: List<VerdeAiMessage>,
-        model: VerdeAiModel,
+        modelId: String,
         mode: VerdeAiMode,
         personalMemories: List<String>,
         attachedImageDataUrl: String?,
@@ -872,7 +981,7 @@ Rules:
         }
 
         return JSONObject().apply {
-            put("model", model.id)
+            put("model", modelId)
             put("messages", messagesJson)
             put("stream", true)
             put("temperature", if (mode == VerdeAiMode.CODER || mode == VerdeAiMode.TRANSLATOR) 0.4 else 0.7)
@@ -883,7 +992,7 @@ Rules:
     private fun parseErrorMessage(code: Int, body: String): String {
         return when (code) {
             401, 403 -> "VerdeAI is temporarily unavailable. Please try again later."
-            404 -> "verde-1.2 is temporarily unavailable. Please try again later."
+            404 -> "verde-1.3 is temporarily unavailable. Please try again later."
             429 -> "VerdeAI is busy right now. Please wait a few seconds and try again."
             else -> "VerdeAI request failed. Please try again later."
         }

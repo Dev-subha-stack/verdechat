@@ -27,6 +27,29 @@ object WorkersAiClient {
     private const val VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct"
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 60_000
+    const val DEFAULT_IMAGE_STEPS = 2
+    const val MAX_IMAGE_STEPS = 4
+    const val MAX_IMAGE_PROMPT_CHARS = 400
+    const val MAX_VISION_PROMPT_CHARS = 800
+    const val MAX_VISION_TOKENS = 320
+    private const val MAX_CACHE_ENTRIES = 8
+
+    // In-memory LRU cache prevents re-billing Neurons on repeated identical prompts
+    private val imageCache = object : LinkedHashMap<String, ByteArray>(MAX_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+
+    private const val QUOTA_COOLDOWN_MS = 15 * 60 * 1000L
+
+    @Volatile
+    private var primaryImageCooldownUntilMs: Long = 0L
+
+    private data class CloudflareCredentials(
+        val accountId: String,
+        val apiKey: String,
+        val isPrimary: Boolean,
+    )
 
     private fun readBuildConfigField(name: String): String = try {
         val field = BuildConfig::class.java.getField(name)
@@ -43,19 +66,54 @@ object WorkersAiClient {
     fun proxyUrl(): String =
         readBuildConfigField("WORKERS_AI_PROXY_URL").trimEnd('/')
 
+    private fun primaryImageAccountId(): String =
+        readBuildConfigField("IMAGE_GEN_ACCOUNT_ID").takeIf { isValidValue(it) } ?: accountId()
+
+    private fun primaryImageApiKey(): String =
+        readBuildConfigField("IMAGE_GEN_API_KEY")
+
     private fun accountId(): String =
         readBuildConfigField("CLOUDFLARE_ACCOUNT_ID")
 
     private fun apiKey(): String =
         readBuildConfigField("CLOUDFLARE_WORKERS_AI_API_KEY")
 
+    private fun imageCredentialChain(): List<CloudflareCredentials> {
+        val primary = if (isValidValue(primaryImageApiKey()) && isValidValue(primaryImageAccountId())) {
+            CloudflareCredentials(primaryImageAccountId(), primaryImageApiKey(), isPrimary = true)
+        } else null
+        val fallback = if (isValidValue(apiKey()) && isValidValue(accountId())) {
+            CloudflareCredentials(accountId(), apiKey(), isPrimary = false)
+        } else null
+        val now = System.currentTimeMillis()
+        return buildList {
+            if (primary != null && (now >= primaryImageCooldownUntilMs || fallback == null)) {
+                add(primary)
+            }
+            if (fallback != null && (primary == null || fallback.accountId != primary.accountId || fallback.apiKey != primary.apiKey)) {
+                add(fallback)
+            }
+        }
+    }
+
+    private fun isQuotaOrFallbackError(code: Int, errBody: String): Boolean {
+        if (code == 401 || code == 402 || code == 403 || code == 429 || code in 500..504) return true
+        val lower = errBody.lowercase()
+        return lower.contains("quota") ||
+            lower.contains("neuron") ||
+            lower.contains("rate limit") ||
+            lower.contains("limit exceeded") ||
+            lower.contains("insufficient") ||
+            lower.contains("capacity") ||
+            lower.contains("allocation")
+    }
+
     fun isUsingProxyMode(): Boolean {
         val url = proxyUrl()
         return isValidValue(url) && url.startsWith("https://", ignoreCase = true)
     }
 
-    fun isDirectConfigured(): Boolean =
-        isValidValue(accountId()) && isValidValue(apiKey())
+    fun isDirectConfigured(): Boolean = imageCredentialChain().isNotEmpty()
 
     fun isConfigured(): Boolean = isUsingProxyMode() || isDirectConfigured()
 
@@ -65,11 +123,16 @@ object WorkersAiClient {
      */
     suspend fun generateImageBytes(
         prompt: String,
-        steps: Int = 4,
+        steps: Int = DEFAULT_IMAGE_STEPS,
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
-        val cleanPrompt = prompt.trim().take(1_000)
+        val cleanPrompt = prompt.trim().replace(Regex("\\s+"), " ").take(MAX_IMAGE_PROMPT_CHARS)
         if (cleanPrompt.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Please describe the image you want to create."))
+        }
+        val clampedSteps = steps.coerceIn(1, MAX_IMAGE_STEPS)
+        val cacheKey = "${cleanPrompt.lowercase()}|$clampedSteps"
+        synchronized(imageCache) {
+            imageCache[cacheKey]?.let { return@withContext Result.success(it) }
         }
         if (!isConfigured()) {
             return@withContext Result.failure(
@@ -77,10 +140,17 @@ object WorkersAiClient {
             )
         }
 
-        if (isUsingProxyMode()) {
-            generateViaProxy(cleanPrompt, steps)
+        val result = if (isUsingProxyMode()) {
+            generateViaProxy(cleanPrompt, clampedSteps)
         } else {
-            generateViaDirectApi(cleanPrompt, steps)
+            generateViaDirectApi(cleanPrompt, clampedSteps)
+        }
+        result.onSuccess { bytes ->
+            if (bytes.isNotEmpty()) {
+                synchronized(imageCache) {
+                    imageCache[cacheKey] = bytes
+                }
+            }
         }
     }
 
@@ -94,7 +164,7 @@ object WorkersAiClient {
         if (!isConfigured()) {
             return@withContext Result.failure(IllegalStateException("Image analysis is unavailable."))
         }
-        val cleanPrompt = prompt.trim().ifBlank { "Analyze this image clearly and concisely." }.take(2_000)
+        val cleanPrompt = prompt.trim().ifBlank { "Describe this image concisely." }.take(MAX_VISION_PROMPT_CHARS)
         if (isUsingProxyMode()) {
             analyzeViaProxy(imageDataUrl, cleanPrompt)
         } else {
@@ -116,7 +186,7 @@ object WorkersAiClient {
             val idToken = fetchFirebaseIdToken()
             val payload = JSONObject().apply {
                 put("prompt", prompt)
-                put("steps", steps.coerceIn(1, 8))
+                put("steps", steps.coerceIn(1, MAX_IMAGE_STEPS))
             }.toString()
             conn = (URL("${proxyUrl()}/generate-image").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -149,26 +219,60 @@ object WorkersAiClient {
     }
 
     private fun generateViaDirectApi(prompt: String, steps: Int): Result<ByteArray> {
+        val chain = imageCredentialChain()
+        if (chain.isEmpty()) {
+            return Result.failure(IllegalStateException("Image generation is temporarily unavailable right now."))
+        }
+        var lastError = "Could not generate the image right now. Please try again."
+        for (idx in chain.indices) {
+            val creds = chain[idx]
+            val hasNext = idx < chain.lastIndex
+            val attempt = executeDirectImageGeneration(creds, prompt, steps)
+            if (attempt.isSuccess) return attempt
+            val (code, errBody, msg) = attemptErrorDetails.get() ?: Triple(0, "", lastError)
+            attemptErrorDetails.remove()
+            val shouldFallback = code == 0 || isQuotaOrFallbackError(code, errBody)
+            if (creds.isPrimary && shouldFallback) {
+                primaryImageCooldownUntilMs = System.currentTimeMillis() + QUOTA_COOLDOWN_MS
+            }
+            lastError = msg
+            if (!hasNext || !shouldFallback) {
+                return Result.failure(IllegalStateException(lastError))
+            }
+        }
+        return Result.failure(IllegalStateException(lastError))
+    }
+
+    private val attemptErrorDetails = ThreadLocal<Triple<Int, String, String>?>()
+
+    private fun executeDirectImageGeneration(
+        creds: CloudflareCredentials,
+        prompt: String,
+        steps: Int,
+    ): Result<ByteArray> {
         var conn: HttpURLConnection? = null
         return try {
-            val endpoint = "https://api.cloudflare.com/client/v4/accounts/${accountId()}/ai/run/$IMAGE_MODEL"
+            val endpoint = "https://api.cloudflare.com/client/v4/accounts/${creds.accountId}/ai/run/$IMAGE_MODEL"
             val payload = JSONObject().apply {
                 put("prompt", prompt)
-                put("steps", steps.coerceIn(1, 8))
+                put("steps", steps.coerceIn(1, MAX_IMAGE_STEPS))
             }.toString()
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 doOutput = true
-                setRequestProperty("Authorization", "Bearer ${apiKey()}")
+                setRequestProperty("Authorization", "Bearer ${creds.apiKey}")
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "application/json, image/jpeg, image/png")
             }
             conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             if (code !in 200..299) {
-                return Result.failure(IllegalStateException(mapHttpError(code, isImageGen = true)))
+                val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val msg = mapHttpError(code, isImageGen = true)
+                attemptErrorDetails.set(Triple(code, errBody, msg))
+                return Result.failure(IllegalStateException(msg))
             }
             val contentType = conn.contentType.orEmpty().lowercase()
             if (contentType.startsWith("image/")) {
@@ -179,7 +283,9 @@ object WorkersAiClient {
                 val b64 = root.optJSONObject("result")?.optString("image", "").orEmpty()
                     .ifBlank { root.optString("image", "") }
                 if (b64.isBlank()) {
-                    Result.failure(IllegalStateException("Image generation returned an empty image."))
+                    val msg = "Image generation returned an empty image."
+                    attemptErrorDetails.set(Triple(0, "", msg))
+                    Result.failure(IllegalStateException(msg))
                 } else {
                     Result.success(Base64.decode(b64, Base64.DEFAULT))
                 }
@@ -187,7 +293,9 @@ object WorkersAiClient {
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
-            Result.failure(IllegalStateException("Could not generate the image right now. Please try again."))
+            val msg = "Could not generate the image right now. Please try again."
+            attemptErrorDetails.set(Triple(0, "", msg))
+            Result.failure(IllegalStateException(msg))
         } finally {
             conn?.disconnect()
         }
@@ -249,7 +357,7 @@ object WorkersAiClient {
                             put("role", "system")
                             put(
                                 "content",
-                                "You are VerdeAI (verde-1.2), built by the VerdeChat team (AI trained by sub_terra). Analyze images accurately and concisely in clean Markdown."
+                                "VerdeAI (verde-1.3, by VerdeChat / sub_terra). Describe clearly and concisely."
                             )
                         })
                         put(JSONObject().apply {
@@ -259,7 +367,7 @@ object WorkersAiClient {
                     }
                 )
                 put("image", byteArrayJson)
-                put("max_tokens", 700)
+                put("max_tokens", MAX_VISION_TOKENS)
             }.toString()
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"

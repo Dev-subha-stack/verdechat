@@ -179,8 +179,8 @@ class VerdeAiViewModel(
                     MediaHelper.encodeUriToDataUrl(
                         context = appContext,
                         uri = imageUri,
-                        maxBase64Len = 420_000,
-                        maxDimPx = 1280,
+                        maxBase64Len = 280_000,
+                        maxDimPx = 1024,
                     )
                 } else null
                 if (imageUri != null && visionDataUrl == null) {
@@ -216,27 +216,14 @@ class VerdeAiViewModel(
                 }
                 messagesCollection.document(userMsgId).set(msgMap).await()
 
-                // When a photo is attached and Workers AI is configured, try Workers AI vision first
-                val result = if (!visionDataUrl.isNullOrBlank() && WorkersAiClient.isConfigured()) {
-                    val workersRes = WorkersAiClient.analyzeImage(visionDataUrl, promptForStorage)
-                    if (workersRes.isSuccess) {
-                        workersRes.onSuccess { partial -> _streamingReply.value = partial }
-                    } else if (VerdeAiClient.isConfigured()) {
-                        VerdeAiClient.streamChatCompletion(
-                            history = historySnapshot,
-                            model = model,
-                            mode = mode,
-                            personalMemories = _personalMemories.value,
-                            attachedImageDataUrl = visionDataUrl,
-                            onDelta = { partial ->
-                                _streamingReply.value = VerdeAiClient.stripFollowUpsFooterForDisplay(partial)
-                            },
-                        )
-                    } else {
-                        workersRes
-                    }
+                // Prefer streaming vision first to conserve Cloudflare Workers AI Neurons;
+                // fall back to Workers AI vision (compact thumbnail) only if unavailable.
+                val result = if (!visionDataUrl.isNullOrBlank() && !VerdeAiClient.isConfigured() && WorkersAiClient.isConfigured()) {
+                    val compactForWorkers = thumbDataUrl ?: visionDataUrl
+                    WorkersAiClient.analyzeImage(compactForWorkers, promptForStorage)
+                        .onSuccess { partial -> _streamingReply.value = partial }
                 } else {
-                    VerdeAiClient.streamChatCompletion(
+                    val primary = VerdeAiClient.streamChatCompletion(
                         history = historySnapshot,
                         model = model,
                         mode = mode,
@@ -246,6 +233,13 @@ class VerdeAiViewModel(
                             _streamingReply.value = VerdeAiClient.stripFollowUpsFooterForDisplay(partial)
                         },
                     )
+                    if (primary.isFailure && !visionDataUrl.isNullOrBlank() && WorkersAiClient.isConfigured()) {
+                        val compactForWorkers = thumbDataUrl ?: visionDataUrl
+                        WorkersAiClient.analyzeImage(compactForWorkers, promptForStorage)
+                            .onSuccess { partial -> _streamingReply.value = partial }
+                    } else {
+                        primary
+                    }
                 }
 
                 result
@@ -283,8 +277,14 @@ class VerdeAiViewModel(
     }
 
     fun generateImage(rawPrompt: String, onLimitReached: () -> Unit = {}) {
-        val cleanPrompt = rawPrompt.trim().take(1_000)
+        val cleanPrompt = rawPrompt.trim().replace(Regex("\\s+"), " ").take(WorkersAiClient.MAX_IMAGE_PROMPT_CHARS)
         if (cleanPrompt.isEmpty() || _isGenerating.value) return
+        val now = System.currentTimeMillis()
+        val dedupeKey = "img_${cleanPrompt.lowercase()}"
+        if (dedupeKey == lastSentKey && (now - lastSentAtMs) < SEND_DEBOUNCE_MS) return
+        lastSentKey = dedupeKey
+        lastSentAtMs = now
+
         if (!isAdmin && dailyImageCount.value >= VerdeAiWatermark.DAILY_IMAGE_LIMIT) {
             _errorMessage.value = "You've reached your daily limit of 3 generated images. Resets at midnight UTC."
             onLimitReached()
@@ -301,12 +301,26 @@ class VerdeAiViewModel(
         _followUpSuggestions.value = emptyList()
         lastSubmittedImageGenPrompt = cleanPrompt
 
-        val now = System.currentTimeMillis()
         val userMsgId = "u_img_${now}_${UUID.randomUUID().toString().take(6)}"
         val aiMsgId = "a_img_${now}_${UUID.randomUUID().toString().take(6)}"
 
         activeJob = viewModelScope.launch {
             try {
+                // Pre-check quota in Firestore BEFORE calling Workers AI so exhausted users burn 0 Neurons
+                val dateKey = currentUtcDateKey()
+                val usageRef = usageCollection.document(dateKey)
+                if (!isAdmin) {
+                    val existingCount = runCatching {
+                        val snap = usageRef.get().await()
+                        if (snap.exists()) (snap.getLong("imageGenCount") ?: 0L).toInt() else 0
+                    }.getOrDefault(dailyImageCount.value)
+                    if (existingCount >= VerdeAiWatermark.DAILY_IMAGE_LIMIT) {
+                        _errorMessage.value = "Daily limit reached (3 images per day). Resets at midnight UTC."
+                        onLimitReached()
+                        return@launch
+                    }
+                }
+
                 // Save user prompt message first
                 messagesCollection.document(userMsgId).set(
                     mapOf(
@@ -330,8 +344,6 @@ class VerdeAiViewModel(
                 }
 
                 // Enforce & record daily image quota atomically in Firestore (exempt for admin)
-                val dateKey = currentUtcDateKey()
-                val usageRef = usageCollection.document(dateKey)
                 db.runTransaction { txn ->
                     val snap = txn.get(usageRef)
                     val current = if (snap.exists()) (snap.getLong("imageGenCount") ?: 0L).toInt() else 0
@@ -361,6 +373,7 @@ class VerdeAiViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
+                lastSentKey = null
                 _errorMessage.value = e.localizedMessage ?: "Could not generate image right now."
             } finally {
                 _streamingReply.value = null
@@ -396,6 +409,7 @@ class VerdeAiViewModel(
     fun retryLast() {
         lastSubmittedImageGenPrompt?.let { imgPrompt ->
             if (!_isGenerating.value) {
+                lastSentKey = null
                 generateImage(imgPrompt)
             }
             return

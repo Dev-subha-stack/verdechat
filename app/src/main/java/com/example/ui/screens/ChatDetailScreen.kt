@@ -2163,7 +2163,7 @@ fun ChatDetailScreen(
                             }
                         }
 
-                        // Smart Reply chips (on-demand VerdeAI verde-1.2) above composer
+                        // Smart Reply chips (on-demand VerdeAI verde-1.3) above composer
                         val canOfferSmartReplies = !isRequestRestricted &&
                             !isRecording &&
                             inputText.isBlank() &&
