@@ -170,28 +170,28 @@ private fun buildLightVerdeColors(palette: AccentThemePalette) = VerdeChatColors
 
 private fun buildDarkVerdeColors(palette: AccentThemePalette) = VerdeChatColors(
     isDark = true,
-    accent = palette.primary,
+    accent = if (palette == AccentThemePalette.EMERALD) BrandGreen else palette.primary,
     brandGreen = BrandGreen,
     linkBlue = LinkBlue,
-    chatBackground = DarkChatWallpaperBg,           // #0B141A
-    outgoingBubble = palette.darkOutgoingBubble,    // #005C4B (Emerald)
-    incomingBubble = DarkIncomingBubble,            // #202C33
-    textPrimary = DarkTextPrimary,                  // #E9EDEF
-    textSecondary = DarkTextSecondary,              // #8696A0
-    divider = DarkDivider,                          // #222D34
-    inputBarContainer = DarkSurfaceVariant,         // #202C33
-    composerBackground = DarkInputBarBg,            // #2A3942
-    chipSelectedBg = if (palette == AccentThemePalette.EMERALD) Color(0xFF103529) else palette.darkOutgoingBubble,
+    chatBackground = DarkChatWallpaperBg,           // #0B1014
+    outgoingBubble = palette.darkOutgoingBubble,    // #144D37 (Emerald)
+    incomingBubble = DarkIncomingBubble,            // #1F272A
+    textPrimary = DarkTextPrimary,                  // #F7F8FA
+    textSecondary = DarkTextSecondary,              // #8D9599
+    divider = DarkDivider,                          // #1C2327
+    inputBarContainer = DarkBackground,             // #0B1014 seamless behind floating pill
+    composerBackground = DarkInputBarBg,            // #20272B
+    chipSelectedBg = if (palette == AccentThemePalette.EMERALD) Color(0xFF103629) else palette.darkOutgoingBubble,
     chipSelectedText = if (palette == AccentThemePalette.EMERALD) Color(0xFFD9FDD3) else Color.White,
-    chipUnselectedBg = DarkSurfaceVariant,          // #202C33
-    quotedBar = palette.primary,
+    chipUnselectedBg = Color.Transparent,           // Bordered pill on #0B1014 matching WhatsApp
+    quotedBar = if (palette == AccentThemePalette.EMERALD) BrandGreen else palette.primary,
     quotedBg = Color(0x28000000),
-    datePillBg = Color(0xFF182229),
-    topBarContainer = DarkBackground,               // #0B141A (modern WhatsApp)
-    topBarContent = DarkTextPrimary,                // #E9EDEF
-    topBarSecondaryContent = DarkTextSecondary,     // #8696A0
-    navBarContainer = DarkBackground,               // #0B141A
-    navIndicatorBg = if (palette == AccentThemePalette.EMERALD) Color(0xFF103529) else palette.darkOutgoingBubble,
+    datePillBg = Color(0xFF181F23),
+    topBarContainer = DarkBackground,               // #0B1014
+    topBarContent = DarkTextPrimary,                // #F7F8FA
+    topBarSecondaryContent = DarkTextSecondary,     // #8D9599
+    navBarContainer = DarkBackground,               // #0B1014
+    navIndicatorBg = if (palette == AccentThemePalette.EMERALD) Color(0xFF103629) else palette.darkOutgoingBubble,
     navIndicatorIcon = if (palette == AccentThemePalette.EMERALD) Color(0xFFD9FDD3) else Color.White,
 )
 
@@ -217,20 +217,20 @@ private fun buildLightColorScheme(palette: AccentThemePalette) = lightColorSchem
 )
 
 private fun buildDarkColorScheme(palette: AccentThemePalette) = darkColorScheme(
-    primary = palette.primary,
-    onPrimary = Color.White,
+    primary = if (palette == AccentThemePalette.EMERALD) BrandGreen else palette.primary,
+    onPrimary = Color(0xFF0B1014),
     primaryContainer = palette.darkOutgoingBubble,
     onPrimaryContainer = DarkTextPrimary,
     secondary = BrandGreen,
-    onSecondary = Color(0xFF0B141A),
+    onSecondary = Color(0xFF0B1014),
     secondaryContainer = palette.darkOutgoingBubble,
     onSecondaryContainer = DarkTextPrimary,
-    background = DarkBackground,                    // #0B141A (modern WhatsApp seamless dark)
-    onBackground = DarkTextPrimary,                 // #E9EDEF
-    surface = DarkBackground,                       // #0B141A
-    onSurface = DarkTextPrimary,                    // #E9EDEF
-    surfaceVariant = DarkSurfaceVariant,            // #202C33
-    onSurfaceVariant = DarkTextSecondary,           // #8696A0
+    background = DarkBackground,                    // #0B1014
+    onBackground = DarkTextPrimary,                 // #F7F8FA
+    surface = DarkBackground,                       // #0B1014
+    onSurface = DarkTextPrimary,                    // #F7F8FA
+    surfaceVariant = DarkSurfaceVariant,            // #20272B
+    onSurfaceVariant = DarkTextSecondary,           // #8D9599
     outline = DarkDivider,
     error = MissedCallRed,
 )

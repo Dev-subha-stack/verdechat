@@ -1707,6 +1707,13 @@ class MessagingViewModel(
         }
     }
 
+    fun toggleStatusLike(status: StatusUpdate, liked: Boolean) {
+        viewModelScope.launch {
+            repository.toggleStatusLike(status, liked)
+                .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not update like") }
+        }
+    }
+
     fun deleteStatus(statusId: String) {
         viewModelScope.launch {
             repository.deleteStatus(statusId)

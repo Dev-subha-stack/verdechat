@@ -386,6 +386,7 @@ data class StatusUpdate(
     val viewedBy: List<String> = emptyList(),
     val viewerTimestamps: Map<String, Long> = emptyMap(),
     val reactions: Map<String, String> = emptyMap(),
+    val likedBy: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )

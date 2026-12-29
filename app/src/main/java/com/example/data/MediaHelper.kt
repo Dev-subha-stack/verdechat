@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -30,6 +31,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -1746,29 +1749,155 @@ object MediaHelper {
         }
     }
 
+    private const val PICKED_GALLERY_PREFS = "verde_picked_gallery"
+    private const val KEY_PICKED_GALLERY_ITEMS = "items"
+    private const val MAX_PICKED_GALLERY_ITEMS = 60
+
     data class LocalRecentMediaItem(
-        val file: File,
+        val file: File? = null,
         val uri: Uri,
         val isVideo: Boolean,
         val modifiedAtMs: Long,
         val durationSec: Long? = null,
+        val id: String = file?.absolutePath ?: uri.toString(),
     )
 
     /**
-     * Lists recent photos & videos stored inside app-owned directories
-     * (captured photos/videos + previously saved chat media). Requires ZERO storage permissions.
+     * Remembers device photos & videos selected through the zero-permission Android Photo Picker
+     * so they remain browsable in VerdeChat's inline Recents grids for statuses and chats.
+     * Attempts takePersistableUriPermission when supported by the system picker.
+     */
+    fun recordPickedGalleryUris(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val appCtx = context.applicationContext
+        val resolver = appCtx.contentResolver
+        val prefs = appCtx.getSharedPreferences(PICKED_GALLERY_PREFS, Context.MODE_PRIVATE)
+        val existingArr = runCatching {
+            JSONArray(prefs.getString(KEY_PICKED_GALLERY_ITEMS, "[]") ?: "[]")
+        }.getOrElse { JSONArray() }
+
+        val entries = mutableListOf<JSONObject>()
+        val seen = mutableSetOf<String>()
+        val now = System.currentTimeMillis()
+
+        uris.forEach { uri ->
+            val key = uri.toString()
+            if (key.isBlank() || !seen.add(key)) return@forEach
+            runCatching {
+                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val mime = runCatching { resolver.getType(uri) }.getOrNull().orEmpty().lowercase(Locale.US)
+            val isVid = mime.startsWith("video/")
+            val durSec = if (isVid) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(appCtx, uri)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()?.let { (it / 1000L).coerceAtLeast(1L) }
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    try { retriever.release() } catch (_: Exception) {}
+                }
+            } else null
+            entries.add(
+                JSONObject().apply {
+                    put("uri", key)
+                    put("isVideo", isVid)
+                    put("addedAtMs", now)
+                    if (durSec != null) put("durationSec", durSec)
+                }
+            )
+        }
+
+        for (i in 0 until existingArr.length()) {
+            val obj = existingArr.optJSONObject(i) ?: continue
+            val key = obj.optString("uri")
+            if (key.isNotBlank() && seen.add(key)) {
+                entries.add(obj)
+            }
+        }
+
+        val finalArr = JSONArray()
+        entries.take(MAX_PICKED_GALLERY_ITEMS).forEach { finalArr.put(it) }
+        prefs.edit().putString(KEY_PICKED_GALLERY_ITEMS, finalArr.toString()).apply()
+    }
+
+    fun recordPickedGalleryUri(context: Context, uri: Uri) {
+        recordPickedGalleryUris(context, listOf(uri))
+    }
+
+    /**
+     * Lists recent photos & videos from both:
+     * 1. Device media previously chosen via the zero-permission Android Photo Picker (if still readable), and
+     * 2. App-owned directories (captured photos/videos + saved chat media).
+     * Requires ZERO broad storage permissions.
      */
     suspend fun listAppRecentMedia(
         context: Context,
         filter: String = "RECENTS",
         maxItems: Int = 40,
     ): List<LocalRecentMediaItem> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val resolver = appCtx.contentResolver
+        val result = mutableListOf<LocalRecentMediaItem>()
+        val seenUris = mutableSetOf<String>()
+
+        // 1. Load persisted device Photo Picker media (pruning any revoked/deleted URIs)
+        val prefs = appCtx.getSharedPreferences(PICKED_GALLERY_PREFS, Context.MODE_PRIVATE)
+        val rawArr = runCatching {
+            JSONArray(prefs.getString(KEY_PICKED_GALLERY_ITEMS, "[]") ?: "[]")
+        }.getOrElse { JSONArray() }
+        val keptArr = JSONArray()
+        var pruned = false
+        for (i in 0 until rawArr.length()) {
+            val obj = rawArr.optJSONObject(i) ?: continue
+            val uriStr = obj.optString("uri")
+            if (uriStr.isBlank()) {
+                pruned = true
+                continue
+            }
+            val uri = Uri.parse(uriStr)
+            val readable = runCatching {
+                resolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+            }.getOrDefault(false)
+            if (!readable) {
+                pruned = true
+                continue
+            }
+            keptArr.put(obj)
+            val isVid = obj.optBoolean("isVideo", false)
+            val matches = when (filter) {
+                "PHOTOS" -> !isVid
+                "VIDEOS" -> isVid
+                else -> true
+            }
+            if (matches && seenUris.add(uriStr)) {
+                val addedMs = obj.optLong("addedAtMs", 0L)
+                val dur = if (obj.has("durationSec")) obj.optLong("durationSec").takeIf { it > 0L } else null
+                result.add(
+                    LocalRecentMediaItem(
+                        file = null,
+                        uri = uri,
+                        isVideo = isVid,
+                        modifiedAtMs = addedMs,
+                        durationSec = dur,
+                        id = uriStr,
+                    )
+                )
+            }
+        }
+        if (pruned) {
+            prefs.edit().putString(KEY_PICKED_GALLERY_ITEMS, keptArr.toString()).apply()
+        }
+
+        // 2. Load app-owned media directories
         val imageExts = setOf("jpg", "jpeg", "png", "webp")
         val videoExts = setOf("mp4", "mov", "mkv", "webm", "3gp")
         val dirs = listOf(
-            File(context.cacheDir, "camera_photos"),
-            File(context.cacheDir, "camera_videos"),
-            File(context.filesDir, "downloaded_media"),
+            File(appCtx.cacheDir, "camera_photos"),
+            File(appCtx.cacheDir, "camera_videos"),
+            File(appCtx.filesDir, "downloaded_media"),
         )
         val candidates = mutableListOf<File>()
         dirs.forEach { dir ->
@@ -1791,33 +1920,42 @@ object MediaHelper {
         candidates
             .sortedByDescending { it.lastModified() }
             .take(maxItems)
-            .map { file ->
+            .forEach { file ->
                 val isVid = file.extension.lowercase(Locale.US) in videoExts
                 val uri = try {
-                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    FileProvider.getUriForFile(appCtx, "${appCtx.packageName}.fileprovider", file)
                 } catch (_: Exception) {
                     Uri.fromFile(file)
                 }
-                val durSec = if (isVid) {
-                    val retriever = MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(file.absolutePath)
-                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                            ?.toLongOrNull()?.let { (it / 1000L).coerceAtLeast(1L) }
-                    } catch (_: Exception) {
-                        null
-                    } finally {
-                        try { retriever.release() } catch (_: Exception) {}
-                    }
-                } else null
-                LocalRecentMediaItem(
-                    file = file,
-                    uri = uri,
-                    isVideo = isVid,
-                    modifiedAtMs = file.lastModified(),
-                    durationSec = durSec,
-                )
+                if (seenUris.add(uri.toString())) {
+                    val durSec = if (isVid) {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(file.absolutePath)
+                            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                ?.toLongOrNull()?.let { (it / 1000L).coerceAtLeast(1L) }
+                        } catch (_: Exception) {
+                            null
+                        } finally {
+                            try { retriever.release() } catch (_: Exception) {}
+                        }
+                    } else null
+                    result.add(
+                        LocalRecentMediaItem(
+                            file = file,
+                            uri = uri,
+                            isVideo = isVid,
+                            modifiedAtMs = file.lastModified(),
+                            durationSec = durSec,
+                            id = file.absolutePath,
+                        )
+                    )
+                }
             }
+
+        result
+            .sortedByDescending { it.modifiedAtMs }
+            .take(maxItems)
     }
 
     suspend fun getLocalCacheStats(context: Context): LocalMediaCacheStats = withContext(Dispatchers.IO) {

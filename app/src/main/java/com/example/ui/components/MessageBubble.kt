@@ -444,7 +444,7 @@ fun WhatsAppMessageBubble(
                 modifier = Modifier.padding(horizontal = 10.dp),
             ) {
                 val myEmoji = message.reactions[currentUserId]
-                val pillColor = if (verde.isDark) Color(0xFF1F2C34) else MaterialTheme.colorScheme.surface
+                val pillColor = if (verde.isDark) Color(0xFF1D2429) else MaterialTheme.colorScheme.surface
                 val pillBorder = if (verde.isDark) {
                     BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f))
                 } else {
@@ -1852,7 +1852,7 @@ private fun InlineForwardButton(
             .testTag("inline_forward_button_$messageId"),
     ) {
         Surface(
-            color = if (verde.isDark) Color(0xFF1F2C34).copy(alpha = 0.94f) else Color.Black.copy(alpha = 0.36f),
+            color = if (verde.isDark) Color(0xFF1D2429).copy(alpha = 0.94f) else Color.Black.copy(alpha = 0.36f),
             shape = CircleShape,
             modifier = Modifier.size(32.dp),
         ) {

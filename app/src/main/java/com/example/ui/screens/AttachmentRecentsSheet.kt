@@ -128,9 +128,9 @@ fun AttachmentRecentsSheet(
     val verde = LocalVerdeColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
 
-    val sheetBg = if (verde.isDark) Color(0xFF111B21) else Color.White
-    val tileSurface = if (verde.isDark) Color(0xFF1B262D) else Color(0xFFF3F5F7)
-    val tileBorder = if (verde.isDark) Color(0xFF28363F) else Color(0xFFE2E8F0)
+    val sheetBg = if (verde.isDark) Color(0xFF13191D) else Color.White
+    val tileSurface = if (verde.isDark) Color(0xFF1B2226) else Color(0xFFF3F5F7)
+    val tileBorder = if (verde.isDark) Color(0xFF2B3439) else Color(0xFFE2E8F0)
 
     var filter by remember { mutableStateOf("RECENTS") }
     var filterMenuOpen by remember { mutableStateOf(false) }
@@ -513,7 +513,7 @@ fun AttachmentRecentsSheet(
                         }
                     }
 
-                    items(recentItems, key = { it.file.absolutePath }) { item ->
+                    items(recentItems, key = { it.id }) { item ->
                         val selIndex = selectedUris.indexOf(item.uri)
                         val isSelected = selIndex >= 0
                         RecentsMediaGridCell(
@@ -734,9 +734,9 @@ private fun RecentsMediaGridCell(
     onToggleSelect: () -> Unit,
 ) {
     val context = LocalContext.current
-    var videoThumb by remember(item.file.absolutePath, item.isVideo) { mutableStateOf<Bitmap?>(null) }
+    var videoThumb by remember(item.id, item.isVideo) { mutableStateOf<Bitmap?>(null) }
     if (item.isVideo) {
-        LaunchedEffect(item.file.absolutePath) {
+        LaunchedEffect(item.id) {
             videoThumb = MediaHelper.extractVideoThumbnailFromUri(context, item.uri)
         }
     }
@@ -744,7 +744,7 @@ private fun RecentsMediaGridCell(
     Box(
         modifier = Modifier
             .aspectRatio(1f)
-            .background(Color(0xFF111B21))
+            .background(Color(0xFF13191D))
             .clickable(onClick = onTap)
             .then(
                 if (selectionNumber != null) {
@@ -790,7 +790,7 @@ private fun RecentsMediaGridCell(
             }
         } else {
             AsyncImage(
-                model = item.file,
+                model = item.uri,
                 contentDescription = "Recent photo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -817,7 +817,7 @@ private fun RecentsMediaGridCell(
                 if (selectionNumber != null) {
                     Text(
                         text = selectionNumber.toString(),
-                        color = Color(0xFF0B141A),
+                        color = Color(0xFF0B1014),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                     )

@@ -2,9 +2,12 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -330,6 +334,7 @@ fun PublishUpdateDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VerdeAiKnowledgeDialog(
     initialKnowledge: String,
@@ -340,10 +345,32 @@ fun VerdeAiKnowledgeDialog(
     val verde = LocalVerdeColors.current
     var draft by remember(initialKnowledge) { mutableStateOf(initialKnowledge) }
     val maxChars = com.example.data.VerdeAiClient.MAX_KNOWLEDGE_CHARS
+    val bulletCount = remember(draft) {
+        draft.lines().count { line ->
+            val t = line.trim()
+            t.startsWith("- ") || t.startsWith("• ")
+        }
+    }
+    val templates = remember {
+        listOf(
+            "Release" to "\n## Latest Release\n- Version: \n- Highlights: ",
+            "FAQ" to "\n## FAQ\n- Q: \n- A: ",
+            "Rules" to "\n## Guidelines\n- Always mention: ",
+            "Contact" to "\n## Support\n- Reach out at: ",
+        )
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
-        title = { Text("Update VerdeAI knowledge", fontWeight = FontWeight.Bold) },
+        containerColor = if (verde.isDark) Color(0xFF13191D) else MaterialTheme.colorScheme.surface,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.AutoAwesome,
+                contentDescription = "VerdeAI knowledge",
+                tint = verde.brandGreen,
+            )
+        },
+        title = { Text("Train VerdeAI knowledge", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -352,21 +379,68 @@ fun VerdeAiKnowledgeDialog(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Text(
-                    text = "Add new features, announcements, FAQs, or rules here. VerdeAI reads these live—no app update required. (Founder Subhajit Roy & core app facts are already built in.)",
+                    text = "Publish structured facts live—no new app release needed. Founder Subhajit Roy and core app facts are built in.",
                     style = MaterialTheme.typography.bodySmall,
                     color = verde.textSecondary,
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    templates.forEach { (label, snippet) ->
+                        Surface(
+                            color = verde.composerBackground,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(0.75.dp, verde.divider),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(enabled = !isSaving) {
+                                    val next = (draft.trimEnd() + if (draft.isBlank()) snippet.trimStart() else "\n" + snippet.trimStart())
+                                    draft = next.take(maxChars)
+                                }
+                                .testTag("ai_knowledge_template_${label.lowercase()}"),
+                        ) {
+                            Text(
+                                text = "+ $label",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = verde.brandGreen,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                    if (draft.isNotBlank()) {
+                        Surface(
+                            color = verde.composerBackground,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(enabled = !isSaving) { draft = "" }
+                                .testTag("ai_knowledge_clear_button"),
+                        ) {
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it.take(maxChars) },
-                    label = { Text("Live knowledge & facts") },
+                    label = { Text("Structured knowledge & facts") },
                     placeholder = {
-                        Text("Example:\n- New version 1.1 adds ...\n- Support contact: ...")
+                        Text("## Latest Release\n- v1.1 adds ...\n\n## Support\n- Email: ...")
                     },
                     minLines = 6,
                     maxLines = 12,
                     supportingText = {
-                        Text("${draft.length} / $maxChars characters")
+                        Text("${draft.length} / $maxChars chars • $bulletCount bullet facts")
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -378,12 +452,16 @@ fun VerdeAiKnowledgeDialog(
             Button(
                 enabled = !isSaving,
                 onClick = { onSave(draft.trim()) },
-                colors = ButtonDefaults.buttonColors(containerColor = verde.accent),
+                colors = ButtonDefaults.buttonColors(containerColor = verde.brandGreen),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("ai_knowledge_save_button"),
             ) {
-                Text(if (isSaving) "Saving..." else "Save & sync", color = Color.White)
+                Text(
+                    text = if (isSaving) "Saving..." else "Save & sync",
+                    color = if (verde.isDark) Color(0xFF0B1014) else Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         },
         dismissButton = {

@@ -1,7 +1,13 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -13,6 +19,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -45,22 +52,32 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.Article
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -81,7 +98,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -93,6 +112,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.data.VerdeAiClient
 import com.example.data.VerdeAiMessage
 import com.example.data.VerdeAiMode
@@ -126,10 +146,14 @@ fun VerdeAiScreen(
     isGenerating: Boolean,
     followUpSuggestions: List<String>,
     errorMessage: String?,
+    personalMemories: List<String> = emptyList(),
     initialPrompt: String? = null,
     onConsumeInitialPrompt: () -> Unit = {},
     onSelectMode: (VerdeAiMode) -> Unit,
-    onSendPrompt: (String) -> Unit,
+    onSendPrompt: (String, Uri?) -> Unit,
+    onAddMemory: (String) -> Unit = {},
+    onRemoveMemory: (Int) -> Unit = {},
+    onClearMemories: () -> Unit = {},
     onStopGenerating: () -> Unit,
     onRetryLast: () -> Unit,
     onRegenerateLast: () -> Unit,
@@ -145,8 +169,19 @@ fun VerdeAiScreen(
     val isConfigured = remember { VerdeAiClient.isConfigured() }
 
     var inputText by remember { mutableStateOf("") }
+    var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showMemoryDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            com.example.data.MediaHelper.recordPickedGalleryUri(context, uri)
+            attachedImageUri = uri
+        }
+    }
 
     BackHandler {
         onBack()
@@ -158,7 +193,7 @@ fun VerdeAiScreen(
         if (seed.isNotEmpty() && seed != lastConsumedInitialPrompt) {
             lastConsumedInitialPrompt = seed
             onConsumeInitialPrompt()
-            onSendPrompt(seed)
+            onSendPrompt(seed, null)
         }
     }
 
@@ -228,6 +263,27 @@ fun VerdeAiScreen(
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = { showMemoryDialog = true },
+                            modifier = Modifier.testTag("verde_ai_memory_button"),
+                        ) {
+                            Box {
+                                Icon(
+                                    imageVector = Icons.Outlined.Psychology,
+                                    contentDescription = "Personal memory",
+                                    tint = if (personalMemories.isNotEmpty()) verde.brandGreen else verde.topBarContent,
+                                )
+                                if (personalMemories.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(verde.brandGreen),
+                                    )
+                                }
+                            }
+                        }
                         if (messages.isNotEmpty() || isGenerating) {
                             IconButton(
                                 onClick = { showClearConfirm = true },
@@ -377,7 +433,7 @@ fun VerdeAiScreen(
                             onPickSuggestion = { suggestion ->
                                 if (!isGenerating) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSendPrompt(suggestion.prompt)
+                                    onSendPrompt(suggestion.prompt, null)
                                 }
                             },
                         )
@@ -398,6 +454,7 @@ fun VerdeAiScreen(
                                     isUser = msg.isUser,
                                     isStreaming = false,
                                     showRegenerate = isLatestAssistant,
+                                    imageDataUrl = msg.imageDataUrl,
                                     onCopy = {
                                         clipboard.setText(AnnotatedString(msg.content))
                                         onNotice("Copied to clipboard")
@@ -423,6 +480,7 @@ fun VerdeAiScreen(
                                         isUser = false,
                                         isStreaming = true,
                                         showRegenerate = false,
+                                        imageDataUrl = null,
                                         onCopy = {},
                                         onCopyCode = { onNotice("Code copied") },
                                         onShare = {},
@@ -465,7 +523,7 @@ fun VerdeAiScreen(
                                                             .clip(RoundedCornerShape(16.dp))
                                                             .clickable(enabled = !isGenerating) {
                                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                onSendPrompt(prompt)
+                                                                onSendPrompt(prompt, null)
                                                             }
                                                             .testTag("verde_ai_follow_up_$idx"),
                                                     ) {
@@ -482,6 +540,67 @@ fun VerdeAiScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Attached photo preview strip above composer
+                AnimatedVisibility(visible = attachedImageUri != null) {
+                    val uri = attachedImageUri
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(verde.inputBarContainer)
+                            .padding(start = 14.dp, end = 14.dp, top = 8.dp),
+                    ) {
+                        Box(modifier = Modifier.size(62.dp)) {
+                            if (uri != null) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = "Attached photo preview",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(12.dp)),
+                                )
+                            }
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(2.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(22.dp)
+                                    .clickable { attachedImageUri = null }
+                                    .testTag("verde_ai_remove_photo_button"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Remove photo",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Photo attached",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = verde.textPrimary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "Ask about this photo or screenshot",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = verde.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -506,14 +625,19 @@ fun VerdeAiScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                         ) {
                             VerdeAiRing(size = 22.dp, strokeWidth = 2.6.dp, isThinking = isGenerating)
                             Spacer(Modifier.width(10.dp))
-                            Box(modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(vertical = 8.dp),
+                            ) {
                                 if (inputText.isEmpty()) {
                                     Text(
-                                        text = "Ask VerdeAI (${activeMode.label.lowercase()})...",
+                                        text = if (attachedImageUri != null) "Ask about this photo..."
+                                        else "Ask VerdeAI (${activeMode.label.lowercase()})...",
                                         color = verde.textSecondary,
                                         fontSize = 15.5.sp,
                                         maxLines = 1,
@@ -529,6 +653,23 @@ fun VerdeAiScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("verde_ai_input"),
+                                )
+                            }
+                            IconButton(
+                                enabled = !isGenerating,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier.testTag("verde_ai_attach_photo_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AddPhotoAlternate,
+                                    contentDescription = "Attach photo or screenshot",
+                                    tint = if (attachedImageUri != null) verde.brandGreen else verde.textSecondary,
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
                         }
@@ -558,9 +699,9 @@ fun VerdeAiScreen(
                             }
                         }
                     } else {
-                        val canSend = inputText.isNotBlank()
+                        val canSend = inputText.isNotBlank() || attachedImageUri != null
                         Surface(
-                            color = if (canSend) verde.accent else verde.accent.copy(alpha = 0.4f),
+                            color = if (canSend) verde.brandGreen else verde.brandGreen.copy(alpha = 0.35f),
                             shape = CircleShape,
                             modifier = Modifier
                                 .size(48.dp)
@@ -569,8 +710,10 @@ fun VerdeAiScreen(
                                 .clickable(enabled = canSend) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val prompt = inputText
+                                    val uri = attachedImageUri
                                     inputText = ""
-                                    onSendPrompt(prompt)
+                                    attachedImageUri = null
+                                    onSendPrompt(prompt, uri)
                                 }
                                 .testTag("verde_ai_send_button"),
                         ) {
@@ -578,7 +721,7 @@ fun VerdeAiScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.Send,
                                     contentDescription = "Send to VerdeAI",
-                                    tint = Color.White,
+                                    tint = if (verde.isDark) Color(0xFF0B1014) else Color.White,
                                 )
                             }
                         }
@@ -610,6 +753,172 @@ fun VerdeAiScreen(
             },
         )
     }
+
+    if (showMemoryDialog) {
+        VerdeAiPersonalMemoryDialog(
+            memories = personalMemories,
+            onDismiss = { showMemoryDialog = false },
+            onAdd = { fact ->
+                onAddMemory(fact)
+                onNotice("Saved to VerdeAI memory")
+            },
+            onRemove = { idx -> onRemoveMemory(idx) },
+            onClearAll = {
+                onClearMemories()
+                onNotice("Personal memory cleared")
+            },
+        )
+    }
+}
+
+@Composable
+private fun VerdeAiPersonalMemoryDialog(
+    memories: List<String>,
+    onDismiss: () -> Unit,
+    onAdd: (String) -> Unit,
+    onRemove: (Int) -> Unit,
+    onClearAll: () -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    var draft by remember { mutableStateOf("") }
+    val maxItem = VerdeAiClient.MAX_MEMORY_ITEM_CHARS
+    val maxTotal = VerdeAiClient.MAX_PERSONAL_MEMORIES
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = if (verde.isDark) Color(0xFF13191D) else MaterialTheme.colorScheme.surface,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Psychology,
+                    contentDescription = null,
+                    tint = verde.brandGreen,
+                )
+                Text("Personal memory", fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = "Facts saved here help VerdeAI personalize replies for you on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = verde.textSecondary,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it.take(maxItem) },
+                        placeholder = { Text("e.g. Reply briefly in Hinglish") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("verde_ai_memory_input"),
+                    )
+                    IconButton(
+                        enabled = draft.isNotBlank() && memories.size < maxTotal,
+                        onClick = {
+                            onAdd(draft.trim())
+                            draft = ""
+                        },
+                        modifier = Modifier.testTag("verde_ai_memory_add_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Save memory",
+                            tint = if (draft.isNotBlank() && memories.size < maxTotal) verde.brandGreen else verde.textSecondary,
+                        )
+                    }
+                }
+                Text(
+                    text = "${memories.size} / $maxTotal saved",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = verde.textSecondary,
+                )
+                if (memories.isEmpty()) {
+                    Surface(
+                        color = verde.composerBackground,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "No memories yet. Add your preferences, language, goals, or role.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = verde.textSecondary,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                } else {
+                    memories.forEachIndexed { idx, fact ->
+                        Surface(
+                            color = verde.composerBackground,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(0.5.dp, verde.divider),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                            ) {
+                                Text(
+                                    text = fact,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = verde.textPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { onRemove(idx) },
+                                    modifier = Modifier.testTag("verde_ai_memory_delete_$idx"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "Delete memory",
+                                        tint = verde.textSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = verde.brandGreen),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(
+                    text = "Done",
+                    color = if (verde.isDark) Color(0xFF0B1014) else Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+        dismissButton = if (memories.isNotEmpty()) {
+            {
+                TextButton(
+                    onClick = onClearAll,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Clear all", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        } else null,
+    )
 }
 
 @Composable
@@ -619,82 +928,81 @@ private fun VerdeAiWelcomeView(
     onPickSuggestion: (AiPromptSuggestion) -> Unit,
 ) {
     val verde = LocalVerdeColors.current
-    LazyColumn(
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        item(key = "welcome_hero") {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(vertical = 8.dp),
-            ) {
-                VerdeAiRing(size = 72.dp, strokeWidth = 6.5.dp, isThinking = false)
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = "Ask VerdeAI anything",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = verde.textPrimary,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "${activeMode.emoji} ${activeMode.label} mode • ${activeMode.tagline}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = verde.textSecondary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.widthIn(max = 320.dp),
-                )
-            }
+    val greeting = remember {
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        when (hour) {
+            in 5..11 -> "Good morning"
+            in 12..16 -> "Good afternoon"
+            else -> "Good evening"
         }
-
-        item(key = "welcome_suggestions") {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp),
-            ) {
-                VERDE_AI_SUGGESTIONS.chunked(2).forEach { rowItems ->
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.weight(0.55f))
+        Text(
+            text = greeting,
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Medium,
+            fontSize = 28.sp,
+            letterSpacing = (-0.4).sp,
+            color = verde.textPrimary,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "${activeMode.emoji} ${activeMode.label} • ${activeMode.tagline}",
+            style = MaterialTheme.typography.bodySmall,
+            color = verde.textSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 300.dp),
+        )
+        Spacer(Modifier.weight(1f))
+        // Stacked clean prompt rows matching WhatsApp Meta AI layout (video 00:10)
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp)
+                .padding(bottom = 4.dp),
+        ) {
+            VERDE_AI_SUGGESTIONS.take(3).forEach { item ->
+                Surface(
+                    color = if (verde.isDark) Color(0xFF161C20) else verde.composerBackground,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        width = 0.75.dp,
+                        color = if (verde.isDark) Color(0xFF262F34) else verde.divider,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = enabled) { onPickSuggestion(item) }
+                        .testTag("verde_ai_suggestion_${item.title.lowercase().replace(' ', '_')}"),
+                ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     ) {
-                        rowItems.forEach { item ->
-                            Surface(
-                                color = verde.composerBackground,
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(0.5.dp, verde.divider),
-                                tonalElevation = 1.dp,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 68.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable(enabled = enabled) { onPickSuggestion(item) }
-                                    .testTag("verde_ai_suggestion_${item.title.lowercase().replace(' ', '_')}"),
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                                ) {
-                                    Text(
-                                        text = "${item.emoji}  ${item.title}",
-                                        fontWeight = FontWeight.SemiBold,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = verde.textPrimary,
-                                    )
-                                    Text(
-                                        text = item.prompt,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = verde.textSecondary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
+                        Icon(
+                            imageVector = Icons.Outlined.Article,
+                            contentDescription = null,
+                            tint = verde.textSecondary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                        Text(
+                            text = item.prompt,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = verde.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -708,12 +1016,26 @@ private fun VerdeAiMessageBubble(
     isUser: Boolean,
     isStreaming: Boolean,
     showRegenerate: Boolean,
+    imageDataUrl: String? = null,
     onCopy: () -> Unit,
     onCopyCode: (String) -> Unit,
     onShare: () -> Unit,
     onRegenerate: () -> Unit,
 ) {
     val verde = LocalVerdeColors.current
+    val decodedImage = remember(imageDataUrl) {
+        if (imageDataUrl.isNullOrBlank()) null
+        else runCatching {
+            val base64 = imageDataUrl.substringAfter("base64,", "")
+            if (base64.isEmpty()) null
+            else {
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }
+        }.getOrNull()
+    }
+    val userBubbleColor = if (verde.isDark) Color(0xFF144D37) else verde.outgoingBubble
+    val userBubbleTextColor = if (verde.isDark) Color(0xFFF7F8FA) else verde.textPrimary
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
@@ -732,7 +1054,7 @@ private fun VerdeAiMessageBubble(
             modifier = Modifier.widthIn(max = 316.dp),
         ) {
             Surface(
-                color = if (isUser) verde.accent else verde.composerBackground,
+                color = if (isUser) userBubbleColor else if (verde.isDark) Color(0xFF1F272A) else verde.composerBackground,
                 shape = RoundedCornerShape(
                     topStart = if (isUser) 18.dp else 6.dp,
                     topEnd = if (isUser) 6.dp else 18.dp,
@@ -742,24 +1064,45 @@ private fun VerdeAiMessageBubble(
                 border = if (isUser) null else BorderStroke(0.5.dp, verde.divider),
                 tonalElevation = if (isUser) 0.dp else 1.dp,
             ) {
-                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    if (isStreaming && content.isBlank()) {
-                        ThinkingDots(color = verde.accent)
-                    } else if (isUser) {
-                        SelectionContainer {
-                            Text(
+                Column(
+                    modifier = Modifier.padding(
+                        start = if (decodedImage != null) 6.dp else 14.dp,
+                        end = if (decodedImage != null) 6.dp else 14.dp,
+                        top = if (decodedImage != null) 6.dp else 10.dp,
+                        bottom = 10.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (decodedImage != null) 6.dp else 0.dp),
+                ) {
+                    if (decodedImage != null) {
+                        Image(
+                            bitmap = decodedImage,
+                            contentDescription = "Attached photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                        )
+                    }
+                    Box(modifier = Modifier.padding(horizontal = if (decodedImage != null) 8.dp else 0.dp)) {
+                        if (isStreaming && content.isBlank()) {
+                            ThinkingDots(color = verde.accent)
+                        } else if (isUser) {
+                            SelectionContainer {
+                                Text(
+                                    text = content,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = userBubbleTextColor,
+                                )
+                            }
+                        } else {
+                            VerdeMarkdownContent(
                                 text = content,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White,
+                                textColor = verde.textPrimary,
+                                accentColor = verde.accent,
+                                onCopyCode = onCopyCode,
                             )
                         }
-                    } else {
-                        VerdeMarkdownContent(
-                            text = content,
-                            textColor = verde.textPrimary,
-                            accentColor = verde.accent,
-                            onCopyCode = onCopyCode,
-                        )
                     }
                 }
             }

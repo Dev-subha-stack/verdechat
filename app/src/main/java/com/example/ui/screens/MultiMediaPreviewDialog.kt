@@ -497,7 +497,7 @@ fun MultiMediaPreviewDialog(
                     if (drafts.size < 20) {
                         item(key = "add_more_media") {
                             Surface(
-                                color = Color(0xFF1F2C34).copy(alpha = 0.9f),
+                                color = Color(0xFF1D2429).copy(alpha = 0.9f),
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                                 modifier = Modifier
@@ -532,7 +532,7 @@ fun MultiMediaPreviewDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Surface(
-                        color = Color(0xFF1F2C34).copy(alpha = 0.94f),
+                        color = Color(0xFF1D2429).copy(alpha = 0.94f),
                         shape = RoundedCornerShape(26.dp),
                         border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier.weight(1f),
@@ -605,7 +605,7 @@ fun MultiMediaPreviewDialog(
                             ) {
                                 Text(
                                     text = drafts.size.toString(),
-                                    color = Color(0xFF0B141A),
+                                    color = Color(0xFF0B1014),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),

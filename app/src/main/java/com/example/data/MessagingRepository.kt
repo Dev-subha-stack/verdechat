@@ -1863,6 +1863,26 @@ class MessagingRepository(
         }
     }
 
+    suspend fun toggleStatusLike(status: StatusUpdate, liked: Boolean): Result<Unit> {
+        val path = "statuses/${status.id}"
+        return try {
+            val uid = requireUserId()
+            val op: FieldValue = if (liked) FieldValue.arrayUnion(uid) else FieldValue.arrayRemove(uid)
+            db.document(path).update(
+                mapOf(
+                    "likedBy" to op,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteStatus(statusId: String): Result<Unit> {
         val path = "statuses/$statusId"
         return try {

@@ -447,7 +447,7 @@ private fun AttachmentTile(
                     modifier = Modifier
                         .padding(top = 2.dp, end = 2.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (verde.isDark) Color(0xFF0B141A) else Color.White)
+                        .background(if (verde.isDark) Color(0xFF0B1014) else Color.White)
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 ) {
                     Text(

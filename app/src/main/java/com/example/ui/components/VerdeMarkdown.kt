@@ -394,7 +394,7 @@ private fun SyntaxHighlightedCodeBlock(
     }
 
     Surface(
-        color = if (verde.isDark) Color(0xFF0B141A) else Color(0xFF1A252C),
+        color = if (verde.isDark) Color(0xFF0B1014) else Color(0xFF1A252C),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.08f)),
         modifier = Modifier.fillMaxWidth(),

@@ -50,7 +50,12 @@ class WebRtcCallManager(
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    val eglBase: EglBase = EglBase.create()
+    private val eglBase: EglBase? = if (isVideoCall) {
+        runCatching { EglBase.create(null, EglBase.CONFIG_PLAIN) }
+            .getOrElse { runCatching { EglBase.create() }.getOrNull() }
+    } else {
+        null
+    }
 
     private var audioDeviceModule: JavaAudioDeviceModule? = null
     private var factory: PeerConnectionFactory? = null
@@ -202,13 +207,17 @@ class WebRtcCallManager(
         adm.setSpeakerMute(false)
         audioDeviceModule = adm
 
-        val encoderFactory = DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
-        val decoderFactory = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
-        factory = PeerConnectionFactory.builder()
+        val factoryBuilder = PeerConnectionFactory.builder()
             .setAudioDeviceModule(adm)
-            .setVideoEncoderFactory(encoderFactory)
-            .setVideoDecoderFactory(decoderFactory)
-            .createPeerConnectionFactory()
+        val egl = eglBase
+        if (isVideoCall && egl != null) {
+            val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
+            val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
+            factoryBuilder
+                .setVideoEncoderFactory(encoderFactory)
+                .setVideoDecoderFactory(decoderFactory)
+        }
+        factory = factoryBuilder.createPeerConnectionFactory()
     }
 
     private fun createPeerConnection() {
@@ -327,8 +336,9 @@ class WebRtcCallManager(
             postMain { onCameraWarning?.invoke("No camera available — continuing with audio") }
             return
         }
+        val egl = eglBase ?: return
         try {
-            val helper = SurfaceTextureHelper.create("VerdeCaptureThread", eglBase.eglBaseContext)
+            val helper = SurfaceTextureHelper.create("VerdeCaptureThread", egl.eglBaseContext)
             val vSource = pcFactory.createVideoSource(capturer.isScreencast)
             capturer.initialize(helper, appContext, vSource.capturerObserver)
             try {
@@ -370,20 +380,24 @@ class WebRtcCallManager(
 
     fun initLocalRenderer(renderer: SurfaceViewRenderer) {
         if (isReleased) return
+        val egl = eglBase ?: return
         if (localRenderer === renderer) return
         localRenderer?.let { old ->
             runCatching {
                 localVideoTrack?.removeSink(old)
+                old.clearImage()
                 old.release()
             }
         }
         localRenderer = renderer
         runCatching {
-            renderer.init(eglBase.eglBaseContext, null)
+            renderer.init(egl.eglBaseContext, null)
             renderer.setMirror(true)
             renderer.setZOrderMediaOverlay(true)
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-            renderer.setEnableHardwareScaler(true)
+            // Keep hardware scaler off so SurfaceView does not call setFixedSize(), avoiding
+            // BLASTBufferQueue active_size/buffer mismatches inside Compose AndroidView.
+            renderer.setEnableHardwareScaler(false)
             localVideoTrack?.addSink(renderer)
         }.onFailure { t ->
             Log.w(TAG, "Failed initializing local renderer", t)
@@ -396,16 +410,19 @@ class WebRtcCallManager(
         }
         runCatching {
             localVideoTrack?.removeSink(renderer)
+            renderer.clearImage()
             renderer.release()
         }
     }
 
     fun initRemoteRenderer(renderer: SurfaceViewRenderer) {
         if (isReleased) return
+        val egl = eglBase ?: return
         if (remoteRenderer === renderer) return
         remoteRenderer?.let { old ->
             runCatching {
                 remoteVideoTrack?.removeSink(old)
+                old.clearImage()
                 old.release()
             }
         }
@@ -413,7 +430,7 @@ class WebRtcCallManager(
         remoteFirstFrameRendered = false
         runCatching {
             renderer.init(
-                eglBase.eglBaseContext,
+                egl.eglBaseContext,
                 object : RendererCommon.RendererEvents {
                     override fun onFirstFrameRendered() {
                         if (!isReleased) {
@@ -437,7 +454,8 @@ class WebRtcCallManager(
             renderer.setMirror(false)
             renderer.setZOrderMediaOverlay(false)
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-            renderer.setEnableHardwareScaler(true)
+            // Keep hardware scaler off to avoid SurfaceHolder fixed-size race conditions with Compose.
+            renderer.setEnableHardwareScaler(false)
             remoteVideoTrack?.addSink(renderer)
         }.onFailure { t ->
             Log.w(TAG, "Failed initializing remote renderer", t)
@@ -452,6 +470,7 @@ class WebRtcCallManager(
         }
         runCatching {
             remoteVideoTrack?.removeSink(renderer)
+            renderer.clearImage()
             renderer.release()
         }
     }
@@ -667,6 +686,7 @@ class WebRtcCallManager(
         runCatching {
             localRenderer?.let { r ->
                 localVideoTrack?.removeSink(r)
+                r.clearImage()
                 r.release()
             }
             localRenderer = null
@@ -674,6 +694,7 @@ class WebRtcCallManager(
         runCatching {
             remoteRenderer?.let { r ->
                 remoteVideoTrack?.removeSink(r)
+                r.clearImage()
                 r.release()
             }
             remoteRenderer = null
@@ -699,7 +720,7 @@ class WebRtcCallManager(
         factory = null
         runCatching { audioDeviceModule?.release() }
         audioDeviceModule = null
-        runCatching { eglBase.release() }
+        runCatching { eglBase?.release() }
 
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

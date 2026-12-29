@@ -165,7 +165,7 @@ fun WallpaperPatternCanvas(
             Color(0xFFF1F3FA) to Color(0xFF5D76A8).copy(alpha = 0.22f)
         }
         else -> if (isDark) {
-            Color(0xFF0B141A) to Color.White.copy(alpha = 0.08f)
+            Color(0xFF0B1014) to Color.White.copy(alpha = 0.08f)
         } else {
             Color(0xFFECE5DD) to Color(0xFF8C7E6A).copy(alpha = 0.16f)
         }

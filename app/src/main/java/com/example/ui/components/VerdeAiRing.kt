@@ -7,16 +7,19 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -31,7 +34,9 @@ private val VerdeRingColors = listOf(
 )
 
 /**
- * Signature rotating sweep-gradient ring representing VerdeAI (Meta AI-inspired).
+ * Signature sweep-gradient ring representing VerdeAI.
+ * Draws statically with cached brushes when idle to avoid constant GPU/CPU wakeups on low-end devices,
+ * and animates smoothly via GPU rotation only when [isThinking] is true.
  */
 @Composable
 fun VerdeAiRing(
@@ -40,59 +45,103 @@ fun VerdeAiRing(
     isThinking: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    if (!isThinking) {
+        Spacer(
+            modifier = modifier
+                .size(size)
+                .drawWithCache {
+                    val strokePx = strokeWidth.toPx()
+                    val radius = (this.size.minDimension - strokePx) / 2f
+                    val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                    val glowBrush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF00E676).copy(alpha = 0.16f),
+                            Color(0xFF00B8D4).copy(alpha = 0.06f),
+                            Color.Transparent,
+                        ),
+                        center = center,
+                        radius = radius + strokePx,
+                    )
+                    val ringBrush = Brush.sweepGradient(
+                        colors = VerdeRingColors,
+                        center = center,
+                    )
+                    val strokeStyle = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    onDrawBehind {
+                        drawCircle(
+                            brush = glowBrush,
+                            radius = radius + strokePx * 0.8f,
+                            center = center,
+                        )
+                        drawCircle(
+                            brush = ringBrush,
+                            radius = radius,
+                            center = center,
+                            style = strokeStyle,
+                        )
+                    }
+                },
+        )
+        return
+    }
+
     val infiniteTransition = rememberInfiniteTransition(label = "verdeAiRing")
     val angle by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (isThinking) 1200 else 5500,
-                easing = LinearEasing,
-            ),
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "ringAngle",
     )
     val glowPulse by infiniteTransition.animateFloat(
-        initialValue = if (isThinking) 0.25f else 0.12f,
-        targetValue = if (isThinking) 0.55f else 0.22f,
+        initialValue = 0.25f,
+        targetValue = 0.55f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isThinking) 700 else 2200),
+            animation = tween(durationMillis = 700),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "ringGlow",
     )
 
-    Canvas(modifier = modifier.size(size)) {
-        val strokePx = strokeWidth.toPx()
-        val radius = (this.size.minDimension - strokePx) / 2f
-        val center = Offset(this.size.width / 2f, this.size.height / 2f)
-
-        // Subtle ambient inner glow
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    Color(0xFF00E676).copy(alpha = glowPulse),
-                    Color(0xFF00B8D4).copy(alpha = glowPulse * 0.4f),
-                    Color.Transparent,
-                ),
-                center = center,
-                radius = radius + strokePx,
-            ),
-            radius = radius + strokePx * 0.8f,
-            center = center,
-        )
-
-        rotate(degrees = angle, pivot = center) {
-            drawCircle(
-                brush = Brush.sweepGradient(
+    Spacer(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val strokePx = strokeWidth.toPx()
+                val radius = (this.size.minDimension - strokePx) / 2f
+                val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                val ringBrush = Brush.sweepGradient(
                     colors = VerdeRingColors,
                     center = center,
-                ),
-                radius = radius,
-                center = center,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-            )
-        }
-    }
+                )
+                val glowBrush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF00E676),
+                        Color(0xFF00B8D4).copy(alpha = 0.4f),
+                        Color.Transparent,
+                    ),
+                    center = center,
+                    radius = radius + strokePx,
+                )
+                val strokeStyle = Stroke(width = strokePx, cap = StrokeCap.Round)
+                onDrawBehind {
+                    drawCircle(
+                        brush = glowBrush,
+                        radius = radius + strokePx * 0.8f,
+                        center = center,
+                        alpha = glowPulse,
+                    )
+                    rotate(degrees = angle, pivot = center) {
+                        drawCircle(
+                            brush = ringBrush,
+                            radius = radius,
+                            center = center,
+                            style = strokeStyle,
+                        )
+                    }
+                }
+            },
+    )
 }

@@ -41,6 +41,8 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.Canvas
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Fingerprint
@@ -54,8 +56,10 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -93,14 +97,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.BuildConfig
 import com.example.data.ChatMessage
 import com.example.data.FeedbackCategory
@@ -190,7 +201,20 @@ fun SettingsScreen(
     var showLastSeenDialog by remember { mutableStateOf(false) }
     var showBlockedContactsDialog by remember { mutableStateOf(false) }
     var showFeedbackSheet by remember { mutableStateOf(false) }
+    var showQrHandleDialog by remember { mutableStateOf(false) }
     val biometricSupported = remember(context) { isBiometricAvailable(context) }
+    val clipboard = LocalClipboardManager.current
+    val userHandle = remember(userPrivate?.email, userPrivate?.displayName) {
+        val emailPrefix = userPrivate?.email?.substringBefore('@')
+            ?.lowercase()
+            ?.replace(Regex("[^a-z0-9._]"), "")
+            ?.take(24)
+        val fallback = userPrivate?.displayName
+            ?.lowercase()
+            ?.replace(Regex("[^a-z0-9]"), "")
+            ?.take(20)
+        "@" + (emailPrefix?.takeIf { it.isNotBlank() } ?: fallback?.takeIf { it.isNotBlank() } ?: "verdeuser")
+    }
 
     val avatarGalleryPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -221,39 +245,45 @@ fun SettingsScreen(
         com.example.ui.components.WallpaperCatalog.displayLabel(wallpaperId)
     }
 
-    val settingsBg = if (verde.isDark) verde.chatBackground else Color(0xFFF2F4F7)
-    val cardBg = if (verde.isDark) Color(0xFF1C272E) else Color.White
+    val settingsBg = if (verde.isDark) Color(0xFF0B1014) else Color(0xFFF2F4F7)
+    val cardBg = if (verde.isDark) Color(0xFF0B1014) else Color.White
 
     Scaffold(
         containerColor = settingsBg,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = verde.topBarContainer,
-                    titleContentColor = verde.topBarContent,
-                    navigationIconContentColor = verde.topBarContent,
-                    actionIconContentColor = verde.topBarContent,
-                ),
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                title = { Text("Settings", fontWeight = FontWeight.SemiBold) },
-            )
+            Column {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = verde.topBarContainer,
+                        titleContentColor = verde.topBarContent,
+                        navigationIconContentColor = verde.topBarContent,
+                        actionIconContentColor = verde.topBarContent,
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    title = { Text("Settings", fontWeight = FontWeight.SemiBold) },
+                )
+                HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+            }
         },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(
+                horizontal = if (verde.isDark) 0.dp else 14.dp,
+                vertical = if (verde.isDark) 6.dp else 14.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (verde.isDark) 4.dp else 10.dp),
         ) {
             item(key = "profile_header") {
                 Surface(
                     color = cardBg,
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(if (verde.isDark) 0.dp else 18.dp),
                     tonalElevation = 0.dp,
                     shadowElevation = if (verde.isDark) 0.dp else 1.dp,
                     modifier = Modifier.fillMaxWidth(),
@@ -312,24 +342,46 @@ fun SettingsScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (!userPrivate?.email.isNullOrBlank()) {
-                                Text(
-                                    text = userPrivate?.email ?: "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = verde.textSecondary.copy(alpha = 0.85f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                            Text(
+                                text = userHandle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = verde.brandGreen,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("settings_profile_handle"),
+                            )
                         }
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(2.dp))
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showQrHandleDialog = true
+                            },
+                            modifier = Modifier.testTag("settings_qr_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.QrCode2,
+                                contentDescription = "My QR code and handle",
+                                tint = verde.brandGreen,
+                                modifier = Modifier.size(25.dp),
+                            )
+                        }
                         IconButton(
                             onClick = { showProfileDialog = true },
                             modifier = Modifier.testTag("edit_profile_button"),
                         ) {
-                            Icon(Icons.Filled.Edit, contentDescription = "Edit profile", tint = verde.accent)
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Edit profile",
+                                tint = verde.textSecondary,
+                                modifier = Modifier.size(21.dp),
+                            )
                         }
                     }
+                }
+                if (verde.isDark) {
+                    HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
                 }
             }
 
@@ -731,13 +783,23 @@ fun SettingsScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text(
-                                        text = "Designed and developed by Subhajit Roy",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = verde.accent,
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
                                         modifier = Modifier.padding(12.dp),
-                                    )
+                                    ) {
+                                        Text(
+                                            text = "Designed and developed by Subhajit Roy",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = verde.accent,
+                                        )
+                                        Text(
+                                            text = "AI trained by sub_terra",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = verde.textPrimary.copy(alpha = 0.85f),
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = "VerdeChat is a modern messaging, voice, video calling, and community app crafted for fast, expressive, and reliable conversations.",
@@ -785,7 +847,7 @@ fun SettingsScreen(
                             "3. Community & Group Guidelines" to "Group and community admins are responsible for moderating their spaces using the available permission controls, including restricting message sending, editing settings, and approving new participants.",
                             "4. User Content & Responsibilities" to "You retain ownership of the messages, voice notes, photos, and statuses you share. You are responsible for ensuring you have the right to share any media you post.",
                             "5. Service Availability" to "VerdeChat is provided as-is and may be updated with new features, performance improvements, and security enhancements over time.",
-                            "6. Contact & Credits" to "VerdeChat was designed and developed by Subhajit Roy.",
+                            "6. Contact & Credits" to "VerdeChat was designed and developed by Subhajit Roy. AI trained by sub_terra.",
                         ),
                         onDismiss = { showTerms = false },
                     )
@@ -1042,6 +1104,228 @@ fun SettingsScreen(
             publicUsers = publicUsers,
             onDismiss = { showBlockedContactsDialog = false },
             onToggleBlock = onToggleBlockUser,
+        )
+    }
+
+    if (showQrHandleDialog) {
+        ProfileQrHandleDialog(
+            displayName = userPrivate?.displayName?.ifBlank { "VerdeChat User" } ?: "VerdeChat User",
+            handle = userHandle,
+            photoUrl = userPrivate?.photoUrl,
+            userId = userPrivate?.userId.orEmpty(),
+            onCopyHandle = {
+                clipboard.setText(AnnotatedString(userHandle))
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            },
+            onShare = {
+                val shareText = "Find me on VerdeChat as $userHandle (${userPrivate?.displayName ?: "VerdeChat User"})"
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, shareText)
+                }
+                context.startActivity(Intent.createChooser(intent, "Share VerdeChat profile"))
+            },
+            onDismiss = { showQrHandleDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun ProfileQrHandleDialog(
+    displayName: String,
+    handle: String,
+    photoUrl: String?,
+    userId: String,
+    onCopyHandle: () -> Unit,
+    onShare: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val verde = LocalVerdeColors.current
+    var copied by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = if (verde.isDark) Color(0xFF13191D) else MaterialTheme.colorScheme.surface,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.QrCode2,
+                    contentDescription = null,
+                    tint = verde.brandGreen,
+                )
+                Text("My VerdeChat card", fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Surface(
+                    color = if (verde.isDark) Color(0xFF1A2226) else Color(0xFFF6F8FA),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                    ) {
+                        UserAvatar(
+                            name = displayName,
+                            photoUrl = photoUrl,
+                            size = 54.dp,
+                        )
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = verde.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = handle,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = verde.brandGreen,
+                        )
+                        Surface(
+                            color = Color.White,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .padding(top = 4.dp)
+                                .size(168.dp),
+                        ) {
+                            DeterministicQrCard(
+                                seed = "$userId|$handle",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(14.dp),
+                            )
+                        }
+                        Text(
+                            text = "Share your handle or card so friends can find you on VerdeChat",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = verde.textSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onCopyHandle()
+                            copied = true
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("qr_copy_handle_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (copied) "Copied" else "Copy")
+                    }
+                    Button(
+                        onClick = onShare,
+                        colors = ButtonDefaults.buttonColors(containerColor = verde.brandGreen),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("qr_share_profile_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = null,
+                            tint = if (verde.isDark) Color(0xFF0B1014) else Color.White,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Share",
+                            color = if (verde.isDark) Color(0xFF0B1014) else Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("qr_dialog_close_button"),
+            ) {
+                Text("Done", color = verde.brandGreen)
+            }
+        },
+    )
+}
+
+@Composable
+private fun DeterministicQrCard(
+    seed: String,
+    modifier: Modifier = Modifier,
+) {
+    val gridSize = 21
+    val matrix = remember(seed) {
+        val hash = seed.hashCode().toLong()
+        Array(gridSize) { r ->
+            BooleanArray(gridSize) { c ->
+                val inTopLeft = r < 7 && c < 7
+                val inTopRight = r < 7 && c >= gridSize - 7
+                val inBottomLeft = r >= gridSize - 7 && c < 7
+                when {
+                    inTopLeft || inTopRight || inBottomLeft -> {
+                        val lr = if (inBottomLeft) r - (gridSize - 7) else r
+                        val lc = if (inTopRight) c - (gridSize - 7) else c
+                        lr == 0 || lr == 6 || lc == 0 || lc == 6 || (lr in 2..4 && lc in 2..4)
+                    }
+                    r in 8..12 && c in 8..12 -> false // Center mark cutout
+                    else -> {
+                        val mixed = ((r * 73856093L) xor (c * 19349663L) xor (hash * 83492791L))
+                        (mixed and 3L) != 0L && ((mixed shr 3) and 1L) == 1L
+                    }
+                }
+            }
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        val cell = size.width / gridSize
+        val darkColor = Color(0xFF0B1014)
+        for (r in 0 until gridSize) {
+            for (c in 0 until gridSize) {
+                if (matrix[r][c]) {
+                    drawRoundRect(
+                        color = darkColor,
+                        topLeft = Offset(c * cell, r * cell),
+                        size = Size(cell * 0.92f, cell * 0.92f),
+                        cornerRadius = CornerRadius(cell * 0.18f, cell * 0.18f),
+                    )
+                }
+            }
+        }
+        // Center VerdeChat brand emblem dot
+        val center = Offset(size.width / 2f, size.height / 2f)
+        drawCircle(
+            color = Color(0xFF21C063),
+            radius = cell * 1.9f,
+            center = center,
+        )
+        drawCircle(
+            color = Color.White,
+            radius = cell * 0.85f,
+            center = center,
         )
     }
 }
@@ -1539,11 +1823,11 @@ fun StarredMessagesScreen(
 private fun SettingsSectionHeader(title: String) {
     val verde = LocalVerdeColors.current
     Text(
-        text = title.uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = verde.accent,
-        modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 6.dp),
+        text = if (verde.isDark) title else title.uppercase(),
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Medium,
+        color = if (verde.isDark) verde.textSecondary else verde.accent,
+        modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp),
     )
 }
 
@@ -1555,7 +1839,7 @@ private fun SettingsGroupCard(
     val verde = LocalVerdeColors.current
     Surface(
         color = cardBg,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(if (verde.isDark) 0.dp else 16.dp),
         tonalElevation = 0.dp,
         shadowElevation = if (verde.isDark) 0.dp else 1.dp,
         modifier = Modifier.fillMaxWidth(),
@@ -1568,9 +1852,9 @@ private fun SettingsGroupCard(
 private fun SettingsRowDivider() {
     val verde = LocalVerdeColors.current
     HorizontalDivider(
-        color = verde.divider.copy(alpha = 0.65f),
+        color = verde.divider.copy(alpha = if (verde.isDark) 0.55f else 0.65f),
         thickness = 0.5.dp,
-        modifier = Modifier.padding(start = 66.dp, end = 16.dp),
+        modifier = Modifier.padding(start = 60.dp, end = 16.dp),
     )
 }
 
@@ -1592,33 +1876,48 @@ private fun SettingsNavRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = showChevron || trailingBadgeText != null, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(iconTint.copy(alpha = if (verde.isDark) 0.18f else 0.12f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp),
-            )
+        if (verde.isDark) {
+            Box(
+                modifier = Modifier.size(32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = Color(0xFF8D9599),
+                    modifier = Modifier.size(23.dp),
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(iconTint.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(if (verde.isDark) 16.dp else 14.dp))
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (verde.isDark) FontWeight.Normal else FontWeight.Medium,
+                fontSize = 16.sp,
                 color = verde.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1646,7 +1945,7 @@ private fun SettingsNavRow(
                 )
             }
         }
-        if (showChevron) {
+        if (showChevron && !verde.isDark) {
             Spacer(Modifier.width(4.dp))
             Icon(
                 imageVector = Icons.Filled.ChevronRight,
@@ -1673,32 +1972,47 @@ private fun SettingsToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(iconTint.copy(alpha = if (verde.isDark) 0.18f else 0.12f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(20.dp),
-            )
+        if (verde.isDark) {
+            Box(
+                modifier = Modifier.size(32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = Color(0xFF8D9599),
+                    modifier = Modifier.size(23.dp),
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(iconTint.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(if (verde.isDark) 16.dp else 14.dp))
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
+                fontWeight = if (verde.isDark) FontWeight.Normal else FontWeight.Medium,
+                fontSize = 16.sp,
                 color = verde.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1716,7 +2030,7 @@ private fun SettingsToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = androidx.compose.material3.SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
+                checkedThumbColor = Color(0xFF0B1014),
                 checkedTrackColor = verde.brandGreen,
             ),
             modifier = Modifier.testTag(switchTestTag),

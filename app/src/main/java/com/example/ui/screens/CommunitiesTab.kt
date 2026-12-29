@@ -277,7 +277,7 @@ fun CommunitiesTab(
                                 ) {
                                     Text(
                                         text = "Start your community",
-                                        color = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                                        color = if (verde.isDark) Color(0xFF0B1014) else Color.White,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 15.sp,
                                     )
@@ -294,43 +294,39 @@ fun CommunitiesTab(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            items(communities, key = { it.id }) { comm ->
+                            items(communities, key = { it.id }, contentType = { "community_section" }) { comm ->
                                 val isOwner = currentUserId.isBlank() || comm.ownerId == currentUserId
                                 val linkedChats = groupChats.filter { it.id in comm.linkedGroupIds }
 
-                                Card(
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(0.5.dp, verde.divider),
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        .background(MaterialTheme.colorScheme.background)
+                                        .padding(top = 12.dp, bottom = 6.dp),
                                 ) {
-                                    Column(modifier = Modifier.padding(vertical = 10.dp)) {
-                                        // Community Header
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                                    // Community Header
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (verde.isDark) Color(0xFF20272B) else verde.accent.copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(46.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(verde.accent.copy(alpha = 0.16f)),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                if (!comm.avatarUrl.isNullOrBlank()) {
-                                                    Base64Image(
-                                                        dataUrl = comm.avatarUrl,
-                                                        contentDescription = comm.name,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                    )
-                                                } else {
-                                                    Icon(Icons.Filled.Groups, contentDescription = null, tint = verde.accent, modifier = Modifier.size(26.dp))
-                                                }
+                                            if (!comm.avatarUrl.isNullOrBlank()) {
+                                                Base64Image(
+                                                    dataUrl = comm.avatarUrl,
+                                                    contentDescription = comm.name,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                Icon(Icons.Filled.Groups, contentDescription = null, tint = if (verde.isDark) Color(0xFF8D9599) else verde.accent, modifier = Modifier.size(28.dp))
                                             }
+                                        }
                                             Spacer(Modifier.width(12.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
@@ -458,15 +454,19 @@ fun CommunitiesTab(
                                             }
                                         }
 
-                                        if (linkedChats.isEmpty()) {
-                                            Text(
-                                                text = if (isOwner) "Tap the + group icon above to link existing groups." else "No linked groups yet.",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = verde.textSecondary,
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                            )
-                                        }
+                                    if (linkedChats.isEmpty()) {
+                                        Text(
+                                            text = if (isOwner) "Tap the + group icon above to link existing groups." else "No linked groups yet.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = verde.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                        )
                                     }
+                                    Spacer(Modifier.height(6.dp))
+                                    HorizontalDivider(
+                                        color = if (verde.isDark) Color(0xFF000000).copy(alpha = 0.45f) else verde.divider,
+                                        thickness = 6.dp,
+                                    )
                                 }
                             }
                         }

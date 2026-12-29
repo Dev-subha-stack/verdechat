@@ -6,9 +6,11 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.MediaStore
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import androidx.compose.ui.platform.LocalDensity
 import com.example.R
 import com.example.data.ChatMessage
 import com.example.data.MediaHelper
@@ -81,6 +85,37 @@ private val avatarPalette = listOf(
     Color(0xFF3949AB),
 )
 
+// Bounded in-memory caches so scrolling Chats/Calls/Updates/Viewers never re-decodes bitmaps on the main thread
+private val avatarBitmapCache = LruCache<String, ImageBitmap>(64)
+private val mediaBitmapCache = LruCache<String, ImageBitmap>(16)
+
+private fun decodeAvatarDataUrl(dataUrl: String): ImageBitmap? {
+    val key = "${dataUrl.length}_${dataUrl.hashCode()}"
+    avatarBitmapCache.get(key)?.let { return it }
+    val bytes = MediaHelper.decodeBase64Bytes(dataUrl) ?: return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (bounds.outWidth / sample > 192 || bounds.outHeight / sample > 192) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap() ?: return null
+    avatarBitmapCache.put(key, bmp)
+    return bmp
+}
+
+private fun decodeCachedMediaDataUrl(dataUrl: String, maxDimPx: Int): ImageBitmap? {
+    val key = "${dataUrl.length}_${dataUrl.hashCode()}_$maxDimPx"
+    mediaBitmapCache.get(key)?.let { return it }
+    val bmp = MediaHelper.decodeSampledBitmapFromDataUrl(dataUrl, maxDimPx)?.asImageBitmap() ?: return null
+    mediaBitmapCache.put(key, bmp)
+    return bmp
+}
+
 @Composable
 fun UserAvatar(
     name: String,
@@ -91,6 +126,8 @@ fun UserAvatar(
     modifier: Modifier = Modifier,
 ) {
     val verde = LocalVerdeColors.current
+    val context = LocalContext.current
+    val sizePx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(1) }
     val bgColor = remember(name) {
         avatarPalette[name.hashCode().absoluteValue % avatarPalette.size]
     }
@@ -106,8 +143,7 @@ fun UserAvatar(
     var imageLoadFailed by remember(photoUrl) { mutableStateOf(false) }
     val decodedBase64: ImageBitmap? = remember(photoUrl) {
         if (photoUrl != null && photoUrl.startsWith("data:")) {
-            val bytes = MediaHelper.decodeBase64Bytes(photoUrl)
-            bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+            decodeAvatarDataUrl(photoUrl)
         } else {
             null
         }
@@ -124,8 +160,15 @@ fun UserAvatar(
                     .clip(CircleShape),
             )
         } else if (!photoUrl.isNullOrBlank() && !photoUrl.startsWith("data:") && !imageLoadFailed) {
+            val imageRequest = remember(photoUrl, sizePx) {
+                ImageRequest.Builder(context)
+                    .data(photoUrl)
+                    .size(sizePx)
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = photoUrl,
+                model = imageRequest,
                 contentDescription = "$name profile picture",
                 contentScale = ContentScale.Crop,
                 onError = { imageLoadFailed = true },
@@ -208,7 +251,7 @@ fun Base64Image(
     maxDimPx: Int = 1280,
 ) {
     val bitmap: ImageBitmap? = remember(dataUrl, maxDimPx) {
-        MediaHelper.decodeSampledBitmapFromDataUrl(dataUrl, maxDimPx)?.asImageBitmap()
+        if (dataUrl.isNullOrBlank()) null else decodeCachedMediaDataUrl(dataUrl, maxDimPx)
     }
     if (bitmap != null) {
         Image(
@@ -244,9 +287,14 @@ fun LocalOrBase64Image(
         MediaHelper.findLocalMediaFile(context, message)
     }
     val bitmap: ImageBitmap? = remember(localFile?.absolutePath, localFile?.lastModified(), message.mediaData, maxDimPx) {
-        val fromDisk = localFile?.let { MediaHelper.decodeSampledBitmapFromFile(it, maxDimPx) }
-        val resolved = fromDisk ?: MediaHelper.decodeSampledBitmapFromDataUrl(message.mediaData, maxDimPx)
-        resolved?.asImageBitmap()
+        val fileKey = localFile?.let { "f_${it.absolutePath}_${it.lastModified()}_$maxDimPx" }
+        val cachedFile = fileKey?.let { mediaBitmapCache.get(it) }
+        val fromDisk = cachedFile ?: localFile?.let { f ->
+            MediaHelper.decodeSampledBitmapFromFile(f, maxDimPx)?.asImageBitmap()?.also { bmp ->
+                if (fileKey != null) mediaBitmapCache.put(fileKey, bmp)
+            }
+        }
+        fromDisk ?: message.mediaData?.takeIf { it.isNotBlank() }?.let { decodeCachedMediaDataUrl(it, maxDimPx) }
     }
     if (bitmap != null) {
         Image(

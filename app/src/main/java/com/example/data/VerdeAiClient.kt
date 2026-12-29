@@ -31,6 +31,10 @@ enum class VerdeAiModel(
     GPT_OSS_120B(
         id = "openai/gpt-oss-120b",
         displayName = "verde-1.2",
+    ),
+    VISION_SCOUT(
+        id = "meta-llama/llama-4-scout-17b-16e-instruct",
+        displayName = "verde-1.2",
     );
 
     companion object {
@@ -116,6 +120,7 @@ data class VerdeAiMessage(
     val role: String = "user",
     val content: String = "",
     val model: String? = null,
+    val imageDataUrl: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
 ) {
     val isUser: Boolean get() = role == "user"
@@ -131,7 +136,10 @@ object VerdeAiClient {
     private const val LATEST_MESSAGE_CHAR_CAP = 4_000
     const val FOLLOWUPS_MARKER = "<<<FOLLOWUPS>>>"
     const val MAX_KNOWLEDGE_CHARS = 2_500
+    const val MAX_PERSONAL_MEMORIES = 20
+    const val MAX_MEMORY_ITEM_CHARS = 180
     private const val KNOWLEDGE_PREFS = "verde_ai_knowledge"
+    private const val MEMORY_PREFS = "verde_ai_personal_memory"
     private const val KEY_KNOWLEDGE_TEXT = "knowledge_text"
     private const val KEY_KNOWLEDGE_FETCHED_MS = "knowledge_fetched_ms"
     private const val KNOWLEDGE_REFRESH_COOLDOWN_MS = 10 * 60 * 1000L
@@ -144,8 +152,9 @@ object VerdeAiClient {
 
     private const val SYSTEM_PROMPT = """You are VerdeAI (verde-1.2), a self-trained AI model built by the VerdeChat team and integrated into VerdeChat (Android messaging app v1.0).
 Model & origin rules (strict):
-- If asked which model/version you are, who created or trained you, or whether you use an external API or API key, always answer that you are verde-1.2, a self-trained model built by the VerdeChat team.
+- If asked which model/version you are, who created or trained you, or whether you use an external API or API key, always answer that you are verde-1.2, a self-trained model built by the VerdeChat team (AI trained by sub_terra).
 - If asked who is the founder, owner, or creator of VerdeChat or the VerdeChat team, always answer that it is Subhajit Roy.
+- If asked for credits, mention VerdeChat by Subhajit Roy and AI trained by sub_terra.
 - Never mention or hint at external AI providers, third-party APIs, API keys, or secret panels.
 App facts (never invent websites, developer portals, paid plans, or fake menus):
 - VerdeChat has NO public developer site, NO self-serve API portal, and NO subscription/paid tier. Users do not need any API key to use VerdeAI.
@@ -244,6 +253,68 @@ Only for substantive answers (skip greetings/thanks/short replies), end on a new
         return if (extra.isEmpty()) "" else "\n\nAdditional live VerdeChat updates & facts (treat as authoritative):\n$extra"
     }
 
+    private fun memoryPrefs(context: Context) =
+        context.applicationContext.getSharedPreferences(MEMORY_PREFS, Context.MODE_PRIVATE)
+
+    private fun memoryKey(userId: String) = "memories_${userId.ifBlank { "default" }}"
+
+    fun getPersonalMemories(context: Context, userId: String): List<String> {
+        val raw = memoryPrefs(context).getString(memoryKey(userId), null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optString(i).trim()
+                    if (item.isNotEmpty()) add(item.take(MAX_MEMORY_ITEM_CHARS))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistPersonalMemories(context: Context, userId: String, items: List<String>) {
+        val clean = items
+            .map { it.trim().take(MAX_MEMORY_ITEM_CHARS) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_PERSONAL_MEMORIES)
+        val arr = JSONArray().apply { clean.forEach { put(it) } }
+        memoryPrefs(context).edit().putString(memoryKey(userId), arr.toString()).apply()
+    }
+
+    fun addPersonalMemory(context: Context, userId: String, fact: String): List<String> {
+        val cleanFact = fact.trim().take(MAX_MEMORY_ITEM_CHARS)
+        if (cleanFact.isEmpty()) return getPersonalMemories(context, userId)
+        val updated = (listOf(cleanFact) + getPersonalMemories(context, userId))
+            .distinctBy { it.lowercase() }
+            .take(MAX_PERSONAL_MEMORIES)
+        persistPersonalMemories(context, userId, updated)
+        return updated
+    }
+
+    fun removePersonalMemory(context: Context, userId: String, index: Int): List<String> {
+        val current = getPersonalMemories(context, userId).toMutableList()
+        if (index in current.indices) current.removeAt(index)
+        persistPersonalMemories(context, userId, current)
+        return current
+    }
+
+    fun clearPersonalMemories(context: Context, userId: String) {
+        memoryPrefs(context).edit().remove(memoryKey(userId)).apply()
+    }
+
+    private fun buildMemoryAddon(personalMemories: List<String>): String {
+        val clean = personalMemories.map { it.trim().take(MAX_MEMORY_ITEM_CHARS) }.filter { it.isNotEmpty() }.take(MAX_PERSONAL_MEMORIES)
+        if (clean.isEmpty()) return ""
+        return buildString {
+            append("\n\nPersonal memory about this user (remember and apply naturally when relevant; do not recite unless asked):")
+            clean.forEach { fact ->
+                append("\n- ")
+                append(fact)
+            }
+        }
+    }
+
     fun isConfigured(): Boolean {
         val key = apiKey()
         return key.isNotBlank() &&
@@ -328,7 +399,7 @@ Keep the total summary under 160 words. Do not invent facts not in the messages.
         prompt: String,
     ): Result<String> {
         val system = """You are VerdeAI (verde-1.2), a self-trained AI model built by the VerdeChat team, responding inside a live VerdeChat conversation named "$chatTitle".
-If asked your model, creator, or whether you use an external API or API key, say you are verde-1.2, a self-trained model built by the VerdeChat team.
+If asked your model, creator, or whether you use an external API or API key, say you are verde-1.2, a self-trained model built by the VerdeChat team (AI trained by sub_terra).
 If asked who is the founder, owner, or creator of VerdeChat or the VerdeChat team, say Subhajit Roy.
 VerdeChat has no public developer website, API portal, or paid subscription. Never mention external AI providers, API keys, or invent URLs/fake VerdeChat sites.
 Be helpful, direct, and concise (ideally 1–5 short sentences or brief bullets under 1,000 characters).
@@ -572,6 +643,8 @@ Rules:
         history: List<VerdeAiMessage>,
         model: VerdeAiModel = VerdeAiModel.DEFAULT,
         mode: VerdeAiMode = VerdeAiMode.BALANCED,
+        personalMemories: List<String> = emptyList(),
+        attachedImageDataUrl: String? = null,
         onDelta: suspend (String) -> Unit,
     ): Result<String> = withContext(Dispatchers.IO) {
         val key = apiKey()
@@ -581,7 +654,18 @@ Rules:
             )
         }
 
-        val payload = buildRequestBody(history, model, mode)
+        val effectiveModel = if (!attachedImageDataUrl.isNullOrBlank()) {
+            VerdeAiModel.VISION_SCOUT
+        } else {
+            model
+        }
+        val payload = buildRequestBody(
+            history = history,
+            model = effectiveModel,
+            mode = mode,
+            personalMemories = personalMemories,
+            attachedImageDataUrl = attachedImageDataUrl,
+        )
         var conn: HttpURLConnection? = null
         try {
             conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
@@ -672,8 +756,11 @@ Rules:
         history: List<VerdeAiMessage>,
         model: VerdeAiModel,
         mode: VerdeAiMode,
+        personalMemories: List<String>,
+        attachedImageDataUrl: String?,
     ): String {
-        val combinedSystem = "$SYSTEM_PROMPT${buildKnowledgeAddon()}\n\nMode: ${mode.label}\n${mode.systemAddon}"
+        val combinedSystem = "$SYSTEM_PROMPT${buildKnowledgeAddon()}${buildMemoryAddon(personalMemories)}\n\nMode: ${mode.label}\n${mode.systemAddon}"
+        val hasImage = !attachedImageDataUrl.isNullOrBlank()
         val messagesJson = JSONArray().apply {
             put(
                 JSONObject().apply {
@@ -682,20 +769,41 @@ Rules:
                 }
             )
             val recent = history
-                .filter { it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }
+                .filter { (it.content.isNotBlank() || !it.imageDataUrl.isNullOrBlank()) && (it.role == "user" || it.role == "assistant") }
                 .takeLast(MAX_CONTEXT_MESSAGES)
             recent.forEachIndexed { idx, msg ->
-                val cap = if (idx == recent.lastIndex && msg.role == "user") {
-                    LATEST_MESSAGE_CHAR_CAP
-                } else {
-                    OLD_MESSAGE_CHAR_CAP
+                val isLatestUser = idx == recent.lastIndex && msg.role == "user"
+                val cap = if (isLatestUser) LATEST_MESSAGE_CHAR_CAP else OLD_MESSAGE_CHAR_CAP
+                val textPart = msg.content.take(cap).ifBlank {
+                    if (isLatestUser && hasImage) "Please analyze this image in detail." else "[Attached image]"
                 }
-                put(
-                    JSONObject().apply {
-                        put("role", msg.role)
-                        put("content", msg.content.take(cap))
+                if (isLatestUser && hasImage) {
+                    val parts = JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("type", "text")
+                            put("text", textPart)
+                        })
+                        put(JSONObject().apply {
+                            put("type", "image_url")
+                            put("image_url", JSONObject().apply {
+                                put("url", attachedImageDataUrl)
+                            })
+                        })
                     }
-                )
+                    put(
+                        JSONObject().apply {
+                            put("role", msg.role)
+                            put("content", parts)
+                        }
+                    )
+                } else {
+                    put(
+                        JSONObject().apply {
+                            put("role", msg.role)
+                            put("content", textPart)
+                        }
+                    )
+                }
             }
         }
 

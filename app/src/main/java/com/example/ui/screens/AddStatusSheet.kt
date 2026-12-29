@@ -84,10 +84,10 @@ fun AddStatusSheet(
     val verde = LocalVerdeColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val sheetBg = if (verde.isDark) Color(0xFF121B22) else Color.White
-    val actionBg = if (verde.isDark) Color(0xFF202C33) else Color(0xFFF0F2F5)
-    val tileBg = if (verde.isDark) Color(0xFF1C262C) else Color(0xFFF0F2F5)
-    val borderCol = if (verde.isDark) Color(0xFF2A3942) else Color(0xFFE2E8F0)
+    val sheetBg = if (verde.isDark) Color(0xFF13191D) else Color.White
+    val actionBg = if (verde.isDark) Color(0xFF20272B) else Color(0xFFF0F2F5)
+    val tileBg = if (verde.isDark) Color(0xFF1B2226) else Color(0xFFF0F2F5)
+    val borderCol = if (verde.isDark) Color(0xFF2B3439) else Color(0xFFE2E8F0)
 
     var recentPhotos by remember { mutableStateOf<List<MediaHelper.LocalRecentMediaItem>>(emptyList()) }
     LaunchedEffect(Unit) {
@@ -277,7 +277,44 @@ fun AddStatusSheet(
                         }
                     }
 
-                    items(recentPhotos, key = { it.file.absolutePath }) { item ->
+                    item(key = "gallery_tile") {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .aspectRatio(0.86f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(tileBg)
+                                .border(0.5.dp, borderCol, RoundedCornerShape(6.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onPickFromGallery()
+                                }
+                                .testTag("add_status_all_media_tile"),
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PhotoLibrary,
+                                    contentDescription = "Browse device gallery",
+                                    tint = verde.brandGreen,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                                Text(
+                                    text = "Gallery",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = verde.textPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    items(recentPhotos, key = { it.id }) { item ->
                         Box(
                             modifier = Modifier
                                 .aspectRatio(0.86f)
@@ -296,50 +333,12 @@ fun AddStatusSheet(
                             )
                         }
                     }
-
-                    if (recentPhotos.size < 5) {
-                        item(key = "gallery_tile") {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .aspectRatio(0.86f)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(tileBg)
-                                    .border(0.5.dp, borderCol, RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        onDismiss()
-                                        onPickFromGallery()
-                                    }
-                                    .testTag("add_status_all_media_tile"),
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PhotoLibrary,
-                                        contentDescription = "Browse all photos",
-                                        tint = verde.accent,
-                                        modifier = Modifier.size(28.dp),
-                                    )
-                                    Text(
-                                        text = "All photos",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = verde.textPrimary,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
             // Floating stacked-gallery button at bottom-right matching WhatsApp
             Surface(
-                color = if (verde.isDark) Color(0xFF202C33) else Color.White,
+                color = if (verde.isDark) Color(0xFF20272B) else Color.White,
                 shape = RoundedCornerShape(16.dp),
                 shadowElevation = 4.dp,
                 modifier = Modifier

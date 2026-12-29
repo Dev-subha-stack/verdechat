@@ -391,6 +391,7 @@ private fun AuthenticatedApp(
     val verdeAiGenerating by verdeAiVm.isGenerating.collectAsStateWithLifecycle()
     val verdeAiFollowUps by verdeAiVm.followUpSuggestions.collectAsStateWithLifecycle()
     val verdeAiError by verdeAiVm.errorMessage.collectAsStateWithLifecycle()
+    val verdeAiMemories by verdeAiVm.personalMemories.collectAsStateWithLifecycle()
     var pendingVerdeAiPrompt by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(user.uid) {
@@ -850,10 +851,14 @@ private fun AuthenticatedApp(
                 isGenerating = verdeAiGenerating,
                 followUpSuggestions = verdeAiFollowUps,
                 errorMessage = verdeAiError,
+                personalMemories = verdeAiMemories,
                 initialPrompt = pendingVerdeAiPrompt,
                 onConsumeInitialPrompt = { pendingVerdeAiPrompt = null },
                 onSelectMode = { mode -> verdeAiVm.setMode(mode) },
-                onSendPrompt = { prompt -> verdeAiVm.sendPrompt(prompt) },
+                onSendPrompt = { prompt, imageUri -> verdeAiVm.sendPrompt(prompt, imageUri) },
+                onAddMemory = { fact -> verdeAiVm.addMemory(fact) },
+                onRemoveMemory = { idx -> verdeAiVm.removeMemory(idx) },
+                onClearMemories = { verdeAiVm.clearMemories() },
                 onStopGenerating = { verdeAiVm.stopGenerating() },
                 onRetryLast = { verdeAiVm.retryLast() },
                 onRegenerateLast = { verdeAiVm.regenerateLast() },
@@ -1029,7 +1034,7 @@ private fun AuthenticatedApp(
                                                     badge = {
                                                         Badge(
                                                             containerColor = UnreadBadgeGreen,
-                                                            contentColor = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                                                            contentColor = if (verde.isDark) Color(0xFF0B1014) else Color.White,
                                                         ) {
                                                             Text(
                                                                 text = unreadChatCount.toString(),
@@ -1327,6 +1332,7 @@ private fun AuthenticatedApp(
                                         vm.postStatus(type, text, bg, media, song, audienceMode, selectedUids)
                                     },
                                     onMarkStatusViewed = { st -> vm.markStatusViewed(st) },
+                                    onLikeStatus = { st, liked -> vm.toggleStatusLike(st, liked) },
                                     onReactToStatus = { st, emoji -> vm.toggleStatusReaction(st, emoji) },
                                     onReplyToStatus = { st, replyText -> vm.replyToStatus(st, replyText) },
                                     onDeleteStatus = { st -> vm.deleteStatus(st.id) },

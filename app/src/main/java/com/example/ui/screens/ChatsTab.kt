@@ -354,22 +354,22 @@ fun ChatsTab(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onOpenVerdeAi(null)
                     },
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (verde.isDark) Color(0xFF202C33) else Color.White,
-                    shadowElevation = 6.dp,
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (verde.isDark) Color(0xFF20272B) else Color.White,
+                    shadowElevation = 4.dp,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(46.dp)
                         .pressScale()
                         .testTag("verde_ai_fab"),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        VerdeAiRing(size = 26.dp, strokeWidth = 3.2.dp)
+                        VerdeAiRing(size = 25.dp, strokeWidth = 3.2.dp)
                     }
                 }
                 FloatingActionButton(
                     onClick = { showNewChatSheet = true },
                     containerColor = verde.brandGreen,
-                    contentColor = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                    contentColor = if (verde.isDark) Color(0xFF0B1014) else Color.White,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .pressScale()
@@ -387,12 +387,12 @@ fun ChatsTab(
         ) {
             // Always-visible WhatsApp-style pill search bar directly below header
             Surface(
-                color = if (verde.isDark) Color(0xFF202C33) else Color(0xFFF0F2F5),
+                color = if (verde.isDark) Color(0xFF20272B) else Color(0xFFF0F2F5),
                 shape = RoundedCornerShape(28.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .heightIn(min = 46.dp),
+                    .heightIn(min = 48.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -483,6 +483,9 @@ fun ChatsTab(
                         Surface(
                             color = if (selected) verde.chipSelectedBg else verde.chipUnselectedBg,
                             shape = RoundedCornerShape(18.dp),
+                            border = if (!selected && verde.isDark) {
+                                androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2B3439))
+                            } else null,
                             modifier = Modifier.height(34.dp),
                         ) {
                             Box(
@@ -524,6 +527,9 @@ fun ChatsTab(
                         Surface(
                             color = if (selected) verde.chipSelectedBg else verde.chipUnselectedBg,
                             shape = RoundedCornerShape(18.dp),
+                            border = if (!selected && verde.isDark) {
+                                androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2B3439))
+                            } else null,
                             modifier = Modifier.height(34.dp),
                         ) {
                             Box(
@@ -559,6 +565,9 @@ fun ChatsTab(
                     Surface(
                         color = verde.chipUnselectedBg,
                         shape = RoundedCornerShape(18.dp),
+                        border = if (verde.isDark) {
+                            androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2B3439))
+                        } else null,
                         modifier = Modifier.height(34.dp),
                     ) {
                         Box(
@@ -889,7 +898,7 @@ fun ChatsTab(
                             }
                         }
 
-                        items(filteredChats, key = { it.id }) { chat ->
+                        items(filteredChats, key = { it.id }, contentType = { "chat_row" }) { chat ->
                             val isArchived = currentUserId in chat.archivedBy
                             Box(modifier = Modifier.animateItem()) {
                                 androidx.compose.runtime.key(chat.id, isArchived) {
@@ -925,7 +934,7 @@ fun ChatsTab(
                                     )
                                 }
                             }
-                            items(messageSearchHits, key = { "hit_${it.chatId}_${it.message.id}" }) { hit ->
+                            items(messageSearchHits, key = { "hit_${it.chatId}_${it.message.id}" }, contentType = { "search_hit_row" }) { hit ->
                                 val rawText = hit.message.text.ifBlank {
                                     hit.message.pollQuestion ?: hit.message.locationName ?: hit.message.messageType
                                 }
@@ -1444,7 +1453,7 @@ internal fun SwipeableChatItem(
                             ) {
                                 Text(
                                     text = "1",
-                                    color = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                                    color = if (verde.isDark) Color(0xFF0B1014) else Color.White,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                 )

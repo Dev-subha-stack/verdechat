@@ -330,7 +330,7 @@ fun ThemeAndWallpaperDialog(
                             verticalArrangement = Arrangement.SpaceEvenly,
                         ) {
                             Surface(
-                                color = if (previewIsDark) Color(0xFF202C33) else Color.White,
+                                color = if (previewIsDark) Color(0xFF1F272A) else Color.White,
                                 shape = RoundedCornerShape(
                                     topStart = 2.dp,
                                     topEnd = 14.dp,
@@ -346,7 +346,7 @@ fun ThemeAndWallpaperDialog(
                                 ) {
                                     Text(
                                         text = "Hey! Loving this chat background",
-                                        color = if (previewIsDark) Color(0xFFE9EDEF) else Color(0xFF111B21),
+                                        color = if (previewIsDark) Color(0xFFF7F8FA) else Color(0xFF111B21),
                                         style = MaterialTheme.typography.bodyMedium,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
@@ -379,7 +379,7 @@ fun ThemeAndWallpaperDialog(
                                     ) {
                                         Text(
                                             text = "Looks super clean & easy to read!",
-                                            color = if (previewIsDark) Color(0xFFE9EDEF) else Color(0xFF111B21),
+                                            color = if (previewIsDark) Color(0xFFF7F8FA) else Color(0xFF111B21),
                                             style = MaterialTheme.typography.bodyMedium,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
@@ -860,7 +860,7 @@ private fun WallpaperPresetGrid(
                                 .height(10.dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(
-                                    (if (previewIsDark) Color(0xFF202C33) else Color.White).copy(alpha = 0.88f),
+                                    (if (previewIsDark) Color(0xFF20272B) else Color.White).copy(alpha = 0.88f),
                                 ),
                         )
                         Box(

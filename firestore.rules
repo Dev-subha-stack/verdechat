@@ -224,6 +224,7 @@ service cloud.firestore {
              isBoundedStringList(data.viewedBy, 200) &&
              (!('viewerTimestamps' in data) || (data.viewerTimestamps is map && data.viewerTimestamps.size() <= 200)) &&
              (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 200)) &&
+             (!('likedBy' in data) || isBoundedStringList(data.likedBy, 200)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -655,7 +656,7 @@ service cloud.firestore {
                        incoming().authorId == request.auth.uid &&
                        incoming().visibility == 'PRIVATE' &&
                        incoming().keys().hasAll(['authorId', 'authorName', 'statusType', 'text', 'backgroundColorHex', 'visibility', 'viewedBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'statusType', 'text', 'backgroundColorHex', 'mediaData', 'songData', 'songTitle', 'songArtist', 'songDurationSec', 'visibility', 'audienceMode', 'allowedUids', 'viewedBy', 'viewerTimestamps', 'reactions', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorPhotoUrl', 'statusType', 'text', 'backgroundColorHex', 'mediaData', 'songData', 'songTitle', 'songArtist', 'songDurationSec', 'visibility', 'audienceMode', 'allowedUids', 'viewedBy', 'viewerTimestamps', 'reactions', 'likedBy', 'createdAt', 'updatedAt']) &&
                        isValidStatusUpdate(incoming());
       allow update: if isSignedIn() && isValidId(statusId) &&
                        isValidStatusUpdate(incoming()) &&
@@ -671,10 +672,11 @@ service cloud.firestore {
                              existing().authorId == request.auth.uid ||
                              ('allowedUids' in existing() && request.auth.uid in existing().allowedUids)
                            ) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['viewedBy', 'viewerTimestamps', 'reactions', 'updatedAt']) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['viewedBy', 'viewerTimestamps', 'reactions', 'likedBy', 'updatedAt']) &&
                            listOnlyAddedSelf(existing().viewedBy, incoming().viewedBy, request.auth.uid) &&
                            mapOnlyChangedSelf(existing().get('viewerTimestamps', {}), incoming().get('viewerTimestamps', {}), request.auth.uid) &&
-                           mapOnlyChangedSelf(existing().get('reactions', {}), incoming().get('reactions', {}), request.auth.uid)
+                           mapOnlyChangedSelf(existing().get('reactions', {}), incoming().get('reactions', {}), request.auth.uid) &&
+                           listOnlyChangedSelf(existing().get('likedBy', []), incoming().get('likedBy', []), request.auth.uid)
                          )
                        );
       allow delete: if isSignedIn() && isValidId(statusId) && existing().authorId == request.auth.uid;

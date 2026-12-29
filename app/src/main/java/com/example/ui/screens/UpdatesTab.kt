@@ -134,6 +134,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -226,17 +227,8 @@ private fun SegmentedStatusRing(
     hasAnyUnseen: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val infinite = rememberInfiniteTransition(label = "ringPulse")
-    val pulse by infinite.animateFloat(
-        initialValue = 1f,
-        targetValue = if (hasAnyUnseen) 1.035f else 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "statusRingScale",
-    )
-    Canvas(modifier = modifier.scale(pulse)) {
+    // Static segmented ring matches WhatsApp and eliminates per-row infinite animations on low-end devices
+    Canvas(modifier = modifier) {
         val strokePx = 2.6.dp.toPx()
         val inset = strokePx / 2f
         val arcSize = Size(size.width - strokePx, size.height - strokePx)
@@ -318,6 +310,7 @@ fun UpdatesTab(
         List<String>,
     ) -> Unit,
     onMarkStatusViewed: (StatusUpdate) -> Unit,
+    onLikeStatus: (StatusUpdate, Boolean) -> Unit = { _, _ -> },
     onReactToStatus: (StatusUpdate, String) -> Unit = { _, _ -> },
     onReplyToStatus: (StatusUpdate, String) -> Unit = { _, _ -> },
     onDeleteStatus: (StatusUpdate) -> Unit = {},
@@ -353,6 +346,7 @@ fun UpdatesTab(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
+            MediaHelper.recordPickedGalleryUri(context, uri)
             pendingStatusPhotoUri = uri
         }
     }
@@ -441,7 +435,7 @@ fun UpdatesTab(
                 title = {
                     if (searchOpen) {
                         Surface(
-                            color = if (verde.isDark) Color(0xFF202C33) else Color(0xFFF0F2F5),
+                            color = if (verde.isDark) Color(0xFF20272B) else Color(0xFFF0F2F5),
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -549,7 +543,7 @@ fun UpdatesTab(
             ) {
                 SmallFloatingActionButton(
                     onClick = { showTextStatusComposer = true },
-                    containerColor = if (verde.isDark) Color(0xFF202C33) else Color(0xFFF0F2F5),
+                    containerColor = if (verde.isDark) Color(0xFF20272B) else Color(0xFFF0F2F5),
                     contentColor = verde.textPrimary,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -566,7 +560,7 @@ fun UpdatesTab(
                 FloatingActionButton(
                     onClick = { showPhotoSourceSheet = true },
                     containerColor = verde.brandGreen,
-                    contentColor = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                    contentColor = if (verde.isDark) Color(0xFF0B1014) else Color.White,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .pressScale()
@@ -613,7 +607,7 @@ fun UpdatesTab(
                                 .clip(CircleShape)
                                 .background(
                                     if (statusAudienceMode != "ALL") verde.accent.copy(alpha = 0.2f)
-                                    else if (verde.isDark) Color(0xFF1F2C34)
+                                    else if (verde.isDark) Color(0xFF1D2429)
                                     else Color(0xFFF0F2F5)
                                 ),
                         ) {
@@ -675,7 +669,7 @@ fun UpdatesTab(
                             Icon(
                                 imageVector = Icons.Filled.Add,
                                 contentDescription = "Add status",
-                                tint = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                                tint = if (verde.isDark) Color(0xFF0B1014) else Color.White,
                                 modifier = Modifier.size(14.dp),
                             )
                         }
@@ -729,7 +723,7 @@ fun UpdatesTab(
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
                     )
                 }
-                items(recentPeerGroups, key = { "recent_${it.first().authorId}" }) { group ->
+                items(recentPeerGroups, key = { "recent_${it.first().authorId}" }, contentType = { "status_row" }) { group ->
                     StatusContactListRow(
                         group = group,
                         currentUserId = currentUserId,
@@ -751,7 +745,7 @@ fun UpdatesTab(
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
                     )
                 }
-                items(viewedPeerGroups, key = { "viewed_${it.first().authorId}" }) { group ->
+                items(viewedPeerGroups, key = { "viewed_${it.first().authorId}" }, contentType = { "status_row" }) { group ->
                     StatusContactListRow(
                         group = group,
                         currentUserId = currentUserId,
@@ -764,7 +758,9 @@ fun UpdatesTab(
             }
 
             item(key = "channels_divider") {
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -832,15 +828,24 @@ fun UpdatesTab(
                         },
                         trailingContent = {
                             if (isFollowing) {
-                                OutlinedButton(onClick = { onToggleFollowChannel(channel) }) {
-                                    Text("Following")
+                                OutlinedButton(
+                                    onClick = { onToggleFollowChannel(channel) },
+                                    shape = RoundedCornerShape(20.dp),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Following", fontWeight = FontWeight.Medium, fontSize = 13.sp)
                                 }
                             } else {
                                 Button(
                                     onClick = { onToggleFollowChannel(channel) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = verde.chipSelectedBg, contentColor = verde.chipSelectedText),
+                                    shape = RoundedCornerShape(20.dp),
+                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = verde.chipSelectedBg,
+                                        contentColor = verde.chipSelectedText,
+                                    ),
                                 ) {
-                                    Text("Follow")
+                                    Text("Follow", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 }
                             }
                         },
@@ -887,7 +892,7 @@ fun UpdatesTab(
                 onPostStatus(
                     StatusType.GIF,
                     caption.ifBlank { "GIF update" },
-                    0xFF0B141AL,
+                    0xFF0B1014L,
                     gifSource,
                     song,
                     statusAudienceMode,
@@ -925,7 +930,7 @@ fun UpdatesTab(
                         onPostStatus(
                             StatusType.IMAGE,
                             caption.ifBlank { "Photo update" },
-                            0xFF0B141AL,
+                            0xFF0B1014L,
                             encoded,
                             song,
                             statusAudienceMode,
@@ -980,6 +985,7 @@ fun UpdatesTab(
             userPrivate = userPrivate,
             publicUsers = publicUsers,
             onViewed = onMarkStatusViewed,
+            onLike = onLikeStatus,
             onReact = onReactToStatus,
             onReply = onReplyToStatus,
             onDelete = { st ->
@@ -1271,7 +1277,7 @@ private fun TextStatusComposerDialog(
                             blurRadius = 8f,
                         ),
                     ),
-                    cursorBrush = SolidColor(Color.White),
+                    cursorBrush = SolidColor(Color(0xFF21C063)),
                     maxLines = 8,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1381,6 +1387,7 @@ private fun StatusViewerDialog(
     userPrivate: UserPrivate?,
     publicUsers: List<UserPublic>,
     onViewed: (StatusUpdate) -> Unit,
+    onLike: (StatusUpdate, Boolean) -> Unit,
     onReact: (StatusUpdate, String) -> Unit,
     onReply: (StatusUpdate, String) -> Unit,
     onDelete: (StatusUpdate) -> Unit,
@@ -1481,11 +1488,47 @@ private fun StatusViewerDialog(
     }
 
     val floatingReactions = remember { mutableStateListOf<FloatingStatusReaction>() }
+    val remoteLiked = currentUserId in current.likedBy
+    var myLiked by remember(current.id) { mutableStateOf(remoteLiked) }
+    var lastLikeClickMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(current.id, remoteLiked) {
+        if (System.currentTimeMillis() - lastLikeClickMs > 800L) {
+            myLiked = remoteLiked
+        }
+    }
     val remoteReaction = current.reactions[currentUserId]
     var myReaction by remember(current.id) { mutableStateOf(remoteReaction) }
+    var lastReactClickMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(current.id, remoteReaction) {
-        myReaction = remoteReaction
+        if (System.currentTimeMillis() - lastReactClickMs > 800L) {
+            myReaction = remoteReaction
+        }
     }
+    val likeButtonPop = remember { Animatable(1f) }
+    val viewerLikeScope = rememberCoroutineScope()
+    val toggleLike: (Boolean) -> Unit = { targetLiked ->
+        val now = System.currentTimeMillis()
+        lastLikeClickMs = now
+        myLiked = targetLiked
+        onLike(current, targetLiked)
+        if (targetLiked) {
+            viewerLikeScope.launch {
+                likeButtonPop.snapTo(0.8f)
+                likeButtonPop.animateTo(
+                    targetValue = 1.24f,
+                    animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing),
+                )
+                likeButtonPop.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                )
+            }
+        }
+    }
+    val likedUids = remember(current.likedBy, current.authorId) {
+        current.likedBy.filter { it != current.authorId }.distinct()
+    }
+    val likedCount = likedUids.size
     val reactionCounts = remember(current.reactions) {
         current.reactions.values
             .filter { it.isNotBlank() }
@@ -1493,48 +1536,6 @@ private fun StatusViewerDialog(
             .eachCount()
             .entries
             .sortedByDescending { it.value }
-    }
-    val spawnHeartLikeBurst: () -> Unit = {
-        val baseId = System.nanoTime()
-        floatingReactions.add(
-            FloatingStatusReaction(
-                id = baseId,
-                emoji = "❤️",
-                isHeartIcon = true,
-                startDelayMs = 0L,
-                xOffsetDp = 0f,
-                swayDp = 12f,
-                maxTilt = 14f,
-                sizeDp = 30f,
-                travelDp = 210f,
-            )
-        )
-        floatingReactions.add(
-            FloatingStatusReaction(
-                id = baseId + 1,
-                emoji = "❤️",
-                isHeartIcon = true,
-                startDelayMs = 110L,
-                xOffsetDp = -12f,
-                swayDp = -16f,
-                maxTilt = -16f,
-                sizeDp = 24f,
-                travelDp = 190f,
-            )
-        )
-        floatingReactions.add(
-            FloatingStatusReaction(
-                id = baseId + 2,
-                emoji = "❤️",
-                isHeartIcon = true,
-                startDelayMs = 220L,
-                xOffsetDp = 6f,
-                swayDp = 15f,
-                maxTilt = 12f,
-                sizeDp = 26f,
-                travelDp = 240f,
-            )
-        )
     }
 
     val liveAuthorName = if (isCreator) {
@@ -1554,8 +1555,8 @@ private fun StatusViewerDialog(
     )
 
     // Exclude creator so legacy docs never count the creator as a viewer
-    val viewerUids = remember(current.viewedBy, current.authorId, current.viewerTimestamps, current.reactions) {
-        (current.viewedBy + current.reactions.keys)
+    val viewerUids = remember(current.viewedBy, current.authorId, current.viewerTimestamps, current.reactions, current.likedBy) {
+        (current.viewedBy + current.reactions.keys + current.likedBy)
             .filter { it != current.authorId }
             .distinct()
             .sortedByDescending { current.viewerTimestamps[it] ?: 0L }
@@ -1591,6 +1592,12 @@ private fun StatusViewerDialog(
         current.text != "Photo update" &&
         current.text != "GIF update"
 
+    val latestIsCreator by rememberUpdatedState(isCreator)
+    val latestMyLiked by rememberUpdatedState(myLiked)
+    val latestToggleLike by rememberUpdatedState(toggleLike)
+    val latestIsReplyFocused by rememberUpdatedState(isReplyFocused)
+    val latestReplyText by rememberUpdatedState(replyText)
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -1602,7 +1609,7 @@ private fun StatusViewerDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .pointerInput(statuses.size, safeIndex, isReplyFocused, replyText, isCreator, myReaction, current.id) {
+                .pointerInput(current.id) {
                     detectTapGestures(
                         onPress = {
                             val pressStart = System.currentTimeMillis()
@@ -1615,32 +1622,30 @@ private fun StatusViewerDialog(
                             }
                         },
                         onDoubleTap = {
-                            if (!isCreator) {
+                            if (!latestIsCreator) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (myReaction != "❤️") {
-                                    myReaction = "❤️"
-                                    onReact(current, "❤️")
+                                if (!latestMyLiked) {
+                                    latestToggleLike(true)
                                 }
                                 doubleTapHeartTrigger += 1
-                                spawnHeartLikeBurst()
                             }
                         },
                         onTap = { offset ->
-                            if (isReplyFocused || replyText.isNotBlank()) {
+                            if (latestIsReplyFocused || latestReplyText.isNotBlank()) {
                                 focusManager.clearFocus()
                                 return@detectTapGestures
                             }
                             if (offset.x < size.width * 0.30f) {
-                                if (safeIndex > 0) {
+                                if (latestIndex > 0) {
                                     slideDirection = -1
-                                    index = safeIndex - 1
+                                    index = latestIndex - 1
                                 } else {
                                     progress = 0f
                                 }
                             } else {
-                                if (safeIndex < statuses.lastIndex) {
+                                if (latestIndex < latestStatuses.lastIndex) {
                                     slideDirection = 1
-                                    index = safeIndex + 1
+                                    index = latestIndex + 1
                                 } else {
                                     onDismiss()
                                 }
@@ -1697,12 +1702,15 @@ private fun StatusViewerDialog(
                         )
                     }
                 } else {
-                    val (topC, botC) = statusGradientColors(slide.backgroundColorHex)
+                    val bgBrush = remember(slide.backgroundColorHex) {
+                        val (topC, botC) = statusGradientColors(slide.backgroundColorHex)
+                        Brush.linearGradient(colors = listOf(topC, botC))
+                    }
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Brush.linearGradient(colors = listOf(topC, botC)))
+                            .background(bgBrush)
                             .padding(horizontal = 32.dp, vertical = 140.dp),
                     ) {
                         Text(
@@ -1900,7 +1908,7 @@ private fun StatusViewerDialog(
                 }
             }
 
-            // Double-tap center heart pop overlay
+            // Double-tap center heart pop overlay (GPU-only graphicsLayer, zero layout pass)
             if (centerHeartAlpha.value > 0.01f) {
                 Icon(
                     imageVector = Icons.Filled.Favorite,
@@ -1909,8 +1917,11 @@ private fun StatusViewerDialog(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(104.dp)
-                        .scale(centerHeartScale.value)
-                        .alpha(centerHeartAlpha.value),
+                        .graphicsLayer {
+                            scaleX = centerHeartScale.value
+                            scaleY = centerHeartScale.value
+                            alpha = centerHeartAlpha.value
+                        },
                 )
             }
 
@@ -1943,7 +1954,7 @@ private fun StatusViewerDialog(
                         }
                     }
 
-                    if (reactionCounts.isNotEmpty()) {
+                    if (likedCount > 0 || reactionCounts.isNotEmpty()) {
                         Surface(
                             color = Color.Black.copy(alpha = 0.52f),
                             shape = RoundedCornerShape(20.dp),
@@ -1956,23 +1967,39 @@ private fun StatusViewerDialog(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                reactionCounts.take(5).forEach { (emoji, count) ->
-                                    val isHeart = emoji == "❤️"
+                                if (likedCount > 0) {
                                     Surface(
-                                        color = if (isHeart) Color(0xFFFF3B5C).copy(alpha = 0.25f) else Color.Transparent,
+                                        color = Color(0xFFFF3B5C).copy(alpha = 0.25f),
                                         shape = RoundedCornerShape(12.dp),
                                     ) {
-                                        Text(
-                                            text = "$emoji $count",
-                                            color = if (isHeart) Color(0xFFFFB4C2) else Color.White,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(
-                                                horizontal = if (isHeart) 8.dp else 2.dp,
-                                                vertical = if (isHeart) 2.dp else 0.dp,
-                                            ),
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Favorite,
+                                                contentDescription = "Likes",
+                                                tint = Color(0xFFFF4D6D),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "$likedCount",
+                                                color = Color(0xFFFFB4C2),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
                                     }
+                                }
+                                reactionCounts.take(5).forEach { (emoji, count) ->
+                                    Text(
+                                        text = "$emoji $count",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 2.dp),
+                                    )
                                 }
                             }
                         }
@@ -2087,28 +2114,25 @@ private fun StatusViewerDialog(
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 val wasSelected = myReaction == emoji
+                                                lastReactClickMs = System.currentTimeMillis()
                                                 myReaction = if (wasSelected) null else emoji
                                                 onReact(current, emoji)
                                                 if (!wasSelected) {
-                                                    if (emoji == "❤️") {
-                                                        spawnHeartLikeBurst()
-                                                    } else {
-                                                        val baseId = System.nanoTime()
-                                                        val xBase = (emojiIdx - 2.5f) * 28f
-                                                        floatingReactions.add(
-                                                            FloatingStatusReaction(
-                                                                id = baseId,
-                                                                emoji = emoji,
-                                                                isHeartIcon = false,
-                                                                startDelayMs = 0L,
-                                                                xOffsetDp = xBase,
-                                                                swayDp = 12f,
-                                                                maxTilt = 14f,
-                                                                sizeDp = 32f,
-                                                                travelDp = 220f,
-                                                            )
+                                                    val baseId = System.nanoTime()
+                                                    val xBase = (emojiIdx - 2.5f) * 28f
+                                                    floatingReactions.add(
+                                                        FloatingStatusReaction(
+                                                            id = baseId,
+                                                            emoji = emoji,
+                                                            isHeartIcon = false,
+                                                            startDelayMs = 0L,
+                                                            xOffsetDp = xBase,
+                                                            swayDp = 12f,
+                                                            maxTilt = 14f,
+                                                            sizeDp = 32f,
+                                                            travelDp = 220f,
                                                         )
-                                                    }
+                                                    )
                                                 }
                                             }
                                             .testTag("status_react_button_$emojiIdx"),
@@ -2192,20 +2216,11 @@ private fun StatusViewerDialog(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.Send,
                                     contentDescription = "Send status reply",
-                                    tint = if (verde.isDark) Color(0xFF0B141A) else Color.White,
+                                    tint = if (verde.isDark) Color(0xFF0B1014) else Color.White,
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
                         } else {
-                            val isLiked = myReaction == "❤️"
-                            val likeScale by animateFloatAsState(
-                                targetValue = if (isLiked) 1.15f else 1f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium,
-                                ),
-                                label = "statusLikeScale",
-                            )
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
@@ -2214,28 +2229,25 @@ private fun StatusViewerDialog(
                                     .background(Color.Black.copy(alpha = 0.5f))
                                     .border(
                                         width = 0.8.dp,
-                                        color = if (isLiked) Color(0xFFFF3B5C).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.22f),
+                                        color = if (myLiked) Color(0xFFFF3B5C).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.22f),
                                         shape = CircleShape,
                                     )
-                                    .pressScale(0.84f)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        val wasLiked = myReaction == "❤️"
-                                        myReaction = if (wasLiked) null else "❤️"
-                                        onReact(current, "❤️")
-                                        if (!wasLiked) {
-                                            spawnHeartLikeBurst()
-                                        }
+                                        toggleLike(!myLiked)
                                     }
                                     .testTag("status_like_button"),
                             ) {
                                 Icon(
-                                    imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                    contentDescription = if (isLiked) "Unlike status" else "Like status",
-                                    tint = if (isLiked) Color(0xFFFF3B5C) else Color.White,
+                                    imageVector = if (myLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                    contentDescription = if (myLiked) "Unlike status" else "Like status",
+                                    tint = if (myLiked) Color(0xFFFF3B5C) else Color.White,
                                     modifier = Modifier
                                         .size(23.dp)
-                                        .scale(likeScale),
+                                        .graphicsLayer {
+                                            scaleX = likeButtonPop.value
+                                            scaleY = likeButtonPop.value
+                                        },
                                 )
                             }
                         }
@@ -2274,8 +2286,33 @@ private fun StatusViewerDialog(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
-                    if (reactionCounts.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (likedCount > 0 || reactionCounts.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (likedCount > 0) {
+                                Surface(
+                                    color = Color(0xFFFF3B5C).copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Favorite,
+                                            contentDescription = "Likes",
+                                            tint = Color(0xFFFF3B5C),
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Text(
+                                            text = "$likedCount",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFFFF4D6D),
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
                             reactionCounts.take(3).forEach { (emoji, count) ->
                                 Surface(
                                     color = verde.accent.copy(alpha = 0.14f),
@@ -2327,6 +2364,7 @@ private fun StatusViewerDialog(
                             val viewerName = user?.displayName?.takeIf { it.isNotBlank() } ?: "VerdeChat User"
                             val viewedAt = formatViewerTimestamp(current.viewerTimestamps[viewerUid])
                             val reactionEmoji = current.reactions[viewerUid]
+                            val viewerLiked = viewerUid in current.likedBy
                             ListItem(
                                 headlineContent = {
                                     Text(viewerName, fontWeight = FontWeight.Medium)
@@ -2341,37 +2379,43 @@ private fun StatusViewerDialog(
                                         size = 44.dp,
                                     )
                                 },
-                                trailingContent = reactionEmoji?.let { emoji ->
+                                trailingContent = if (viewerLiked || reactionEmoji != null) {
                                     {
-                                        if (emoji == "❤️") {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(34.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0xFFFF3B5C).copy(alpha = 0.14f)),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Favorite,
-                                                    contentDescription = "Liked",
-                                                    tint = Color(0xFFFF3B5C),
-                                                    modifier = Modifier.size(18.dp),
-                                                )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (viewerLiked) {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFFFF3B5C).copy(alpha = 0.14f)),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Favorite,
+                                                        contentDescription = "Liked",
+                                                        tint = Color(0xFFFF3B5C),
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
                                             }
-                                        } else {
-                                            Surface(
-                                                color = verde.chipSelectedBg,
-                                                shape = CircleShape,
-                                            ) {
-                                                Text(
-                                                    text = emoji,
-                                                    fontSize = 18.sp,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                )
+                                            reactionEmoji?.let { emoji ->
+                                                Surface(
+                                                    color = verde.chipSelectedBg,
+                                                    shape = CircleShape,
+                                                ) {
+                                                    Text(
+                                                        text = emoji,
+                                                        fontSize = 18.sp,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
-                                },
+                                } else null,
                             )
                         }
                     }

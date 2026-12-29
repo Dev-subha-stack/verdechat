@@ -264,8 +264,8 @@ fun AuthScreen(
 
                 // Inline Sign In / Sign Up toggle tabs
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(16.dp),
+                    color = if (verde.isDark) Color(0xFF20272B) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -277,11 +277,15 @@ fun AuthScreen(
                         AuthTab.entries.forEach { tab ->
                             val selected = activeTab == tab
                             val containerColor by animateColorAsState(
-                                targetValue = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                targetValue = if (selected) {
+                                    if (verde.isDark) Color(0xFF103629) else MaterialTheme.colorScheme.surface
+                                } else Color.Transparent,
                                 label = "authTabBg",
                             )
                             val labelColor by animateColorAsState(
-                                targetValue = if (selected) verde.accent else verde.textSecondary,
+                                targetValue = if (selected) {
+                                    if (verde.isDark) Color(0xFFD9FDD3) else verde.accent
+                                } else verde.textSecondary,
                                 label = "authTabText",
                             )
                             Box(
@@ -566,8 +570,8 @@ fun AuthScreen(
                     onClick = submitEmailAuth,
                     enabled = !isBusy,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = verde.accent,
-                        contentColor = Color.White,
+                        containerColor = verde.brandGreen,
+                        contentColor = if (verde.isDark) Color(0xFF0B1014) else Color.White,
                     ),
                     shape = RoundedCornerShape(24.dp),
                     modifier = Modifier
@@ -578,7 +582,7 @@ fun AuthScreen(
                     if (isSubmittingEmail || isCheckingAutoSignIn) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(20.dp),
-                            color = Color.White,
+                            color = if (verde.isDark) Color(0xFF0B1014) else Color.White,
                             strokeWidth = 2.dp,
                         )
                         Spacer(modifier = Modifier.width(10.dp))

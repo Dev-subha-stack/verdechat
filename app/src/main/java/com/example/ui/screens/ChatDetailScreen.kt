@@ -104,10 +104,14 @@ import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -125,6 +129,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberDatePickerState
+import java.util.Calendar
+import java.util.TimeZone
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -382,6 +389,7 @@ fun ChatDetailScreen(
     var inChatSearchOpen by remember { mutableStateOf(false) }
     var inChatQuery by remember { mutableStateOf("") }
     var activeSearchMatchPos by remember { mutableIntStateOf(0) }
+    var showJumpDatePicker by remember { mutableStateOf(false) }
     var micNotice by remember { mutableStateOf<String?>(null) }
     var pendingPreviewUris by remember(chat.id) { mutableStateOf<List<Uri>>(emptyList()) }
     var pendingPreviewInitialHd by remember(chat.id) { mutableStateOf(false) }
@@ -547,6 +555,7 @@ fun ChatDetailScreen(
         ActivityResultContracts.PickMultipleVisualMedia(20)
     ) { uris ->
         if (uris.isNotEmpty()) {
+            MediaHelper.recordPickedGalleryUris(context, uris)
             pendingPreviewInitialHd = false
             pendingPreviewUris = uris
         }
@@ -1176,6 +1185,21 @@ fun ChatDetailScreen(
                                         Icons.Filled.KeyboardArrowDown,
                                         contentDescription = "Next match",
                                         tint = verde.topBarContent.copy(alpha = if (searchMatchIds.isNotEmpty()) 1f else 0.4f),
+                                    )
+                                }
+                            }
+                            if (inChatQuery.isBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showJumpDatePicker = true
+                                    },
+                                    modifier = Modifier.testTag("in_chat_search_date_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CalendarMonth,
+                                        contentDescription = "Jump to date",
+                                        tint = verde.topBarContent,
                                     )
                                 }
                             }
@@ -3021,6 +3045,80 @@ fun ChatDetailScreen(
                 onSetDisappearingTimer(secs)
             },
         )
+    }
+
+    if (showJumpDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = System.currentTimeMillis(),
+        )
+        val pickerBg = if (verde.isDark) Color(0xFF13191D) else MaterialTheme.colorScheme.surface
+        DatePickerDialog(
+            onDismissRequest = { showJumpDatePicker = false },
+            colors = DatePickerDefaults.colors(containerColor = pickerBg),
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val utcMillis = datePickerState.selectedDateMillis
+                        showJumpDatePicker = false
+                        if (utcMillis != null) {
+                            val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                                timeInMillis = utcMillis
+                            }
+                            val localStart = Calendar.getInstance().apply {
+                                clear()
+                                set(
+                                    utcCal.get(Calendar.YEAR),
+                                    utcCal.get(Calendar.MONTH),
+                                    utcCal.get(Calendar.DAY_OF_MONTH),
+                                    0, 0, 0,
+                                )
+                            }.timeInMillis
+                            val targetIdx = filteredMessages.indexOfFirst { msg ->
+                                !msg.deletedForEveryone &&
+                                    (msg.createdAt?.toDate()?.time ?: 0L) >= localStart
+                            }
+                            if (targetIdx >= 0) {
+                                val targetMsg = filteredMessages[targetIdx]
+                                val headerOffset = 1 + if (chat.disappearingSeconds > 0L) 1 else 0
+                                focusedJumpMessageId = targetMsg.id
+                                scope.launch {
+                                    listState.animateScrollToItem(targetIdx + headerOffset)
+                                    delay(2400L)
+                                    if (focusedJumpMessageId == targetMsg.id) {
+                                        focusedJumpMessageId = null
+                                    }
+                                }
+                            } else {
+                                micNotice = "No messages found on or after that date."
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("in_chat_date_picker_confirm"),
+                ) {
+                    Text(
+                        text = "Jump",
+                        color = verde.brandGreen,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJumpDatePicker = false }) {
+                    Text("Cancel", color = verde.textSecondary)
+                }
+            },
+        ) {
+            DatePicker(
+                state = datePickerState,
+                colors = DatePickerDefaults.colors(
+                    containerColor = pickerBg,
+                    selectedDayContainerColor = verde.brandGreen,
+                    selectedDayContentColor = if (verde.isDark) Color(0xFF0B1014) else Color.White,
+                    todayDateBorderColor = verde.brandGreen,
+                    todayContentColor = verde.brandGreen,
+                ),
+            )
+        }
     }
 
     if (showInfoDialog) {

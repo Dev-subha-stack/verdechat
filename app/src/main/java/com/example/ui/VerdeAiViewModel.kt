@@ -1,10 +1,12 @@
 package com.example.ui
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.data.MediaHelper
 import com.example.data.VerdeAiClient
 import com.example.data.VerdeAiMessage
 import com.example.data.VerdeAiMode
@@ -30,8 +32,9 @@ class VerdeAiViewModel(
     context: Context,
     private val currentUserId: String,
 ) : ViewModel() {
+    private val appContext: Context = context.applicationContext
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
-        context.applicationContext.getString(R.string.firestore_database_id)
+        appContext.getString(R.string.firestore_database_id)
     )
 
     private val messagesCollection = db
@@ -54,8 +57,14 @@ class VerdeAiViewModel(
     private val _followUpSuggestions = MutableStateFlow<List<String>>(emptyList())
     val followUpSuggestions: StateFlow<List<String>> = _followUpSuggestions.asStateFlow()
 
+    private val _personalMemories = MutableStateFlow(
+        VerdeAiClient.getPersonalMemories(appContext, currentUserId)
+    )
+    val personalMemories: StateFlow<List<String>> = _personalMemories.asStateFlow()
+
     private var activeJob: Job? = null
     private var lastSubmittedPrompt: String? = null
+    private var lastSubmittedImageDataUrl: String? = null
     private var lastSentKey: String? = null
     private var lastSentAtMs: Long = 0L
 
@@ -82,14 +91,28 @@ class VerdeAiViewModel(
         _activeMode.value = mode
     }
 
-    fun sendPrompt(rawPrompt: String) {
+    fun addMemory(fact: String) {
+        _personalMemories.value = VerdeAiClient.addPersonalMemory(appContext, currentUserId, fact)
+    }
+
+    fun removeMemory(index: Int) {
+        _personalMemories.value = VerdeAiClient.removePersonalMemory(appContext, currentUserId, index)
+    }
+
+    fun clearMemories() {
+        VerdeAiClient.clearPersonalMemories(appContext, currentUserId)
+        _personalMemories.value = emptyList()
+    }
+
+    fun sendPrompt(rawPrompt: String, imageUri: Uri? = null) {
         val model = VerdeAiModel.DEFAULT
         val mode = _activeMode.value
         val clean = rawPrompt.trim().take(4_000)
-        if (clean.isEmpty() || _isGenerating.value) return
+        if ((clean.isEmpty() && imageUri == null) || _isGenerating.value) return
+        val promptForStorage = clean.ifBlank { "Analyze this image." }
 
         val now = System.currentTimeMillis()
-        val dedupeKey = clean.lowercase()
+        val dedupeKey = "${promptForStorage.lowercase()}_${imageUri?.toString().orEmpty()}"
         if (dedupeKey == lastSentKey && (now - lastSentAtMs) < SEND_DEBOUNCE_MS) return
         lastSentKey = dedupeKey
         lastSentAtMs = now
@@ -99,31 +122,59 @@ class VerdeAiViewModel(
         _streamingReply.value = ""
         _errorMessage.value = null
         _followUpSuggestions.value = emptyList()
-        lastSubmittedPrompt = clean
+        lastSubmittedPrompt = promptForStorage
 
         val userMsgId = "u_${now}_${UUID.randomUUID().toString().take(6)}"
-        val historySnapshot = messages.value.filterNot { it.id == userMsgId } + VerdeAiMessage(
-            id = userMsgId,
-            role = "user",
-            content = clean,
-            model = model.displayName,
-        )
 
         activeJob = viewModelScope.launch {
             try {
-                messagesCollection.document(userMsgId).set(
-                    mapOf(
-                        "role" to "user",
-                        "content" to clean,
-                        "model" to model.displayName,
-                        "createdAt" to FieldValue.serverTimestamp(),
+                val visionDataUrl = if (imageUri != null) {
+                    MediaHelper.encodeUriToDataUrl(
+                        context = appContext,
+                        uri = imageUri,
+                        maxBase64Len = 420_000,
+                        maxDimPx = 1280,
                     )
-                ).await()
+                } else null
+                if (imageUri != null && visionDataUrl == null) {
+                    _errorMessage.value = "Could not process the selected image. Try another photo or screenshot."
+                    return@launch
+                }
+                val thumbDataUrl = if (imageUri != null) {
+                    MediaHelper.encodeUriToDataUrl(
+                        context = appContext,
+                        uri = imageUri,
+                        maxBase64Len = 140_000,
+                        maxDimPx = 640,
+                    ) ?: visionDataUrl?.takeIf { it.length <= 220_000 }
+                } else null
+                lastSubmittedImageDataUrl = visionDataUrl
+
+                val historySnapshot = messages.value.filterNot { it.id == userMsgId } + VerdeAiMessage(
+                    id = userMsgId,
+                    role = "user",
+                    content = promptForStorage,
+                    model = model.displayName,
+                    imageDataUrl = thumbDataUrl,
+                )
+
+                val msgMap = buildMap<String, Any> {
+                    put("role", "user")
+                    put("content", promptForStorage)
+                    put("model", model.displayName)
+                    put("createdAt", FieldValue.serverTimestamp())
+                    if (!thumbDataUrl.isNullOrBlank()) {
+                        put("imageDataUrl", thumbDataUrl)
+                    }
+                }
+                messagesCollection.document(userMsgId).set(msgMap).await()
 
                 val result = VerdeAiClient.streamChatCompletion(
                     history = historySnapshot,
                     model = model,
                     mode = mode,
+                    personalMemories = _personalMemories.value,
+                    attachedImageDataUrl = visionDataUrl,
                     onDelta = { partial ->
                         _streamingReply.value = VerdeAiClient.stripFollowUpsFooterForDisplay(partial)
                     },
@@ -188,6 +239,8 @@ class VerdeAiViewModel(
                     },
                     model = model,
                     mode = mode,
+                    personalMemories = _personalMemories.value,
+                    attachedImageDataUrl = lastSubmittedImageDataUrl ?: historySnapshot.lastOrNull { it.isUser }?.imageDataUrl,
                     onDelta = { partial ->
                         _streamingReply.value = VerdeAiClient.stripFollowUpsFooterForDisplay(partial)
                     },
@@ -249,6 +302,8 @@ class VerdeAiViewModel(
                     history = trimmedHistory,
                     model = model,
                     mode = mode,
+                    personalMemories = _personalMemories.value,
+                    attachedImageDataUrl = trimmedHistory.lastOrNull { it.isUser }?.imageDataUrl,
                     onDelta = { partial ->
                         _streamingReply.value = VerdeAiClient.stripFollowUpsFooterForDisplay(partial)
                     },
