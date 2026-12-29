@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -161,6 +162,10 @@ fun VerdeAiScreen(
     onDismissError: () -> Unit,
     onNotice: (String) -> Unit,
     onBack: () -> Unit,
+    isAdmin: Boolean = false,
+    dailyImagesUsed: Int = 0,
+    onGenerateImage: (String) -> Unit = {},
+    onSaveGeneratedImage: (String) -> Unit = {},
 ) {
     val verde = LocalVerdeColors.current
     val context = LocalContext.current
@@ -170,9 +175,14 @@ fun VerdeAiScreen(
 
     var inputText by remember { mutableStateOf("") }
     var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var imageGenMode by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showMemoryDialog by remember { mutableStateOf(false) }
+    var fullscreenImage by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     val listState = rememberLazyListState()
+    val dailyLimit = com.example.data.VerdeAiWatermark.DAILY_IMAGE_LIMIT
+    val remainingImages = (dailyLimit - dailyImagesUsed).coerceAtLeast(0)
+    val isQuotaExhausted = !isAdmin && remainingImages <= 0
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -306,7 +316,7 @@ fun VerdeAiScreen(
                             .testTag("verde_ai_mode_strip"),
                     ) {
                         VerdeAiMode.entries.forEach { mode ->
-                            val selected = mode == activeMode
+                            val selected = !imageGenMode && mode == activeMode
                             Surface(
                                 color = if (selected) verde.accent.copy(alpha = if (verde.isDark) 0.28f else 0.16f)
                                 else verde.composerBackground,
@@ -320,6 +330,7 @@ fun VerdeAiScreen(
                                     .clip(RoundedCornerShape(16.dp))
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        imageGenMode = false
                                         onSelectMode(mode)
                                     }
                                     .testTag("verde_ai_mode_${mode.id.lowercase()}"),
@@ -337,6 +348,38 @@ fun VerdeAiScreen(
                                         color = if (selected) verde.accent else verde.textPrimary,
                                     )
                                 }
+                            }
+                        }
+                        Surface(
+                            color = if (imageGenMode) verde.brandGreen.copy(alpha = if (verde.isDark) 0.28f else 0.16f)
+                            else verde.composerBackground,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                width = if (imageGenMode) 1.dp else 0.5.dp,
+                                color = if (imageGenMode) verde.brandGreen else verde.divider,
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    attachedImageUri = null
+                                    imageGenMode = !imageGenMode
+                                }
+                                .testTag("verde_ai_mode_create_image"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(text = "🎨", fontSize = 13.sp)
+                                Text(
+                                    text = if (isAdmin) "Create image • ∞" else "Create image • $remainingImages/$dailyLimit",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (imageGenMode) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (imageGenMode) verde.brandGreen else verde.textPrimary,
+                                )
                             }
                         }
                     }
@@ -450,6 +493,7 @@ fun VerdeAiScreen(
                             ) { idx, msg ->
                                 val isLatestAssistant = !msg.isUser && idx == messages.lastIndex && !isGenerating
                                 VerdeAiMessageBubble(
+                                    messageId = msg.id,
                                     content = msg.content,
                                     isUser = msg.isUser,
                                     isStreaming = false,
@@ -463,19 +507,35 @@ fun VerdeAiScreen(
                                         onNotice("Code copied")
                                     },
                                     onShare = {
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, msg.content)
+                                        if (!msg.isUser && !msg.imageDataUrl.isNullOrBlank()) {
+                                            com.example.data.VerdeAiWatermark.shareImage(
+                                                context = context,
+                                                imageId = msg.id,
+                                                imageDataUrl = msg.imageDataUrl,
+                                                caption = msg.content,
+                                            )
+                                        } else {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, msg.content)
+                                            }
+                                            context.startActivity(Intent.createChooser(shareIntent, "Share VerdeAI reply"))
                                         }
-                                        context.startActivity(Intent.createChooser(shareIntent, "Share VerdeAI reply"))
                                     },
                                     onRegenerate = onRegenerateLast,
+                                    onSaveImage = if (!msg.isUser && !msg.imageDataUrl.isNullOrBlank()) {
+                                        { onSaveGeneratedImage(msg.imageDataUrl) }
+                                    } else null,
+                                    onOpenImage = if (!msg.imageDataUrl.isNullOrBlank()) {
+                                        { fullscreenImage = Triple(msg.id, msg.imageDataUrl, msg.content) }
+                                    } else null,
                                 )
                             }
 
                             if (streamingReply != null) {
                                 item(key = "streaming_assistant_bubble") {
                                     VerdeAiMessageBubble(
+                                        messageId = "streaming",
                                         content = streamingReply,
                                         isUser = false,
                                         isStreaming = true,
@@ -605,6 +665,30 @@ fun VerdeAiScreen(
                     }
                 }
 
+                AnimatedVisibility(visible = imageGenMode) {
+                    Surface(
+                        color = if (isQuotaExhausted) MaterialTheme.colorScheme.errorContainer
+                        else verde.brandGreen.copy(alpha = if (verde.isDark) 0.14f else 0.10f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("verde_ai_image_quota_banner"),
+                    ) {
+                        Text(
+                            text = when {
+                                isAdmin -> "Create Image • Admin unlimited • Watermarked with VerdeAI"
+                                isQuotaExhausted -> "Daily limit reached (3/3 images used today). Resets at midnight UTC."
+                                else -> "Create Image • $remainingImages of $dailyLimit left today • Watermarked with VerdeAI"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isQuotaExhausted) MaterialTheme.colorScheme.onErrorContainer else verde.brandGreen,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+
                 // Bottom Composer Pill
                 Row(
                     modifier = Modifier
@@ -636,8 +720,11 @@ fun VerdeAiScreen(
                             ) {
                                 if (inputText.isEmpty()) {
                                     Text(
-                                        text = if (attachedImageUri != null) "Ask about this photo..."
-                                        else "Ask VerdeAI (${activeMode.label.lowercase()})...",
+                                        text = when {
+                                            imageGenMode -> "Describe the image to create..."
+                                            attachedImageUri != null -> "Ask about this photo..."
+                                            else -> "Ask VerdeAI (${activeMode.label.lowercase()})..."
+                                        },
                                         color = verde.textSecondary,
                                         fontSize = 15.5.sp,
                                         maxLines = 1,
@@ -699,7 +786,11 @@ fun VerdeAiScreen(
                             }
                         }
                     } else {
-                        val canSend = inputText.isNotBlank() || attachedImageUri != null
+                        val canSend = if (imageGenMode) {
+                            inputText.isNotBlank() && !isQuotaExhausted
+                        } else {
+                            inputText.isNotBlank() || attachedImageUri != null
+                        }
                         Surface(
                             color = if (canSend) verde.brandGreen else verde.brandGreen.copy(alpha = 0.35f),
                             shape = CircleShape,
@@ -713,7 +804,16 @@ fun VerdeAiScreen(
                                     val uri = attachedImageUri
                                     inputText = ""
                                     attachedImageUri = null
-                                    onSendPrompt(prompt, uri)
+                                    val extractedImagePrompt = if (uri == null) {
+                                        VerdeAiClient.extractImageGenPrompt(prompt)
+                                    } else null
+                                    if (imageGenMode || extractedImagePrompt != null || prompt.trimStart().startsWith("/imagine ", ignoreCase = true)) {
+                                        val clean = extractedImagePrompt
+                                            ?: prompt.trimStart().removePrefix("/imagine ").removePrefix("/IMAGINE ").trim()
+                                        onGenerateImage(clean.ifBlank { prompt })
+                                    } else {
+                                        onSendPrompt(prompt, uri)
+                                    }
                                 }
                                 .testTag("verde_ai_send_button"),
                         ) {
@@ -768,6 +868,97 @@ fun VerdeAiScreen(
                 onNotice("Personal memory cleared")
             },
         )
+    }
+
+    fullscreenImage?.let { (imgId, dataUrl, caption) ->
+        val bmp = remember(imgId, dataUrl) {
+            com.example.data.VerdeAiWatermark.loadDisplayBitmap(context, imgId, dataUrl)?.asImageBitmap()
+        }
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { fullscreenImage = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.94f))
+                    .testTag("verde_ai_fullscreen_image_dialog"),
+            ) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = caption.ifBlank { "Generated VerdeAI image" },
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 76.dp),
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 16.dp),
+                ) {
+                    IconButton(
+                        onClick = { fullscreenImage = null },
+                        modifier = Modifier.testTag("verde_ai_fullscreen_close_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close preview",
+                            tint = Color.White,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = {
+                                onSaveGeneratedImage(dataUrl)
+                            },
+                            modifier = Modifier.testTag("verde_ai_fullscreen_save_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = "Save image",
+                                tint = verde.brandGreen,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                com.example.data.VerdeAiWatermark.shareImage(
+                                    context = context,
+                                    imageId = imgId,
+                                    imageDataUrl = dataUrl,
+                                    caption = caption,
+                                )
+                            },
+                            modifier = Modifier.testTag("verde_ai_fullscreen_share_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = "Share image",
+                                tint = Color.White,
+                            )
+                        }
+                    }
+                }
+                if (caption.isNotBlank()) {
+                    Text(
+                        text = caption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.85f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 22.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1012,6 +1203,7 @@ private fun VerdeAiWelcomeView(
 
 @Composable
 private fun VerdeAiMessageBubble(
+    messageId: String = "",
     content: String,
     isUser: Boolean,
     isStreaming: Boolean,
@@ -1021,18 +1213,13 @@ private fun VerdeAiMessageBubble(
     onCopyCode: (String) -> Unit,
     onShare: () -> Unit,
     onRegenerate: () -> Unit,
+    onSaveImage: (() -> Unit)? = null,
+    onOpenImage: (() -> Unit)? = null,
 ) {
     val verde = LocalVerdeColors.current
-    val decodedImage = remember(imageDataUrl) {
-        if (imageDataUrl.isNullOrBlank()) null
-        else runCatching {
-            val base64 = imageDataUrl.substringAfter("base64,", "")
-            if (base64.isEmpty()) null
-            else {
-                val bytes = Base64.decode(base64, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }
-        }.getOrNull()
+    val context = LocalContext.current
+    val decodedImage = remember(messageId, imageDataUrl) {
+        com.example.data.VerdeAiWatermark.loadDisplayBitmap(context, messageId, imageDataUrl)?.asImageBitmap()
     }
     val userBubbleColor = if (verde.isDark) Color(0xFF144D37) else verde.outgoingBubble
     val userBubbleTextColor = if (verde.isDark) Color(0xFFF7F8FA) else verde.textPrimary
@@ -1074,15 +1261,27 @@ private fun VerdeAiMessageBubble(
                     verticalArrangement = Arrangement.spacedBy(if (decodedImage != null) 6.dp else 0.dp),
                 ) {
                     if (decodedImage != null) {
-                        Image(
-                            bitmap = decodedImage,
-                            contentDescription = "Attached photo",
-                            contentScale = ContentScale.Crop,
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 220.dp)
-                                .clip(RoundedCornerShape(12.dp)),
-                        )
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (!isUser) Color(0xFF0B1014) else Color.Transparent)
+                                .then(
+                                    if (onOpenImage != null) Modifier.clickable(onClick = onOpenImage) else Modifier
+                                )
+                                .testTag(if (!isUser) "verde_ai_generated_image" else "verde_ai_attached_image"),
+                        ) {
+                            Image(
+                                bitmap = decodedImage,
+                                contentDescription = if (!isUser) "Generated VerdeAI image (tap to expand)" else "Attached photo",
+                                // Fit for generated images so the bottom-right VerdeAI watermark is never cropped
+                                contentScale = if (!isUser) ContentScale.Fit else ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = if (!isUser) 320.dp else 220.dp),
+                            )
+                        }
                     }
                     Box(modifier = Modifier.padding(horizontal = if (decodedImage != null) 8.dp else 0.dp)) {
                         if (isStreaming && content.isBlank()) {
@@ -1120,6 +1319,19 @@ private fun VerdeAiMessageBubble(
                             tint = verde.textSecondary,
                             modifier = Modifier.size(16.dp),
                         )
+                    }
+                    if (onSaveImage != null) {
+                        IconButton(
+                            onClick = onSaveImage,
+                            modifier = Modifier.testTag("verde_ai_save_image_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = "Save generated image",
+                                tint = verde.brandGreen,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                     IconButton(onClick = onShare) {
                         Icon(

@@ -127,8 +127,13 @@ test("Public directory query requires discoverable filter and blocks cross-user 
     })
   );
 
-  // Filtered query succeeds; unfiltered query fails
-  await assertSucceeds(bobDb.collection("users_public").where("discoverable", "==", true).get());
+  // Filtered ordered query succeeds; unfiltered query fails
+  await assertSucceeds(
+    bobDb.collection("users_public")
+      .where("discoverable", "==", true)
+      .orderBy("displayName", "asc")
+      .get()
+  );
   await assertFails(bobDb.collection("users_public").get());
   await assertFails(bobDb.collection("users_public").doc(ALICE_UID).update({ online: false }));
 });
@@ -366,6 +371,16 @@ test("Chats and messages enforce membership, sender integrity, and action-based 
       updatedAt: now,
     })
   );
+  // Already-burned message cannot be rewritten again via the burn branch
+  await assertFails(
+    bobDb.collection("chats").doc("chat_ab").collection("messages").doc("msg_burn").update({
+      text: "This message was deleted",
+      deletedForEveryone: true,
+      burnAfterRead: false,
+      messageType: "TEXT",
+      updatedAt: new Date(now.getTime() + 500),
+    })
+  );
   await assertSucceeds(
     bobDb.collection("chats").doc("chat_ab").update({
       pinnedMessageId: "msg_1",
@@ -381,6 +396,7 @@ test("Statuses, Channels, and Communities enforce ownership and query alignment"
   const past = new Date(Date.now() - 3000);
   const now = new Date(Date.now() - 1000);
 
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
   await assertSucceeds(
     aliceDb.collection("statuses").doc("st_1").set({
       authorId: ALICE_UID,
@@ -388,18 +404,32 @@ test("Statuses, Channels, and Communities enforce ownership and query alignment"
       statusType: "TEXT",
       text: "Shipping VerdeChat!",
       backgroundColorHex: 0xff00a884,
-      visibility: "PUBLIC",
+      visibility: "PRIVATE",
+      audienceMode: "ALL",
+      allowedUids: [ALICE_UID, BOB_UID],
       viewedBy: [ALICE_UID],
+      likedBy: [],
       createdAt: past,
       updatedAt: past,
     })
   );
 
-  await assertSucceeds(bobDb.collection("statuses").where("visibility", "==", "PUBLIC").get());
+  await assertSucceeds(
+    bobDb.collection("statuses").where("allowedUids", "array-contains", BOB_UID).get()
+  );
   await assertFails(bobDb.collection("statuses").get());
+  await assertFails(charlieDb.collection("statuses").doc("st_1").get());
+  // Owner cannot reopen a private status to PUBLIC
+  await assertFails(
+    aliceDb.collection("statuses").doc("st_1").update({
+      visibility: "PUBLIC",
+      updatedAt: now,
+    })
+  );
   await assertSucceeds(
     bobDb.collection("statuses").doc("st_1").update({
       viewedBy: [ALICE_UID, BOB_UID],
+      likedBy: [BOB_UID],
       updatedAt: now,
     })
   );
@@ -557,10 +587,23 @@ test("Chat lastMessageReadBy, high-res media limits, and WebRTC call signaling r
   await assertSucceeds(
     bobDb.collection("call_sessions").where("memberUids", "array-contains", BOB_UID).get()
   );
+  // Callee cannot overwrite caller's offerSdp, and caller cannot overwrite callee's answerSdp
+  await assertFails(
+    bobDb.collection("call_sessions").doc("sess_1").update({
+      offerSdp: "v=0\r\nspoofed\r\n",
+      updatedAt: now,
+    })
+  );
   await assertSucceeds(
     bobDb.collection("call_sessions").doc("sess_1").update({
       status: "CONNECTED",
       answerSdp: "v=0\r\no=- 456 2 IN IP4 127.0.0.1\r\n",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("call_sessions").doc("sess_1").update({
+      answerSdp: "v=0\r\nspoofed\r\n",
       updatedAt: now,
     })
   );
@@ -798,7 +841,7 @@ test("Hardened rules block cross-user list/map overwrites, follower spoofing, pr
     })
   );
 
-  // Bob cannot wipe Alice's status view or reaction
+  // Bob cannot wipe Alice's status view, like, or reaction
   await assertSucceeds(
     aliceDb.collection("statuses").doc("st_guard").set({
       authorId: ALICE_UID,
@@ -806,8 +849,11 @@ test("Hardened rules block cross-user list/map overwrites, follower spoofing, pr
       statusType: "TEXT",
       text: "Hello!",
       backgroundColorHex: 0xff00a884,
-      visibility: "PUBLIC",
+      visibility: "PRIVATE",
+      audienceMode: "ALL",
+      allowedUids: [ALICE_UID, BOB_UID],
       viewedBy: [ALICE_UID],
+      likedBy: [ALICE_UID],
       reactions: { [ALICE_UID]: "🔥" },
       createdAt: past,
       updatedAt: past,
@@ -820,9 +866,16 @@ test("Hardened rules block cross-user list/map overwrites, follower spoofing, pr
       updatedAt: now,
     })
   );
+  await assertFails(
+    bobDb.collection("statuses").doc("st_guard").update({
+      likedBy: [BOB_UID],
+      updatedAt: now,
+    })
+  );
   await assertSucceeds(
     bobDb.collection("statuses").doc("st_guard").update({
       viewedBy: [ALICE_UID, BOB_UID],
+      likedBy: [ALICE_UID, BOB_UID],
       [`reactions.${BOB_UID}`]: "❤️",
       updatedAt: now,
     })
@@ -1057,3 +1110,259 @@ test("FCM tokens subcollection is strictly isolated to owning user", async () =>
     aliceDb.collection("users").doc(ALICE_UID).collection("fcm_tokens").doc(tokenDocId).delete()
   );
 });
+
+test("VerdeAI ai_messages allow compact imageDataUrl and block invalid or cross-user access", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_messages").doc("ai_img_1").set({
+      role: "user",
+      content: "Describe this screenshot",
+      model: "verde-1.2",
+      imageDataUrl: "data:image/jpeg;base64," + "a".repeat(2000),
+      createdAt: now,
+    })
+  );
+  // Reject non-image URL or oversized payload
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_messages").doc("ai_img_bad").set({
+      role: "user",
+      content: "Bad attachment",
+      imageDataUrl: "https://example.com/evil.png",
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_messages").doc("ai_img_huge").set({
+      role: "user",
+      content: "Too huge",
+      imageDataUrl: "data:image/jpeg;base64," + "a".repeat(260000),
+      createdAt: now,
+    })
+  );
+  // Bob cannot read Alice's AI messages
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("ai_messages").doc("ai_img_1").get()
+  );
+});
+
+test("Admin Center config rules, public channel moderation, and strict privacy isolation", async () => {
+  const adminDb = testEnv.authenticatedContext("admin_uid", {
+    email: "romendraroy4@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const unverifiedAdminDb = testEnv.authenticatedContext("admin_unverified", {
+    email: "romendraroy4@gmail.com",
+    email_verified: false,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 2000);
+  const now = new Date(Date.now() - 1000);
+
+  const systemPayload = {
+    announcementEnabled: true,
+    announcementId: "ann_1",
+    announcementTitle: "Scheduled update",
+    announcementBody: "VerdeChat 2.0 rolls out tonight.",
+    announcementSeverity: "UPDATE",
+    maintenanceEnabled: false,
+    maintenanceTitle: "Back soon",
+    maintenanceMessage: "Quick maintenance in progress.",
+    updatedAt: now,
+  };
+  const flagsPayload = {
+    verdeAiEnabled: true,
+    callsEnabled: true,
+    statusesEnabled: true,
+    channelsEnabled: true,
+    gifsEnabled: false,
+    stickersEnabled: true,
+    updatedAt: now,
+  };
+
+  // Non-admin and unverified admin cannot write system_status or feature_flags
+  await assertFails(aliceDb.collection("app_config").doc("system_status").set(systemPayload));
+  await assertFails(unverifiedAdminDb.collection("app_config").doc("system_status").set(systemPayload));
+  await assertFails(bobDb.collection("app_config").doc("feature_flags").set(flagsPayload));
+
+  // Verified admin can write valid payloads; invalid severity fails
+  await assertSucceeds(adminDb.collection("app_config").doc("system_status").set(systemPayload));
+  await assertFails(
+    adminDb.collection("app_config").doc("system_status").set({
+      ...systemPayload,
+      announcementSeverity: "CRITICAL",
+    })
+  );
+  await assertSucceeds(adminDb.collection("app_config").doc("feature_flags").set(flagsPayload));
+
+  // Signed-in users can get (not list) config docs
+  await assertSucceeds(aliceDb.collection("app_config").doc("system_status").get());
+  await assertSucceeds(bobDb.collection("app_config").doc("feature_flags").get());
+  await assertFails(aliceDb.collection("app_config").get());
+
+  // Public channel moderation: admin can delete public posts/channels; Bob cannot
+  await assertSucceeds(
+    aliceDb.collection("channels").doc("ch_mod").set({
+      ownerId: ALICE_UID,
+      name: "Moderation Test",
+      description: "Public feed",
+      visibility: "PUBLIC",
+      followerUids: [ALICE_UID],
+      followerCount: 1,
+      lastPostText: "Hello",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("channels").doc("ch_mod").collection("posts").doc("p_mod").set({
+      channelId: "ch_mod",
+      ownerId: ALICE_UID,
+      text: "Sample post",
+      visibility: "PUBLIC",
+      reactions: {},
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(bobDb.collection("channels").doc("ch_mod").collection("posts").doc("p_mod").delete());
+  await assertFails(bobDb.collection("channels").doc("ch_mod").delete());
+  await assertSucceeds(adminDb.collection("channels").doc("ch_mod").collection("posts").doc("p_mod").delete());
+  await assertSucceeds(adminDb.collection("channels").doc("ch_mod").delete());
+
+  // Strict privacy invariant: admin CANNOT read private user data, chats, statuses, calls, or AI messages
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      about: "Private",
+      readReceipts: true,
+      themeMode: "DARK",
+      wallpaperId: "doodle",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_messages").doc("ai_priv").set({
+      role: "user",
+      content: "Private AI prompt",
+      createdAt: past,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_priv").set({
+      chatType: "DIRECT",
+      title: "",
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      adminUids: [ALICE_UID, BOB_UID],
+      lastMessageText: "Secret",
+      lastMessageType: "TEXT",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageSenderName: "Alice",
+      archivedBy: [],
+      pinnedBy: [],
+      mutedBy: [],
+      favoritedBy: [],
+      typingUids: [],
+      disappearingSeconds: 0,
+      requestStatus: "PENDING",
+      requestedBy: ALICE_UID,
+      requestRecipientUid: BOB_UID,
+      requestIntroSent: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chat_priv").update({
+      requestStatus: "ACCEPTED",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("statuses").doc("st_priv").set({
+      authorId: ALICE_UID,
+      authorName: "Alice",
+      statusType: "TEXT",
+      text: "Private status",
+      backgroundColorHex: 0xff00a884,
+      visibility: "PRIVATE",
+      audienceMode: "ALL",
+      allowedUids: [ALICE_UID, BOB_UID],
+      viewedBy: [ALICE_UID],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(adminDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(adminDb.collection("users").doc(ALICE_UID).collection("ai_messages").doc("ai_priv").get());
+  await assertFails(adminDb.collection("chats").doc("chat_priv").get());
+  await assertFails(adminDb.collection("statuses").doc("st_priv").get());
+  await assertFails(adminDb.collection("chats").get());
+});
+
+test("VerdeAI daily image quota enforces 3/day for users and exempts admin", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const adminUid = "admin_quota_uid";
+  const adminDb = testEnv.authenticatedContext(adminUid, {
+    email: "romendraroy4@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const day = "2026-12-29";
+  const past = new Date(Date.now() - 1000);
+
+  const aliceRef = aliceDb.collection("users").doc(ALICE_UID).collection("ai_usage").doc(day);
+  // Cannot create starting at 0 or 4
+  await assertFails(aliceRef.set({ dateKey: day, imageGenCount: 0, updatedAt: past }));
+  await assertFails(aliceRef.set({ dateKey: day, imageGenCount: 4, updatedAt: past }));
+  // Valid increments: 1 -> 2 -> 3
+  await assertSucceeds(aliceRef.set({ dateKey: day, imageGenCount: 1, updatedAt: past }));
+  await assertFails(aliceRef.update({ dateKey: day, imageGenCount: 3, updatedAt: past })); // cannot skip +1
+  await assertSucceeds(aliceRef.update({ dateKey: day, imageGenCount: 2, updatedAt: past }));
+  await assertSucceeds(aliceRef.update({ dateKey: day, imageGenCount: 3, updatedAt: past }));
+  // 4th blocked for regular user
+  await assertFails(aliceRef.update({ dateKey: day, imageGenCount: 4, updatedAt: past }));
+  // Cannot reset or delete
+  await assertFails(aliceRef.update({ dateKey: day, imageGenCount: 0, updatedAt: past }));
+  await assertFails(aliceRef.delete());
+  // Bob cannot read or modify Alice's quota
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("ai_usage").doc(day).get());
+
+  // Admin can exceed 3/day
+  const adminRef = adminDb.collection("users").doc(adminUid).collection("ai_usage").doc(day);
+  await assertSucceeds(adminRef.set({ dateKey: day, imageGenCount: 1, updatedAt: past }));
+  await assertSucceeds(adminRef.update({ dateKey: day, imageGenCount: 2, updatedAt: past }));
+  await assertSucceeds(adminRef.update({ dateKey: day, imageGenCount: 3, updatedAt: past }));
+  await assertSucceeds(adminRef.update({ dateKey: day, imageGenCount: 4, updatedAt: past }));
+
+  // Unverified tester@verdechat.test cannot claim admin privileges
+  const unverifiedTestUid = "unverified_tester_uid";
+  const unverifiedTestDb = testEnv.authenticatedContext(unverifiedTestUid, {
+    email: "tester@verdechat.test",
+    email_verified: false,
+  }).firestore();
+  const uRef = unverifiedTestDb.collection("users").doc(unverifiedTestUid).collection("ai_usage").doc(day);
+  await assertSucceeds(uRef.set({ dateKey: day, imageGenCount: 1, updatedAt: past }));
+  await assertSucceeds(uRef.update({ dateKey: day, imageGenCount: 2, updatedAt: past }));
+  await assertSucceeds(uRef.update({ dateKey: day, imageGenCount: 3, updatedAt: past }));
+  await assertFails(uRef.update({ dateKey: day, imageGenCount: 4, updatedAt: past }));
+
+  // Verified tester@verdechat.test IS admin and can exceed 3/day
+  const verifiedTestUid = "verified_tester_uid";
+  const verifiedTestDb = testEnv.authenticatedContext(verifiedTestUid, {
+    email: "tester@verdechat.test",
+    email_verified: true,
+  }).firestore();
+  const vRef = verifiedTestDb.collection("users").doc(verifiedTestUid).collection("ai_usage").doc(day);
+  await assertSucceeds(vRef.set({ dateKey: day, imageGenCount: 1, updatedAt: past }));
+  await assertSucceeds(vRef.update({ dateKey: day, imageGenCount: 2, updatedAt: past }));
+  await assertSucceeds(vRef.update({ dateKey: day, imageGenCount: 3, updatedAt: past }));
+  await assertSucceeds(vRef.update({ dateKey: day, imageGenCount: 4, updatedAt: past }));
+});
+

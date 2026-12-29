@@ -4,11 +4,14 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AdminOverviewStats
 import com.example.data.CallDirection
 import com.example.data.CallLog
 import com.example.data.CallSession
 import com.example.data.CallStatus
 import com.example.data.CallType
+import com.example.data.FeatureFlagsConfig
+import com.example.data.SystemStatusConfig
 import com.example.data.Channel
 import com.example.data.ChannelPost
 import com.example.data.ChatMessage
@@ -158,6 +161,33 @@ class MessagingViewModel(
             MutableStateFlow(emptyList<FeedbackReport>()).asStateFlow()
         }
 
+    val systemStatus: StateFlow<SystemStatusConfig> =
+        repository.observeSystemStatus()
+            .catch { error ->
+                if (error is CancellationException) throw error
+                emit(SystemStatusConfig())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = SystemStatusConfig(),
+            )
+
+    val featureFlags: StateFlow<FeatureFlagsConfig> =
+        repository.observeFeatureFlags()
+            .catch { error ->
+                if (error is CancellationException) throw error
+                emit(FeatureFlagsConfig())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = FeatureFlagsConfig(),
+            )
+
+    private val _adminOverviewStats = MutableStateFlow<UiState<AdminOverviewStats>>(UiState.Loading)
+    val adminOverviewStats: StateFlow<UiState<AdminOverviewStats>> = _adminOverviewStats.asStateFlow()
+
     private val dispatchingScheduledIds = mutableSetOf<String>()
 
     private val _optimisticReadFingerprints = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -255,9 +285,20 @@ class MessagingViewModel(
         repository.observePublicUsers()
             .toUiStateFlow("publicUsers", "Unable to load directory")
 
+    private val chatsLimit = MutableStateFlow(50L)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val chats: StateFlow<UiState<List<ChatThread>>> =
-        repository.observeChats(currentUserId)
+        chatsLimit
+            .flatMapLatest { limit -> repository.observeChats(currentUserId, limit) }
             .toUiStateFlow("chats", "Unable to load chats", SharingStarted.Eagerly)
+
+    fun loadMoreChats() {
+        val next = (chatsLimit.value + 50L).coerceAtMost(100L)
+        if (next != chatsLimit.value) {
+            chatsLimit.value = next
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -482,17 +523,38 @@ class MessagingViewModel(
             }
         }.toUiStateFlow("statuses", "Unable to load status updates")
 
+    private val channelsLimit = MutableStateFlow(30L)
+    private val callLogsLimit = MutableStateFlow(50L)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val channels: StateFlow<UiState<List<Channel>>> =
-        repository.observeChannels()
+        channelsLimit
+            .flatMapLatest { limit -> repository.observeChannels(limit) }
             .toUiStateFlow("channels", "Unable to load channels")
+
+    fun loadMoreChannels() {
+        val next = (channelsLimit.value + 30L).coerceAtMost(120L)
+        if (next != channelsLimit.value) {
+            channelsLimit.value = next
+        }
+    }
 
     val communities: StateFlow<UiState<List<Community>>> =
         repository.observeCommunities(currentUserId)
             .toUiStateFlow("communities", "Unable to load communities")
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val callLogs: StateFlow<UiState<List<CallLog>>> =
-        repository.observeCallLogs(currentUserId)
+        callLogsLimit
+            .flatMapLatest { limit -> repository.observeCallLogs(currentUserId, limit) }
             .toUiStateFlow("callLogs", "Unable to load call logs")
+
+    fun loadMoreCallLogs() {
+        val next = (callLogsLimit.value + 50L).coerceAtMost(200L)
+        if (next != callLogsLimit.value) {
+            callLogsLimit.value = next
+        }
+    }
 
     private val messageLimits = mutableMapOf<String, MutableStateFlow<Long>>()
     private val messageFlows = mutableMapOf<String, StateFlow<UiState<List<ChatMessage>>>>()
@@ -530,7 +592,7 @@ class MessagingViewModel(
 
     fun allStarredMessages(chatIds: List<String>): Flow<List<ChatMessage>> {
         if (chatIds.isEmpty()) return flowOf(emptyList())
-        val flows = chatIds.distinct().map { messagesForChat(it) }
+        val flows = chatIds.distinct().take(25).map { messagesForChat(it) }
         return combine(flows) { states ->
             states.flatMap { state ->
                 (state as? UiState.Success)?.data.orEmpty()
@@ -912,14 +974,16 @@ class MessagingViewModel(
                 mediaData = stickerSource,
                 replyTo = replyTo,
             ).onSuccess {
-                repository.recordStickerUsed(stickerSource, label)
+                val knownExists = if (savedStickers.value.any { it.url == stickerSource.trim() }) true else null
+                repository.recordStickerUsed(stickerSource, label, knownExists = knownExists)
             }.onFailure { _events.tryEmit(it.localizedMessage ?: "Failed to send sticker") }
         }
     }
 
     fun toggleStickerFavorite(url: String, title: String, makeFavorite: Boolean) {
         viewModelScope.launch {
-            repository.toggleStickerFavorite(url, title, makeFavorite)
+            val knownExists = if (savedStickers.value.any { it.url == url.trim() }) true else null
+            repository.toggleStickerFavorite(url, title, makeFavorite, knownExists = knownExists)
                 .onSuccess {
                     _events.tryEmit(
                         if (makeFavorite) "Sticker saved to Favorites" else "Removed from Favorite stickers"
@@ -1981,6 +2045,78 @@ class MessagingViewModel(
                     _events.tryEmit(if (count > 0) "Call log cleared" else "Call log is already empty")
                 }
                 .onFailure { _events.tryEmit(it.localizedMessage ?: "Could not clear call log") }
+        }
+    }
+
+    fun refreshAdminOverviewStats() {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            _adminOverviewStats.value = UiState.Loading
+            repository.fetchAdminOverviewStats()
+                .onSuccess { stats ->
+                    _adminOverviewStats.value = UiState.Success(stats)
+                }
+                .onFailure { err ->
+                    _adminOverviewStats.value = UiState.Error(err.localizedMessage ?: "Unable to load stats")
+                }
+        }
+    }
+
+    fun saveSystemStatus(config: SystemStatusConfig, onDone: (Boolean) -> Unit = {}) {
+        if (!isAdmin) {
+            onDone(false)
+            return
+        }
+        viewModelScope.launch {
+            repository.saveSystemStatus(config)
+                .onSuccess {
+                    _events.tryEmit("System settings saved")
+                    onDone(true)
+                }
+                .onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Could not save system settings")
+                    onDone(false)
+                }
+        }
+    }
+
+    fun saveFeatureFlags(flags: FeatureFlagsConfig, onDone: (Boolean) -> Unit = {}) {
+        if (!isAdmin) {
+            onDone(false)
+            return
+        }
+        viewModelScope.launch {
+            repository.saveFeatureFlags(flags)
+                .onSuccess {
+                    _events.tryEmit("Feature switches updated")
+                    onDone(true)
+                }
+                .onFailure { err ->
+                    _events.tryEmit(err.localizedMessage ?: "Could not update feature switches")
+                    onDone(false)
+                }
+        }
+    }
+
+    fun deleteChannelPostAsAdmin(channelId: String, postId: String) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            repository.deleteChannelPostAsAdmin(channelId, postId)
+                .onSuccess { _events.tryEmit("Public post removed") }
+                .onFailure { err -> _events.tryEmit(err.localizedMessage ?: "Could not remove post") }
+        }
+    }
+
+    fun deleteChannelAsAdmin(channelId: String, channelName: String, onDeleted: () -> Unit = {}) {
+        if (!isAdmin) return
+        viewModelScope.launch {
+            repository.deleteChannelAsAdmin(channelId)
+                .onSuccess {
+                    _events.tryEmit("Channel \"$channelName\" removed")
+                    refreshAdminOverviewStats()
+                    onDeleted()
+                }
+                .onFailure { err -> _events.tryEmit(err.localizedMessage ?: "Could not remove channel") }
         }
     }
 

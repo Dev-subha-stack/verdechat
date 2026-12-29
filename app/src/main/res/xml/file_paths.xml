@@ -6,4 +6,7 @@
     <cache-path
         name="camera_videos"
         path="camera_videos/" />
+    <cache-path
+        name="verde_ai_images"
+        path="verde_ai_images/" />
 </paths>

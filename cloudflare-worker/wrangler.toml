@@ -1,0 +1,15 @@
+name = "verdeai-workers-proxy"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[ai]
+binding = "AI"
+
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0455683572"
+ADMIN_EMAIL = "romendraroy4@gmail.com"
+
+# Optional: uncomment after running `npx wrangler kv namespace create QUOTA_KV`
+# [[kv_namespaces]]
+# binding = "QUOTA_KV"
+# id = "YOUR_KV_NAMESPACE_ID"

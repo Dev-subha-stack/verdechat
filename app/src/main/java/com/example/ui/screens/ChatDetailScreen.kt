@@ -341,6 +341,8 @@ fun ChatDetailScreen(
     },
     isVerdeAiThinking: Boolean = false,
     onAskVerdeAi: (String, List<ChatMessage>) -> Unit = { _, _ -> },
+    gifsEnabled: Boolean = true,
+    stickersEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2539,20 +2541,49 @@ fun ChatDetailScreen(
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 4.dp),
+                                        modifier = Modifier.padding(horizontal = 2.dp),
                                     ) {
                                         if (!isIntroTextOnlyMode) {
                                             IconButton(
                                                 onClick = {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    showEmojiDrawer = !showEmojiDrawer
+                                                    if (!gifsEnabled) {
+                                                        micNotice = "GIFs are temporarily paused"
+                                                    } else {
+                                                        showEmojiDrawer = false
+                                                        showGifPicker = !showGifPicker
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag("composer_gif_button"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.GifBox,
+                                                    contentDescription = stringResource(id = R.string.composer_gif_cd),
+                                                    tint = if (!gifsEnabled) verde.textSecondary.copy(alpha = 0.4f)
+                                                    else if (showGifPicker) verde.accent else verde.textSecondary,
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    if (!stickersEnabled) {
+                                                        micNotice = "Stickers are temporarily paused"
+                                                    } else {
+                                                        showGifPicker = false
+                                                        showEmojiDrawer = !showEmojiDrawer
+                                                    }
                                                 },
                                                 modifier = Modifier.testTag("composer_stickers_button"),
                                             ) {
                                                 Icon(
                                                     imageVector = if (showEmojiDrawer) Icons.Filled.Keyboard else Icons.Filled.StickyNote2,
-                                                    contentDescription = if (showEmojiDrawer) "Show keyboard" else "Emoji and stickers",
-                                                    tint = if (showEmojiDrawer) verde.accent else verde.textSecondary,
+                                                    contentDescription = stringResource(
+                                                        id = if (showEmojiDrawer) R.string.composer_keyboard_cd else R.string.composer_stickers_cd
+                                                    ),
+                                                    tint = if (!stickersEnabled) verde.textSecondary.copy(alpha = 0.4f)
+                                                    else if (showEmojiDrawer) verde.accent else verde.textSecondary,
+                                                    modifier = Modifier.size(22.dp),
                                                 )
                                             }
                                         } else {

@@ -19,7 +19,7 @@ service cloud.firestore {
       return isSignedIn() &&
              ('email' in request.auth.token) &&
              request.auth.token.email is string &&
-             request.auth.token.email.lower() == 'romendraroy4@gmail.com' &&
+             request.auth.token.email.lower() in ['romendraroy4@gmail.com', 'tester@verdechat.test'] &&
              request.auth.token.email_verified == true;
     }
 
@@ -364,13 +364,38 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow create: if isOwner(userId) && isValidId(msgId) &&
                          incoming().keys().hasAll(['role', 'content', 'createdAt']) &&
-                         incoming().keys().hasOnly(['role', 'content', 'model', 'createdAt']) &&
+                         incoming().keys().hasOnly(['role', 'content', 'model', 'imageDataUrl', 'createdAt']) &&
                          incoming().role in ['user', 'assistant'] &&
                          incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 16000 &&
                          (!('model' in incoming()) || (incoming().model is string && incoming().model.size() <= 80)) &&
+                         (!('imageDataUrl' in incoming()) || (incoming().imageDataUrl is string && incoming().imageDataUrl.size() <= 250000 && incoming().imageDataUrl.matches('^data:image/.*'))) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time;
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(msgId);
+      }
+
+      // Daily VerdeAI image generation quota strictly owned by userId (3/day max; admin exempt)
+      match /ai_usage/{dateKey} {
+        allow get: if isOwner(userId) && dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+        allow list: if false;
+        allow create: if isOwner(userId) &&
+                         dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+                         incoming().keys().hasAll(['dateKey', 'imageGenCount', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['dateKey', 'imageGenCount', 'updatedAt']) &&
+                         incoming().dateKey == dateKey &&
+                         incoming().imageGenCount is int &&
+                         incoming().imageGenCount == 1 &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow update: if isOwner(userId) &&
+                         dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+                         incoming().keys().hasAll(['dateKey', 'imageGenCount', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['dateKey', 'imageGenCount', 'updatedAt']) &&
+                         incoming().dateKey == existing().dateKey &&
+                         incoming().imageGenCount is int &&
+                         incoming().imageGenCount == existing().imageGenCount + 1 &&
+                         (isAdmin() ? incoming().imageGenCount <= 10000 : incoming().imageGenCount <= 3) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow delete: if false;
       }
 
       // VerdeAI multi-thread conversation history strictly owned by userId
@@ -401,10 +426,11 @@ service cloud.firestore {
           allow list: if isOwner(userId) && isValidId(threadId);
           allow create: if isOwner(userId) && isValidId(threadId) && isValidId(msgId) &&
                            incoming().keys().hasAll(['role', 'content', 'createdAt']) &&
-                           incoming().keys().hasOnly(['role', 'content', 'model', 'createdAt']) &&
+                           incoming().keys().hasOnly(['role', 'content', 'model', 'imageDataUrl', 'createdAt']) &&
                            incoming().role in ['user', 'assistant'] &&
                            incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 16000 &&
                            (!('model' in incoming()) || (incoming().model is string && incoming().model.size() <= 80)) &&
+                           (!('imageDataUrl' in incoming()) || (incoming().imageDataUrl is string && incoming().imageDataUrl.size() <= 250000 && incoming().imageDataUrl.matches('^data:image/.*'))) &&
                            incoming().createdAt is timestamp && incoming().createdAt <= request.time;
           allow update: if false;
           allow delete: if isOwner(userId) && isValidId(threadId) && isValidId(msgId);
@@ -612,6 +638,7 @@ service cloud.firestore {
                              (!('mediaPurged' in incoming()) || incoming().mediaPurged == true)) ||
                            (('burnAfterRead' in existing()) &&
                              existing().burnAfterRead == true &&
+                             existing().deletedForEveryone == false &&
                              incoming().deletedForEveryone == true &&
                              incoming().text == 'This message was deleted' &&
                              incoming().messageType == 'TEXT' &&
@@ -665,6 +692,7 @@ service cloud.firestore {
                        (
                          (
                            existing().authorId == request.auth.uid &&
+                           incoming().visibility == 'PRIVATE' &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['visibility', 'allowedUids', 'updatedAt'])
                          ) ||
                          (
@@ -703,7 +731,10 @@ service cloud.firestore {
                          ) ||
                          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'lastPostText', 'updatedAt']))
                        );
-      allow delete: if isSignedIn() && isValidId(channelId) && existing().ownerId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(channelId) && (
+                       existing().ownerId == request.auth.uid ||
+                       (isAdmin() && existing().visibility == 'PUBLIC')
+                     );
 
       match /posts/{postId} {
         allow get: if isSignedIn() && isValidId(channelId) && isValidId(postId) && resource != null && existing().visibility == 'PUBLIC';
@@ -724,7 +755,10 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt']) &&
                          mapOnlyChangedSelf(existing().reactions, incoming().reactions, request.auth.uid);
-        allow delete: if isSignedIn() && isValidId(channelId) && isValidId(postId) && existing().ownerId == request.auth.uid;
+        allow delete: if isSignedIn() && isValidId(channelId) && isValidId(postId) && (
+                         existing().ownerId == request.auth.uid ||
+                         (isAdmin() && existing().visibility == 'PUBLIC')
+                       );
       }
     }
 
@@ -767,7 +801,9 @@ service cloud.firestore {
                        incoming().memberUids == existing().memberUids &&
                        incoming().callType == existing().callType &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offerSdp', 'answerSdp', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offerSdp', 'answerSdp', 'updatedAt']) &&
+                       (!('offerSdp' in incoming().diff(existing()).affectedKeys()) || request.auth.uid == existing().callerUid) &&
+                       (!('answerSdp' in incoming().diff(existing()).affectedKeys()) || request.auth.uid == existing().calleeUid);
       allow delete: if isSignedIn() && isValidId(sessionId) && (request.auth.uid in existing().memberUids);
 
       match /candidates/{candidateId} {
@@ -850,6 +886,60 @@ service cloud.firestore {
                                incoming().keys().hasAll(['knowledge', 'updatedAt']) &&
                                incoming().keys().hasOnly(['knowledge', 'updatedAt']) &&
                                incoming().knowledge is string && incoming().knowledge.size() <= 4000 &&
+                               incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 11. Global Announcement Banner & Maintenance Mode (read by signed-in users, managed strictly by admin)
+    match /app_config/system_status {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+                               incoming().keys().hasAll([
+                                 'announcementEnabled', 'announcementId', 'announcementTitle',
+                                 'announcementBody', 'announcementSeverity',
+                                 'maintenanceEnabled', 'maintenanceTitle', 'maintenanceMessage',
+                                 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'announcementEnabled', 'announcementId', 'announcementTitle',
+                                 'announcementBody', 'announcementSeverity',
+                                 'maintenanceEnabled', 'maintenanceTitle', 'maintenanceMessage',
+                                 'updatedAt'
+                               ]) &&
+                               incoming().announcementEnabled is bool &&
+                               incoming().announcementId is string && incoming().announcementId.size() <= 80 &&
+                               incoming().announcementTitle is string && incoming().announcementTitle.size() <= 80 &&
+                               incoming().announcementBody is string && incoming().announcementBody.size() <= 280 &&
+                               incoming().announcementSeverity in ['INFO', 'UPDATE', 'WARNING'] &&
+                               incoming().maintenanceEnabled is bool &&
+                               incoming().maintenanceTitle is string && incoming().maintenanceTitle.size() <= 80 &&
+                               incoming().maintenanceMessage is string && incoming().maintenanceMessage.size() <= 280 &&
+                               incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 12. Remote Feature Flags (read by signed-in users, managed strictly by admin)
+    match /app_config/feature_flags {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+                               incoming().keys().hasAll([
+                                 'verdeAiEnabled', 'callsEnabled', 'statusesEnabled',
+                                 'channelsEnabled', 'gifsEnabled', 'stickersEnabled',
+                                 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'verdeAiEnabled', 'callsEnabled', 'statusesEnabled',
+                                 'channelsEnabled', 'gifsEnabled', 'stickersEnabled',
+                                 'updatedAt'
+                               ]) &&
+                               incoming().verdeAiEnabled is bool &&
+                               incoming().callsEnabled is bool &&
+                               incoming().statusesEnabled is bool &&
+                               incoming().channelsEnabled is bool &&
+                               incoming().gifsEnabled is bool &&
+                               incoming().stickersEnabled is bool &&
                                incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow delete: if isAdmin();
     }

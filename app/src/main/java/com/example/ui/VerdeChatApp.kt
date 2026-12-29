@@ -111,13 +111,19 @@ import com.example.data.UiState
 import com.example.data.VerdeAiClient
 import com.example.data.authStateFlow
 import com.example.data.signOut
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.TopAppBar
+import com.example.ui.components.FeaturePausedState
+import com.example.ui.components.MaintenanceBypassBanner
+import com.example.ui.components.MaintenanceModeScreen
 import com.example.ui.components.PublishUpdateDialog
+import com.example.ui.components.SystemAnnouncementBanner
 import com.example.ui.components.UpdateAvailableDialog
 import com.example.ui.components.VerdeAiKnowledgeDialog
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.rememberCameraCaptureLauncher
 import com.example.ui.screens.ActiveCallSession
-import com.example.ui.screens.AdminFeedbackPanelScreen
+import com.example.ui.screens.AdminCenterScreen
 import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.ArchivedChatsScreen
 import com.example.ui.screens.AuthScreen
@@ -374,6 +380,10 @@ private fun AuthenticatedApp(
         },
     )
 
+    val isAdminUser = remember(user.email, user.isEmailVerified) {
+        com.example.data.isVerdeAdminUser(user.email, user.isEmailVerified)
+    }
+
     val verdeAiVm: VerdeAiViewModel = viewModel(
         key = "verde_ai_${user.uid}",
         factory = viewModelFactory {
@@ -381,7 +391,7 @@ private fun AuthenticatedApp(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                VerdeAiViewModel(app.applicationContext, user.uid)
+                VerdeAiViewModel(app.applicationContext, user.uid, isAdmin = isAdminUser)
             }
         },
     )
@@ -392,6 +402,7 @@ private fun AuthenticatedApp(
     val verdeAiFollowUps by verdeAiVm.followUpSuggestions.collectAsStateWithLifecycle()
     val verdeAiError by verdeAiVm.errorMessage.collectAsStateWithLifecycle()
     val verdeAiMemories by verdeAiVm.personalMemories.collectAsStateWithLifecycle()
+    val verdeAiDailyImagesUsed by verdeAiVm.dailyImageCount.collectAsStateWithLifecycle()
     var pendingVerdeAiPrompt by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(user.uid) {
@@ -418,6 +429,10 @@ private fun AuthenticatedApp(
     val chatLists by vm.chatLists.collectAsStateWithLifecycle()
     val myFeedbackReports by vm.myFeedbackReports.collectAsStateWithLifecycle()
     val adminFeedbackReports by vm.adminFeedbackReports.collectAsStateWithLifecycle()
+    val systemStatus by vm.systemStatus.collectAsStateWithLifecycle()
+    val featureFlags by vm.featureFlags.collectAsStateWithLifecycle()
+    val adminOverviewStats by vm.adminOverviewStats.collectAsStateWithLifecycle()
+    val dismissedAnnouncementId by prefs.dismissedAnnouncementId.collectAsStateWithLifecycle(initialValue = null)
     val adminOpenReportCount = remember(adminFeedbackReports) {
         adminFeedbackReports.count { com.example.data.FeedbackStatus.fromRaw(it.status) == com.example.data.FeedbackStatus.OPEN }
     }
@@ -608,6 +623,14 @@ private fun AuthenticatedApp(
     val effectiveReadReceipts = userPrivate?.readReceipts ?: localReadReceipts
     val effectiveTheme = userPrivate?.themeMode?.let { ThemePreference.fromRaw(it) } ?: localTheme
 
+    if (systemStatus.maintenanceEnabled && !vm.isAdmin) {
+        MaintenanceModeScreen(
+            config = systemStatus,
+            onRetry = { vm.emitNotice("Still in maintenance — checking automatically") },
+        )
+        return
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isExpanded = maxWidth >= 840.dp
         val selectedChatId = (subRoute as? SubRoute.Chat)?.chatId
@@ -631,6 +654,7 @@ private fun AuthenticatedApp(
         } else {
             when (subRoute) {
                 is SubRoute.Settings -> SubRoute.Settings
+                is SubRoute.AdminPanel -> if (vm.isAdmin) SubRoute.AdminPanel else SubRoute.Home
                 is SubRoute.Starred -> SubRoute.Starred
                 is SubRoute.Archived -> SubRoute.Archived
                 is SubRoute.LockedChats -> SubRoute.LockedChats
@@ -795,15 +819,46 @@ private fun AuthenticatedApp(
                 },
             )
         } else if (route is SubRoute.AdminPanel && vm.isAdmin) {
-            AdminFeedbackPanelScreen(
+            AdminCenterScreen(
+                overviewStatsState = adminOverviewStats,
+                systemStatus = systemStatus,
+                featureFlags = featureFlags,
                 reports = adminFeedbackReports,
-                onBack = { subRoute = SubRoute.Settings },
-                onUpdateStatus = { reportId, status, note ->
+                channelsState = channelsState,
+                onRefreshStats = { vm.refreshAdminOverviewStats() },
+                onSaveSystemStatus = { config, done -> vm.saveSystemStatus(config, done) },
+                onSaveFeatureFlags = { flags, done -> vm.saveFeatureFlags(flags, done) },
+                onUpdateReportStatus = { reportId, status, note ->
                     vm.updateFeedbackStatus(reportId, status, note)
                 },
                 onDeleteReport = { reportId ->
                     vm.deleteFeedbackReport(reportId)
                 },
+                onObserveChannelPosts = { chId ->
+                    vm.postsForChannel(chId).collectAsStateWithLifecycle().value
+                },
+                onDeleteChannelPost = { chId, postId ->
+                    vm.deleteChannelPostAsAdmin(chId, postId)
+                },
+                onDeleteChannel = { chId, chName ->
+                    vm.deleteChannelAsAdmin(chId, chName)
+                },
+                onOpenPublishUpdate = {
+                    scope.launch {
+                        AppUpdateManager.fetchLatestRelease(context).onSuccess { existing ->
+                            currentPublishedRelease = existing
+                        }
+                        showPublishUpdateDialog = true
+                    }
+                },
+                onOpenAiKnowledge = {
+                    scope.launch {
+                        currentAiKnowledge = VerdeAiClient.refreshDynamicKnowledge(context, force = true)
+                            .getOrElse { VerdeAiClient.getCachedKnowledge(context) }
+                        showAiKnowledgeDialog = true
+                    }
+                },
+                onBack = { subRoute = SubRoute.Settings },
             )
         } else if (route is SubRoute.Archived) {
             ArchivedChatsScreen(
@@ -841,32 +896,65 @@ private fun AuthenticatedApp(
                 },
             )
         } else if (route is SubRoute.VerdeAi) {
-            LaunchedEffect(Unit) {
-                VerdeAiClient.refreshDynamicKnowledge(context)
+            BackHandler { subRoute = SubRoute.Home }
+            if (!featureFlags.verdeAiEnabled) {
+                Scaffold(
+                    topBar = {
+                        TopAppBar(
+                            title = { Text("VerdeAI") },
+                            navigationIcon = {
+                                androidx.compose.material3.IconButton(onClick = { subRoute = SubRoute.Home }) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                }
+                            },
+                        )
+                    },
+                ) { pad ->
+                    FeaturePausedState(
+                        featureName = "VerdeAI",
+                        modifier = Modifier.padding(pad),
+                    )
+                }
+            } else {
+                LaunchedEffect(Unit) {
+                    VerdeAiClient.refreshDynamicKnowledge(context)
+                }
+                VerdeAiScreen(
+                    activeMode = verdeAiMode,
+                    messages = verdeAiMessages,
+                    streamingReply = verdeAiStreaming,
+                    isGenerating = verdeAiGenerating,
+                    followUpSuggestions = verdeAiFollowUps,
+                    errorMessage = verdeAiError,
+                    personalMemories = verdeAiMemories,
+                    initialPrompt = pendingVerdeAiPrompt,
+                    onConsumeInitialPrompt = { pendingVerdeAiPrompt = null },
+                    onSelectMode = { mode -> verdeAiVm.setMode(mode) },
+                    onSendPrompt = { prompt, imageUri -> verdeAiVm.sendPrompt(prompt, imageUri) },
+                    onAddMemory = { fact -> verdeAiVm.addMemory(fact) },
+                    onRemoveMemory = { idx -> verdeAiVm.removeMemory(idx) },
+                    onClearMemories = { verdeAiVm.clearMemories() },
+                    onStopGenerating = { verdeAiVm.stopGenerating() },
+                    onRetryLast = { verdeAiVm.retryLast() },
+                    onRegenerateLast = { verdeAiVm.regenerateLast() },
+                    onClearConversation = { verdeAiVm.clearConversation { vm.emitNotice("VerdeAI chat cleared") } },
+                    onDismissError = { verdeAiVm.dismissError() },
+                    onNotice = { msg -> vm.emitNotice(msg) },
+                    onBack = { subRoute = SubRoute.Home },
+                    isAdmin = vm.isAdmin,
+                    dailyImagesUsed = verdeAiDailyImagesUsed,
+                    onGenerateImage = { prompt -> verdeAiVm.generateImage(prompt) },
+                    onSaveGeneratedImage = { dataUrl ->
+                        verdeAiVm.saveGeneratedImageToGallery(dataUrl) { res ->
+                            res.onSuccess {
+                                vm.emitNotice("Saved to Pictures/VerdeAI")
+                            }.onFailure { err ->
+                                vm.emitNotice(err.localizedMessage ?: "Could not save image")
+                            }
+                        }
+                    },
+                )
             }
-            VerdeAiScreen(
-                activeMode = verdeAiMode,
-                messages = verdeAiMessages,
-                streamingReply = verdeAiStreaming,
-                isGenerating = verdeAiGenerating,
-                followUpSuggestions = verdeAiFollowUps,
-                errorMessage = verdeAiError,
-                personalMemories = verdeAiMemories,
-                initialPrompt = pendingVerdeAiPrompt,
-                onConsumeInitialPrompt = { pendingVerdeAiPrompt = null },
-                onSelectMode = { mode -> verdeAiVm.setMode(mode) },
-                onSendPrompt = { prompt, imageUri -> verdeAiVm.sendPrompt(prompt, imageUri) },
-                onAddMemory = { fact -> verdeAiVm.addMemory(fact) },
-                onRemoveMemory = { idx -> verdeAiVm.removeMemory(idx) },
-                onClearMemories = { verdeAiVm.clearMemories() },
-                onStopGenerating = { verdeAiVm.stopGenerating() },
-                onRetryLast = { verdeAiVm.retryLast() },
-                onRegenerateLast = { verdeAiVm.regenerateLast() },
-                onClearConversation = { verdeAiVm.clearConversation { vm.emitNotice("VerdeAI chat cleared") } },
-                onDismissError = { verdeAiVm.dismissError() },
-                onNotice = { msg -> vm.emitNotice(msg) },
-                onBack = { subRoute = SubRoute.Home },
-            )
         } else if (route is SubRoute.LockedChats) {
             LockedChatsScreen(
                 lockedChats = lockedChats,
@@ -960,6 +1048,10 @@ private fun AuthenticatedApp(
                     showBackButton = true,
                     onBack = { subRoute = backTarget },
                     onStartCall = { type ->
+                        if (!featureFlags.callsEnabled) {
+                            vm.emitNotice("Calls are temporarily paused")
+                            return@ChatDetailHost
+                        }
                         val peerUid = chat.memberUids.firstOrNull { it != user.uid }
                         if (peerUid == null) {
                             vm.emitNotice("Cannot place a call to yourself. Pick another contact to call.")
@@ -985,6 +1077,8 @@ private fun AuthenticatedApp(
                     userPrivate = userPrivate,
                     isChatLocked = chat.id in lockedChatIds,
                     onToggleLockChat = { requestToggleLockChat(chat, chat.id !in lockedChatIds) },
+                    gifsEnabled = featureFlags.gifsEnabled,
+                    stickersEnabled = featureFlags.stickersEnabled,
                 )
             } else {
                 LaunchedEffect(Unit) { subRoute = backTarget }
@@ -1063,10 +1157,27 @@ private fun AuthenticatedApp(
                     }
                 },
             ) { innerPadding ->
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
+                ) {
+                    if (systemStatus.maintenanceEnabled && vm.isAdmin) {
+                        MaintenanceBypassBanner(
+                            onOpenAdminCenter = { subRoute = SubRoute.AdminPanel },
+                        )
+                    }
+                    SystemAnnouncementBanner(
+                        config = systemStatus,
+                        dismissedId = dismissedAnnouncementId,
+                        onDismiss = { id ->
+                            scope.launch { prefs.setDismissedAnnouncementId(id) }
+                        },
+                    )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
                 ) {
                     if (isExpanded) {
                         NavigationRail(containerColor = verde.navBarContainer) {
@@ -1190,8 +1301,12 @@ private fun AuthenticatedApp(
                                                     subRoute = SubRoute.Chat(cid, focusMessageId = mid)
                                                 },
                                                 onOpenVerdeAi = { prompt ->
-                                                    pendingVerdeAiPrompt = prompt
-                                                    subRoute = SubRoute.VerdeAi(prompt)
+                                                    if (!featureFlags.verdeAiEnabled) {
+                                                        vm.emitNotice("VerdeAI is temporarily paused")
+                                                    } else {
+                                                        pendingVerdeAiPrompt = prompt
+                                                        subRoute = SubRoute.VerdeAi(prompt)
+                                                    }
                                                 },
                                             )
                                         }
@@ -1218,6 +1333,10 @@ private fun AuthenticatedApp(
                                                     showBackButton = false,
                                                     onBack = {},
                                                     onStartCall = { type ->
+                                                        if (!featureFlags.callsEnabled) {
+                                                            vm.emitNotice("Calls are temporarily paused")
+                                                            return@ChatDetailHost
+                                                        }
                                                         val peerUid = detailChat.memberUids.firstOrNull { it != user.uid }
                                                         if (peerUid == null) {
                                                             vm.emitNotice("Cannot place a call to yourself. Pick another contact to call.")
@@ -1243,6 +1362,8 @@ private fun AuthenticatedApp(
                                                     userPrivate = userPrivate,
                                                     isChatLocked = detailChat.id in lockedChatIds,
                                                     onToggleLockChat = { requestToggleLockChat(detailChat, detailChat.id !in lockedChatIds) },
+                                                    gifsEnabled = featureFlags.gifsEnabled,
+                                                    stickersEnabled = featureFlags.stickersEnabled,
                                                 )
                                             } else {
                                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1313,8 +1434,12 @@ private fun AuthenticatedApp(
                                             subRoute = SubRoute.Chat(cid, focusMessageId = mid)
                                         },
                                         onOpenVerdeAi = { prompt ->
-                                            pendingVerdeAiPrompt = prompt
-                                            subRoute = SubRoute.VerdeAi(prompt)
+                                            if (!featureFlags.verdeAiEnabled) {
+                                                vm.emitNotice("VerdeAI is temporarily paused")
+                                            } else {
+                                                pendingVerdeAiPrompt = prompt
+                                                subRoute = SubRoute.VerdeAi(prompt)
+                                            }
                                         },
                                     )
                                 }
@@ -1329,19 +1454,35 @@ private fun AuthenticatedApp(
                                     statusesState = statusesState,
                                     channelsState = channelsState,
                                     onPostStatus = { type, text, bg, media, song, audienceMode, selectedUids ->
-                                        vm.postStatus(type, text, bg, media, song, audienceMode, selectedUids)
+                                        if (!featureFlags.statusesEnabled) {
+                                            vm.emitNotice("Statuses are temporarily paused")
+                                        } else {
+                                            vm.postStatus(type, text, bg, media, song, audienceMode, selectedUids)
+                                        }
                                     },
                                     onMarkStatusViewed = { st -> vm.markStatusViewed(st) },
                                     onLikeStatus = { st, liked -> vm.toggleStatusLike(st, liked) },
                                     onReactToStatus = { st, emoji -> vm.toggleStatusReaction(st, emoji) },
                                     onReplyToStatus = { st, replyText -> vm.replyToStatus(st, replyText) },
                                     onDeleteStatus = { st -> vm.deleteStatus(st.id) },
-                                    onCreateChannel = { name, desc -> vm.createChannel(name, desc) },
+                                    onCreateChannel = { name, desc ->
+                                        if (!featureFlags.channelsEnabled) {
+                                            vm.emitNotice("Channels are temporarily paused")
+                                        } else {
+                                            vm.createChannel(name, desc)
+                                        }
+                                    },
                                     onToggleFollowChannel = { ch -> vm.toggleFollowChannel(ch) },
                                     onOpenChannelPosts = { channelId ->
                                         vm.postsForChannel(channelId).collectAsStateWithLifecycle().value
                                     },
-                                    onPostToChannel = { channelId, text -> vm.postToChannel(channelId, text) },
+                                    onPostToChannel = { channelId, text ->
+                                        if (!featureFlags.channelsEnabled) {
+                                            vm.emitNotice("Channels are temporarily paused")
+                                        } else {
+                                            vm.postToChannel(channelId, text)
+                                        }
+                                    },
                                     onOpenSettings = { subRoute = SubRoute.Settings },
                                     onNotice = { msg -> vm.emitNotice(msg) },
                                 )
@@ -1374,13 +1515,20 @@ private fun AuthenticatedApp(
                                     currentUserId = user.uid,
                                     callsState = callsState,
                                     publicUsers = publicUsers,
-                                    onStartCall = { session -> activeCall = session },
+                                    onStartCall = { session ->
+                                        if (!featureFlags.callsEnabled) {
+                                            vm.emitNotice("Calls are temporarily paused")
+                                        } else {
+                                            activeCall = session
+                                        }
+                                    },
                                     onClearCallLog = { vm.clearCallLogs() },
                                     onOpenSettings = { subRoute = SubRoute.Settings },
                                 )
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -1639,6 +1787,8 @@ private fun ChatDetailHost(
     userPrivate: com.example.data.UserPrivate? = null,
     isChatLocked: Boolean = false,
     onToggleLockChat: () -> Unit = {},
+    gifsEnabled: Boolean = true,
+    stickersEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1877,5 +2027,7 @@ private fun ChatDetailHost(
         onAskVerdeAi = { prompt, recentMsgs ->
             vm.askVerdeAiInChat(chat, prompt, recentMsgs)
         },
+        gifsEnabled = gifsEnabled,
+        stickersEnabled = stickersEnabled,
     )
 }

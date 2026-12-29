@@ -83,9 +83,13 @@ fun VerdeMarkdownContent(
 
     val openSafeUrl: (String) -> Unit = { rawUrl ->
         val trimmed = rawUrl.trim()
-        if (trimmed.startsWith("https://", ignoreCase = true) ||
-            trimmed.startsWith("http://", ignoreCase = true)
-        ) {
+        val lower = trimmed.lowercase()
+        val isPlaceholderHost = lower.contains("dummyimage.com") ||
+            lower.contains("via.placeholder.com") ||
+            lower.contains("placehold.co") ||
+            lower.contains("placeholder.com") ||
+            lower.contains("loremflickr.com")
+        if (!isPlaceholderHost && (lower.startsWith("https://") || lower.startsWith("http://"))) {
             runCatching { uriHandler.openUri(trimmed) }
         }
     }
@@ -599,8 +603,13 @@ private fun splitTableRow(line: String): List<String> =
         .split("|")
         .map { it.trim() }
 
+private val placeholderHostRegex = Regex(
+    """(?:dummyimage\.com|via\.placeholder\.com|placehold\.co|placeholder\.com|loremflickr\.com)""",
+    RegexOption.IGNORE_CASE,
+)
+
 private val inlineTokenRegex = Regex(
-    """(`[^`\n]+`|\[[^\]]+\]\((https?://[^\s)]+)\)|\*\*\*[^*\n]+\*\*\*|___[^_\n]+___|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*[^*\s][^*\n]*\*|\*[^*\s]\*|(?<![A-Za-z0-9])_[^_\s][^_\n]*_(?![A-Za-z0-9]))"""
+    """(`[^`\n]+`|!\[[^\]]*\]\((https?://[^\s)]+)\)|\[[^\]]+\]\((https?://[^\s)]+)\)|\*\*\*[^*\n]+\*\*\*|___[^_\n]+___|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*[^*\s][^*\n]*\*|\*[^*\s]\*|(?<![A-Za-z0-9])_[^_\s][^_\n]*_(?![A-Za-z0-9]))"""
 )
 
 private fun parseInlineMarkdown(
@@ -628,21 +637,38 @@ private fun parseInlineMarkdown(
                 pop()
             }
 
-            token.startsWith("[") && match.groupValues.getOrNull(2)?.isNotBlank() == true -> {
+            // Never turn Markdown images ![alt](url) into external Chrome links
+            token.startsWith("![") && match.groupValues.getOrNull(2)?.isNotBlank() == true -> {
+                val closeBracket = token.indexOf("](")
+                val alt = if (closeBracket > 2) token.substring(2, closeBracket).trim() else ""
+                if (alt.isNotEmpty() && !placeholderHostRegex.containsMatchIn(alt)) {
+                    pushStyle(SpanStyle(fontStyle = FontStyle.Italic, color = textColor.copy(alpha = 0.72f)))
+                    append(alt)
+                    pop()
+                }
+            }
+
+            token.startsWith("[") && match.groupValues.getOrNull(3)?.isNotBlank() == true -> {
                 val closeBracket = token.indexOf("](")
                 val label = if (closeBracket > 1) token.substring(1, closeBracket) else token
-                val url = match.groupValues[2]
-                pushStringAnnotation(tag = URL_TAG, annotation = url)
-                pushStyle(
-                    SpanStyle(
-                        color = accentColor,
-                        textDecoration = TextDecoration.Underline,
-                        fontWeight = FontWeight.Medium,
+                val url = match.groupValues[3]
+                if (placeholderHostRegex.containsMatchIn(url)) {
+                    pushStyle(SpanStyle(fontStyle = FontStyle.Italic, color = textColor.copy(alpha = 0.72f)))
+                    append(label)
+                    pop()
+                } else {
+                    pushStringAnnotation(tag = URL_TAG, annotation = url)
+                    pushStyle(
+                        SpanStyle(
+                            color = accentColor,
+                            textDecoration = TextDecoration.Underline,
+                            fontWeight = FontWeight.Medium,
+                        )
                     )
-                )
-                append(label)
-                pop()
-                pop()
+                    append(label)
+                    pop()
+                    pop()
+                }
             }
 
             (token.startsWith("***") && token.endsWith("***") && token.length > 6) ||

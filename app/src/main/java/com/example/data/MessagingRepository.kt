@@ -10,6 +10,7 @@ import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -22,6 +23,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -109,7 +112,18 @@ class MessagingRepository(
             val photoUrl = user.photoUrl?.toString()?.take(1000)
 
             val privateRef = db.collection("users").document(uid)
-            val privateSnap = privateRef.get().await()
+            val publicRef = db.collection("users_public").document(uid)
+            val selfChatRef = db.collection("chats").document("self_$uid")
+            val (privateSnap, publicSnap, selfChatSnap) = coroutineScope {
+                val privDeferred = async { privateRef.get().await() }
+                val pubDeferred = async { publicRef.get().await() }
+                val selfDeferred = async { selfChatRef.get().await() }
+                Triple(privDeferred.await(), pubDeferred.await(), selfDeferred.await())
+            }
+
+            val batch = db.batch()
+            var hasWrites = false
+
             if (!privateSnap.exists()) {
                 val payload = mapOf(
                     "userId" to uid,
@@ -124,19 +138,19 @@ class MessagingRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ).filterValues { it != null }
-                privateRef.set(payload).await()
+                batch.set(privateRef, payload)
+                hasWrites = true
             } else if (photoUrl != null && privateSnap.getString("photoUrl").isNullOrBlank()) {
-                privateRef.update(
+                batch.update(
+                    privateRef,
                     mapOf(
                         "photoUrl" to photoUrl,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
-                ).await()
+                )
+                hasWrites = true
             }
 
-            currentPath = "users_public/$uid"
-            val publicRef = db.collection("users_public").document(uid)
-            val publicSnap = publicRef.get().await()
             if (!publicSnap.exists()) {
                 val publicPayload = mapOf(
                     "userId" to uid,
@@ -148,7 +162,8 @@ class MessagingRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ).filterValues { it != null }
-                publicRef.set(publicPayload).await()
+                batch.set(publicRef, publicPayload)
+                hasWrites = true
             } else {
                 val updates = mutableMapOf<String, Any>(
                     "online" to true,
@@ -157,12 +172,43 @@ class MessagingRepository(
                 if (photoUrl != null && publicSnap.getString("photoUrl").isNullOrBlank()) {
                     updates["photoUrl"] = photoUrl
                 }
-                publicRef.update(updates).await()
+                batch.update(publicRef, updates)
+                hasWrites = true
             }
 
             // Ensure WhatsApp's "Message Yourself" self-chat exists for instant real messaging
-            currentPath = "chats/self_$uid"
-            ensureSelfChatExists(uid, displayName, photoUrl)
+            if (!selfChatSnap.exists()) {
+                val safeName = displayName.ifBlank { "VerdeChat User" }.take(80)
+                val selfChatPayload = mapOf(
+                    "chatType" to ChatType.DIRECT.name,
+                    "title" to safeName,
+                    "avatarUrl" to photoUrl?.take(245_000),
+                    "createdBy" to uid,
+                    "memberUids" to listOf(uid),
+                    "adminUids" to listOf(uid),
+                    "memberNames" to mapOf(uid to safeName),
+                    "lastMessageText" to "Message yourself — notes, reminders, media",
+                    "lastMessageType" to MessageType.TEXT.name,
+                    "lastMessageSenderId" to uid,
+                    "lastMessageSenderName" to safeName,
+                    "lastMessageReadBy" to listOf(uid),
+                    "archivedBy" to emptyList<String>(),
+                    "pinnedBy" to listOf(uid),
+                    "mutedBy" to emptyList<String>(),
+                    "favoritedBy" to emptyList<String>(),
+                    "typingUids" to emptyList<String>(),
+                    "disappearingSeconds" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ).filterValues { it != null }
+                batch.set(selfChatRef, selfChatPayload)
+                hasWrites = true
+            }
+
+            if (hasWrites) {
+                currentPath = "users/$uid (init batch)"
+                batch.commit().await()
+            }
 
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -191,6 +237,7 @@ class MessagingRepository(
         emitAll(
             db.collection("users_public")
                 .whereEqualTo("discoverable", true)
+                .orderBy("displayName", Query.Direction.ASCENDING)
                 .limit(limit.coerceIn(1L, 200L))
                 .snapshots()
                 .map { snap ->
@@ -265,6 +312,7 @@ class MessagingRepository(
 
         val ownFlow = db.collection("statuses")
             .whereEqualTo("authorId", effectiveUid)
+            .whereGreaterThan("createdAt", cutoff)
             .orderBy("createdAt", Query.Direction.DESCENDING)
             .limit(60L)
             .snapshots()
@@ -280,24 +328,11 @@ class MessagingRepository(
 
         emitAll(
             combine(sharedFlow, ownFlow, clockTickerFlow) { shared, own, nowMs ->
-                // Auto-delete any of the signed-in user's own statuses once past 24 hours
-                val expiredRefs = own.filter { st ->
-                    st.id.isNotBlank() && st.authorId == currentUid && st.isExpiredAt(nowMs) &&
-                        purgedExpiredStatusIds.add(st.id)
-                }
-                if (expiredRefs.isNotEmpty()) {
-                    cleanupScope.launch {
-                        batchDeleteRefs(expiredRefs.map { db.document("statuses/${it.id}") })
-                            .onFailure {
-                                expiredRefs.forEach { st -> purgedExpiredStatusIds.remove(st.id) }
-                            }
-                    }
-                }
                 (shared + own)
                     .distinctBy { it.id }
                     .filter { st -> !st.isExpiredAt(nowMs) }
                     .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-            }
+            }.distinctUntilChanged()
         )
     }
 
@@ -306,16 +341,18 @@ class MessagingRepository(
         val effectiveUid = uid?.takeIf { it.isNotBlank() } ?: currentUid
         if (effectiveUid != currentUid) return
         val nowMs = System.currentTimeMillis()
+        val cutoff = Timestamp(Date(nowMs - STATUS_TTL_MS))
         runCatching {
             val snap = db.collection("statuses")
                 .whereEqualTo("authorId", currentUid)
+                .whereLessThanOrEqualTo("createdAt", cutoff)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(200L)
                 .get()
                 .await()
             val docs = snap.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             val expired = docs.filter { st ->
-                st.id.isNotBlank() && st.isExpiredAt(nowMs) && purgedExpiredStatusIds.add(st.id)
+                st.id.isNotBlank() && purgedExpiredStatusIds.add(st.id)
             }
             if (expired.isNotEmpty()) {
                 batchDeleteRefs(expired.map { db.document("statuses/${it.id}") })
@@ -324,19 +361,19 @@ class MessagingRepository(
         }
     }
 
-    fun observeChannels(limit: Long = 50L): Flow<List<Channel>> = flow {
+    fun observeChannels(limit: Long = 30L): Flow<List<Channel>> = flow {
         requireUserId()
         val path = "channels"
         emitAll(
             db.collection("channels")
                 .whereEqualTo("visibility", "PUBLIC")
                 .orderBy("followerCount", Query.Direction.DESCENDING)
-                .limit(limit.coerceIn(1L, 100L))
+                .limit(limit.coerceIn(1L, 120L))
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(Channel::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.followerCount }
                 }
+                .distinctUntilChanged()
                 .wrapFirestoreFlow(path)
         )
     }
@@ -352,8 +389,8 @@ class MessagingRepository(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(ChannelPost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 }
+                .distinctUntilChanged()
                 .wrapFirestoreFlow(path)
         )
     }
@@ -370,13 +407,13 @@ class MessagingRepository(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(Community::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
                 }
+                .distinctUntilChanged()
                 .wrapFirestoreFlow(path)
         )
     }
 
-    fun observeCallLogs(uid: String, limit: Long = 100L): Flow<List<CallLog>> = flow {
+    fun observeCallLogs(uid: String, limit: Long = 50L): Flow<List<CallLog>> = flow {
         val current = requireUserId()
         check(current == uid) { "Cross-user call query forbidden" }
         val path = "users/$uid/calls"
@@ -387,8 +424,8 @@ class MessagingRepository(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(CallLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 }
+                .distinctUntilChanged()
                 .wrapFirestoreFlow(path)
         )
     }
@@ -739,6 +776,22 @@ class MessagingRepository(
 
                 val buffer = ByteArray(rawChunkSize)
                 var chunkIndex = 0
+                val maxChunksPerBatch = 8 // ~4.2 MB base64, safely below Firestore's 10 MB batch limit
+                var chunkBatch = db.batch()
+                var pendingInBatch = 0
+                val pendingBatchRefs = mutableListOf<com.google.firebase.firestore.DocumentReference>()
+
+                suspend fun flushChunkBatch() {
+                    if (pendingInBatch == 0) return
+                    chunkBatch.commit().await()
+                    uploadedChunkRefs.addAll(pendingBatchRefs)
+                    pendingBatchRefs.clear()
+                    pendingInBatch = 0
+                    chunkBatch = db.batch()
+                    val frac = 0.08f + (chunkIndex.toFloat() / totalChunks.toFloat()) * 0.82f
+                    onProgress(frac.coerceIn(0.08f, 0.9f))
+                }
+
                 FileInputStream(localFile).use { fis ->
                     while (true) {
                         var filled = 0
@@ -761,13 +814,16 @@ class MessagingRepository(
                             "data" to b64,
                             "createdAt" to FieldValue.serverTimestamp(),
                         )
-                        chunkRef.set(chunkPayload).await()
-                        uploadedChunkRefs.add(chunkRef)
+                        chunkBatch.set(chunkRef, chunkPayload)
+                        pendingBatchRefs.add(chunkRef)
+                        pendingInBatch++
                         chunkIndex++
-                        val frac = 0.08f + (chunkIndex.toFloat() / totalChunks.toFloat()) * 0.82f
-                        onProgress(frac.coerceIn(0.08f, 0.9f))
+                        if (pendingInBatch >= maxChunksPerBatch) {
+                            flushChunkBatch()
+                        }
                     }
                 }
+                flushChunkBatch()
                 chunkCount = chunkIndex
             }
 
@@ -843,11 +899,15 @@ class MessagingRepository(
             onProgress(1f)
             Result.success(msgId)
         } catch (e: CancellationException) {
-            // Best-effort cleanup of partially uploaded relay chunks
-            uploadedChunkRefs.forEach { ref -> runCatching { ref.delete().await() } }
+            // Best-effort batched cleanup of partially uploaded relay chunks
+            if (uploadedChunkRefs.isNotEmpty()) {
+                batchDeleteRefs(uploadedChunkRefs)
+            }
             throw e
         } catch (e: Exception) {
-            uploadedChunkRefs.forEach { ref -> runCatching { ref.delete().await() } }
+            if (uploadedChunkRefs.isNotEmpty()) {
+                batchDeleteRefs(uploadedChunkRefs)
+            }
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
@@ -1131,7 +1191,39 @@ class MessagingRepository(
         val path = "chats/$chatId/messages/$messageId"
         return try {
             val uid = requireUserId()
-            db.document(path).update(
+            val chatRef = db.collection("chats").document(chatId)
+            val chatUpdates = mutableMapOf<String, Any>()
+
+            // Read chat metadata and latest message ID in parallel so we can commit atomically in one batch
+            runCatching {
+                val (chatSnap, msgsSnap) = coroutineScope {
+                    val cDef = async { chatRef.get().await() }
+                    val mDef = async {
+                        chatRef.collection("messages")
+                            .whereArrayContains("memberUids", uid)
+                            .orderBy("createdAt", Query.Direction.DESCENDING)
+                            .limit(1L)
+                            .get()
+                            .await()
+                    }
+                    cDef.await() to mDef.await()
+                }
+                if (chatSnap.getString("pinnedMessageId") == messageId) {
+                    chatUpdates["pinnedMessageId"] = FieldValue.delete()
+                    chatUpdates["pinnedMessagePreview"] = FieldValue.delete()
+                }
+                if (msgsSnap.documents.firstOrNull()?.id == messageId) {
+                    chatUpdates["lastMessageText"] = "This message was deleted"
+                    chatUpdates["lastMessageType"] = MessageType.TEXT.name
+                }
+            }.onFailure { syncErr ->
+                if (syncErr is CancellationException) throw syncErr
+                Log.w("MessagingRepository", "Failed to read chat preview before delete", syncErr)
+            }
+
+            val batch = db.batch()
+            batch.update(
+                db.document(path),
                 mapOf(
                     "text" to "This message was deleted",
                     "deletedForEveryone" to true,
@@ -1164,43 +1256,15 @@ class MessagingRepository(
                     "splitPaidUids" to FieldValue.delete(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-            ).await()
+            )
+            if (chatUpdates.isNotEmpty()) {
+                chatUpdates["updatedAt"] = FieldValue.serverTimestamp()
+                batch.update(chatRef, chatUpdates)
+            }
+            batch.commit().await()
 
             // Remove any lingering relay chunks from Firestore so deleted media never wastes storage
             cleanupScope.launch { purgeMediaChunks(chatId, messageId, uid) }
-
-            // Also scrub chat list preview and pinned banner so other users never see deleted text
-            try {
-                val chatRef = db.collection("chats").document(chatId)
-                val chatSnap = chatRef.get().await()
-                val chatUpdates = mutableMapOf<String, Any>()
-
-                if (chatSnap.getString("pinnedMessageId") == messageId) {
-                    chatUpdates["pinnedMessageId"] = FieldValue.delete()
-                    chatUpdates["pinnedMessagePreview"] = FieldValue.delete()
-                }
-
-                val msgsSnap = chatRef.collection("messages")
-                    .whereArrayContains("memberUids", uid)
-                    .orderBy("createdAt", Query.Direction.DESCENDING)
-                    .limit(1L)
-                    .get()
-                    .await()
-                val latestDocId = msgsSnap.documents.firstOrNull()?.id
-                if (latestDocId == messageId) {
-                    chatUpdates["lastMessageText"] = "This message was deleted"
-                    chatUpdates["lastMessageType"] = MessageType.TEXT.name
-                }
-
-                if (chatUpdates.isNotEmpty()) {
-                    chatUpdates["updatedAt"] = FieldValue.serverTimestamp()
-                    chatRef.update(chatUpdates).await()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (syncErr: Exception) {
-                Log.w("MessagingRepository", "Failed to sync chat preview after delete", syncErr)
-            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1366,25 +1430,24 @@ class MessagingRepository(
                 }
             }
             if (ops > 0) {
-                batch.commit().await()
-                ownExpiredIds.forEach { msgId ->
-                    cleanupScope.launch { purgeMediaChunks(chat.id, msgId, uid) }
-                }
-                // Clear stale chat list preview if the newest loaded message just expired
+                // Include stale chat list preview reset in the same atomic batch
                 val expiredIds = batchTargets.map { it.id }.toSet()
                 val newestLoaded = allLoadedMessages.lastOrNull {
                     MessageType.fromRaw(it.messageType) != MessageType.SYSTEM
                 }
                 if (newestLoaded != null && newestLoaded.id in expiredIds) {
-                    runCatching {
-                        db.document(path).update(
-                            mapOf(
-                                "lastMessageText" to "Disappearing messages cleared",
-                                "lastMessageType" to MessageType.TEXT.name,
-                                "updatedAt" to FieldValue.serverTimestamp(),
-                            )
-                        ).await()
-                    }
+                    batch.update(
+                        db.document(path),
+                        mapOf(
+                            "lastMessageText" to "Disappearing messages cleared",
+                            "lastMessageType" to MessageType.TEXT.name,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                }
+                batch.commit().await()
+                ownExpiredIds.forEach { msgId ->
+                    cleanupScope.launch { purgeMediaChunks(chat.id, msgId, uid) }
                 }
             }
             Result.success(ops)
@@ -1785,9 +1848,12 @@ class MessagingRepository(
         val currentUid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
         if (uid != currentUid) return
         val nowMs = System.currentTimeMillis()
+        val cutoff = Timestamp(Date(nowMs - STATUS_TTL_MS))
         runCatching {
             val snap = db.collection("statuses")
                 .whereEqualTo("authorId", currentUid)
+                .whereEqualTo("visibility", "PUBLIC")
+                .whereGreaterThan("createdAt", cutoff)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .limit(60L)
                 .get()
@@ -1795,7 +1861,7 @@ class MessagingRepository(
             val docs = snap.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             val batch = db.batch()
             var ops = 0
-            docs.filter { it.id.isNotBlank() && !it.isExpiredAt(nowMs) && it.visibility == "PUBLIC" }.forEach { st ->
+            docs.filter { it.id.isNotBlank() && !it.isExpiredAt(nowMs) }.forEach { st ->
                 val lockedAllowed = (acceptedPeerUids + currentUid).distinct().take(200)
                 batch.update(
                     db.document("statuses/${st.id}"),
@@ -2360,8 +2426,8 @@ class MessagingRepository(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(CallSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 }
+                .distinctUntilChanged()
                 .wrapFirestoreFlow(path)
         )
     }
@@ -2696,7 +2762,11 @@ class MessagingRepository(
         return "stk_$hash"
     }
 
-    suspend fun recordStickerUsed(url: String, title: String): Result<Unit> {
+    suspend fun recordStickerUsed(
+        url: String,
+        title: String,
+        knownExists: Boolean? = null,
+    ): Result<Unit> {
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
@@ -2711,8 +2781,8 @@ class MessagingRepository(
         val path = "users/$uid/saved_stickers/$id"
         val nowMs = System.currentTimeMillis()
         return try {
-            val existing = db.document(path).get().await()
-            if (existing.exists()) {
+            val docExists = knownExists ?: db.document(path).get().await().exists()
+            if (docExists) {
                 db.document(path).update(
                     mapOf(
                         "title" to cleanTitle,
@@ -2745,6 +2815,7 @@ class MessagingRepository(
         url: String,
         title: String,
         makeFavorite: Boolean,
+        knownExists: Boolean? = null,
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -2760,8 +2831,8 @@ class MessagingRepository(
         val path = "users/$uid/saved_stickers/$id"
         val nowMs = System.currentTimeMillis()
         return try {
-            val existing = db.document(path).get().await()
-            if (existing.exists()) {
+            val docExists = knownExists ?: db.document(path).get().await().exists()
+            if (docExists) {
                 db.document(path).update(
                     mapOf(
                         "title" to cleanTitle,
@@ -2793,7 +2864,7 @@ class MessagingRepository(
 
     fun isCurrentUserAdmin(): Boolean {
         val user = auth.currentUser ?: return false
-        return user.email?.equals(VERDE_ADMIN_EMAIL, ignoreCase = true) == true && user.isEmailVerified
+        return isVerdeAdminUser(user.email, user.isEmailVerified)
     }
 
     fun observeMyFeedbackReports(uid: String, limit: Long = 50L): Flow<List<FeedbackReport>> = flow {
@@ -2808,7 +2879,6 @@ class MessagingRepository(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(FeedbackReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .distinctUntilChanged()
                 .wrapFirestoreFlow(path)
@@ -2829,7 +2899,6 @@ class MessagingRepository(
                 .snapshots()
                 .map { snap ->
                     snap.toObjects(FeedbackReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .distinctUntilChanged()
                 .wrapFirestoreFlow(path)
@@ -2985,6 +3054,218 @@ class MessagingRepository(
             val snap = db.collection("users").document(currentUid).collection("calls").get().await()
             if (snap.isEmpty) return Result.success(0)
             batchDeleteRefs(snap.documents.map { it.reference })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // ---- Privacy-First Admin Center & Remote Runtime Config ----
+
+    fun observeSystemStatus(): Flow<SystemStatusConfig> = flow {
+        requireUserId()
+        val path = "app_config/system_status"
+        emitAll(
+            db.document(path)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) {
+                        SystemStatusConfig()
+                    } else {
+                        snap.toObject(SystemStatusConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?: SystemStatusConfig()
+                    }
+                }
+                .distinctUntilChanged()
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                    Log.w("MessagingRepo", "system_status stream fallback to defaults", e)
+                    emit(SystemStatusConfig())
+                }
+        )
+    }
+
+    fun observeFeatureFlags(): Flow<FeatureFlagsConfig> = flow {
+        requireUserId()
+        val path = "app_config/feature_flags"
+        emitAll(
+            db.document(path)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) {
+                        FeatureFlagsConfig()
+                    } else {
+                        snap.toObject(FeatureFlagsConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?: FeatureFlagsConfig()
+                    }
+                }
+                .distinctUntilChanged()
+                .catch { e ->
+                    if (e is CancellationException) throw e
+                    Log.w("MessagingRepo", "feature_flags stream fallback to defaults", e)
+                    emit(FeatureFlagsConfig())
+                }
+        )
+    }
+
+    suspend fun saveSystemStatus(config: SystemStatusConfig): Result<Unit> {
+        val path = "app_config/system_status"
+        return try {
+            requireUserId()
+            check(isCurrentUserAdmin()) { "Admin access required." }
+            val severity = AnnouncementSeverity.fromRaw(config.announcementSeverity).name
+            val payload = mapOf(
+                "announcementEnabled" to config.announcementEnabled,
+                "announcementId" to config.announcementId.trim().take(80),
+                "announcementTitle" to config.announcementTitle.trim().take(80),
+                "announcementBody" to config.announcementBody.trim().take(280),
+                "announcementSeverity" to severity,
+                "maintenanceEnabled" to config.maintenanceEnabled,
+                "maintenanceTitle" to config.maintenanceTitle.trim().ifBlank { "Under maintenance" }.take(80),
+                "maintenanceMessage" to config.maintenanceMessage.trim().ifBlank { "We are improving VerdeChat. Please check back shortly." }.take(280),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            db.document(path).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveFeatureFlags(flags: FeatureFlagsConfig): Result<Unit> {
+        val path = "app_config/feature_flags"
+        return try {
+            requireUserId()
+            check(isCurrentUserAdmin()) { "Admin access required." }
+            val payload = mapOf(
+                "verdeAiEnabled" to flags.verdeAiEnabled,
+                "callsEnabled" to flags.callsEnabled,
+                "statusesEnabled" to flags.statusesEnabled,
+                "channelsEnabled" to flags.channelsEnabled,
+                "gifsEnabled" to flags.gifsEnabled,
+                "stickersEnabled" to flags.stickersEnabled,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            db.document(path).set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Fetches strictly anonymous aggregate counts via Firestore server-side count().
+     * Zero personal profiles, chats, messages, statuses, calls, or AI threads are read.
+     */
+    suspend fun fetchAdminOverviewStats(): Result<AdminOverviewStats> {
+        val path = "aggregate_stats"
+        return try {
+            requireUserId()
+            check(isCurrentUserAdmin()) { "Admin access required." }
+            val stats = coroutineScope {
+                val usersDef = async {
+                    db.collection("users_public")
+                        .whereEqualTo("discoverable", true)
+                        .count()
+                        .get(AggregateSource.SERVER)
+                        .await()
+                        .count
+                }
+                val channelsDef = async {
+                    db.collection("channels")
+                        .whereEqualTo("visibility", "PUBLIC")
+                        .count()
+                        .get(AggregateSource.SERVER)
+                        .await()
+                        .count
+                }
+                val totalReportsDef = async {
+                    db.collection("feedback_reports")
+                        .count()
+                        .get(AggregateSource.SERVER)
+                        .await()
+                        .count
+                }
+                val openReportsDef = async {
+                    db.collection("feedback_reports")
+                        .whereEqualTo("status", FeedbackStatus.OPEN.name)
+                        .count()
+                        .get(AggregateSource.SERVER)
+                        .await()
+                        .count
+                }
+                val reviewReportsDef = async {
+                    db.collection("feedback_reports")
+                        .whereEqualTo("status", FeedbackStatus.IN_REVIEW.name)
+                        .count()
+                        .get(AggregateSource.SERVER)
+                        .await()
+                        .count
+                }
+                val resolvedReportsDef = async {
+                    db.collection("feedback_reports")
+                        .whereEqualTo("status", FeedbackStatus.RESOLVED.name)
+                        .count()
+                        .get(AggregateSource.SERVER)
+                        .await()
+                        .count
+                }
+                AdminOverviewStats(
+                    discoverableUserCount = usersDef.await(),
+                    publicChannelCount = channelsDef.await(),
+                    totalReports = totalReportsDef.await(),
+                    openReports = openReportsDef.await(),
+                    inReviewReports = reviewReportsDef.await(),
+                    resolvedReports = resolvedReportsDef.await(),
+                    lastRefreshedAtMs = System.currentTimeMillis(),
+                )
+            }
+            Result.success(stats)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteChannelPostAsAdmin(channelId: String, postId: String): Result<Unit> {
+        val path = "channels/$channelId/posts/$postId"
+        return try {
+            requireUserId()
+            check(isCurrentUserAdmin()) { "Admin access required." }
+            db.document(path).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteChannelAsAdmin(channelId: String): Result<Unit> {
+        val path = "channels/$channelId"
+        return try {
+            requireUserId()
+            check(isCurrentUserAdmin()) { "Admin access required." }
+            val postsSnap = db.document(path)
+                .collection("posts")
+                .whereEqualTo("visibility", "PUBLIC")
+                .limit(200L)
+                .get()
+                .await()
+            val refs = postsSnap.documents.map { it.reference } + db.document(path)
+            batchDeleteRefs(refs).getOrThrow()
+            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

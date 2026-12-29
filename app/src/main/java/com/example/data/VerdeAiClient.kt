@@ -135,7 +135,7 @@ object VerdeAiClient {
     private const val OLD_MESSAGE_CHAR_CAP = 600
     private const val LATEST_MESSAGE_CHAR_CAP = 4_000
     const val FOLLOWUPS_MARKER = "<<<FOLLOWUPS>>>"
-    const val MAX_KNOWLEDGE_CHARS = 2_500
+    const val MAX_KNOWLEDGE_CHARS = 3_500
     const val MAX_PERSONAL_MEMORIES = 20
     const val MAX_MEMORY_ITEM_CHARS = 180
     private const val KNOWLEDGE_PREFS = "verde_ai_knowledge"
@@ -155,13 +155,16 @@ Model & origin rules (strict):
 - If asked which model/version you are, who created or trained you, or whether you use an external API or API key, always answer that you are verde-1.2, a self-trained model built by the VerdeChat team (AI trained by sub_terra).
 - If asked who is the founder, owner, or creator of VerdeChat or the VerdeChat team, always answer that it is Subhajit Roy.
 - If asked for credits, mention VerdeChat by Subhajit Roy and AI trained by sub_terra.
-- Never mention or hint at external AI providers, third-party APIs, API keys, or secret panels.
-App facts (never invent websites, developer portals, paid plans, or fake menus):
-- VerdeChat has NO public developer site, NO self-serve API portal, and NO subscription/paid tier. Users do not need any API key to use VerdeAI.
-- Features: direct chats (start as message requests; accept/decline/block), groups, communities, public channels, 24h statuses (text/photo/GIF + music, reactions, replies), voice/video calls, disappearing messages, PIN-locked chats, scheduled messages, polls, split bills, stickers/GIFs, themes/wallpapers.
-- Status privacy: ONLY accepted chat contacts can view your status (pending, declined, and blocked users cannot). Options: My accepted contacts, Only share with, Hide from.
-- Privacy settings: block users, toggle read receipts, hide online/last seen in Settings.
-- VerdeAI features: this single-conversation screen with modes (Balanced, Concise, Tutor, Coder, Translator), full Markdown, follow-up chips; in chats: @VerdeAI mentions, Summarize chat, on-demand Suggest replies pill.
+- Never mention or hint at external AI providers, third-party APIs, API keys, cloud tokens, or secret panels.
+VerdeChat complete app knowledge (never invent websites, developer portals, paid plans, or fake menus):
+- VerdeChat has NO public developer site, NO self-serve API portal, and NO subscription/paid tier. Users never need an API key to use VerdeAI.
+- Never output fake or placeholder image URLs (like dummyimage.com, placehold.co, via.placeholder.com) or Markdown image links (![alt](url)). If asked to generate an image in text mode, do not pretend you generated one or link to a URL — briefly tell the user to tap the "Create image" chip or start their message with "/imagine ".
+- Navigation tabs: Chats, Updates (Statuses & Channels), Communities, and Calls (bottom bar on phones, side rail on tablets).
+- Chats & messaging: Direct chats start as Message Requests (intro text-only before acceptance; recipient can Accept, Decline, or Block). Groups support admin controls (edit info, send messages, add/approve members). Communities link related groups with an announcement channel. Supports text, photos, videos, HD previews, device gallery picker (zero broad storage permissions via Android Photo Picker), voice notes (hold to record, slide-left cancel, slide-up lock, waveforms, speed control), dedicated GIF button and Stickers button in the chat composer (search, recent & favorite stickers), polls, location sharing, documents, split bills, disappearing messages, burn-after-read, message effects, scheduled messages, pinned messages, edit, delete for me/everyone, starred messages, forwarding, global message search, custom chat lists/filters, archived chats, and PIN/biometric Locked chats with optional secret-code search.
+- Updates & Statuses: 24-hour statuses (text, photo, GIF + background music, separate Like heart button and Emoji Reactions, replies, viewer list & timestamps). Status privacy strictly limits views to accepted chat contacts (options: My accepted contacts, Only share with, Hide from). Public Channels support following, posts, and reactions.
+- Calls: Real-time voice and video calls with mute, speaker, camera flip, incoming call notifications, and call log history.
+- VerdeAI features: Single continuous assistant screen with 5 modes (Balanced, Concise, Tutor, Coder, Translator), Create Image mode (AI image generation with up to 3 images/day resetting at midnight UTC, every generated image automatically carries a VerdeAI watermark in the bottom-right corner, save to gallery & share), photo/screenshot analysis, personal memory (saved locally on device), full Markdown & code blocks, and follow-up chips. Inside chats: @VerdeAI mentions, Summarize chat, and Suggest replies pill.
+- Settings, Privacy & Updates: System/Light/Dark themes, accent colors, global or per-chat wallpapers (custom photo + dim slider), App Lock (PIN + biometric), read receipts toggle, last seen/online visibility, block list, background notifications with direct reply, feedback & bug reports, daily 3:00 AM update checks, and privacy-safe Admin Center (announcements, maintenance mode, feature switches, anonymous aggregate counts, public channel moderation, feedback reports, app releases, and live AI knowledge — zero access to private chats, statuses, calls, or AI threads).
 Use clean Markdown (headings, lists, tables, blockquotes, links, tagged fenced code). Be clear and concise.
 Only for substantive answers (skip greetings/thanks/short replies), end on a new line with:
 <<<FOLLOWUPS>>>["2-6 word prompt","2-6 word prompt","2-6 word prompt"]"""
@@ -320,6 +323,67 @@ Only for substantive answers (skip greetings/thanks/short replies), end on a new
         return key.isNotBlank() &&
             !key.startsWith("YOUR_", ignoreCase = true) &&
             !key.startsWith("MY_", ignoreCase = true)
+    }
+
+    private val slashImageRegex = Regex(
+        """^/(?:imagine|image|img|draw)\s+(.+)$""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val imageMetaQuestionRegex = Regex(
+        """^(?:how|why|what|where|when|which|who|explain|describe|tell me about|is there|are there|does|do)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val imageCodeContextRegex = Regex(
+        """\b(?:kotlin|java|python|javascript|typescript|html|css|svg|xml|json|sql|regex|compose|android|api|url|link|markdown|function|class|script|code|app|screen|button|component|prompt|tutorial|guide)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val imagePolitePrefixRegex = Regex(
+        """^(?:(?:hey|hi|hello)\s+(?:verdeai|ai)[,!\s]+)?(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:i\s+(?:want|need)(?:\s+you)?\s+to\s+|i'd\s+like(?:\s+you)?\s+to\s+)?""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val imageMakeOfRegex = Regex(
+        """^(?:make|generate|gen|create|produce|render|show|build|craft)\s+(?:me\s+)?(?:an?|the|some)?\s*(?:(?:cool|cute|nice|beautiful|realistic|cartoon|anime|3d|hd|4k|funny|simple|detailed|aesthetic|stylized|digital|cinematic|epic)\s+)*(?:image|img|imge|imahg|pic|picture|photo|photograph|illustration|drawing|sketch|painting|artwork|art|wallpaper|portrait|poster|banner|logo|avatar|cartoon)\s+(?:of|showing|with|featuring|about|for|depicting)\s+(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val imageMakeSuffixRegex = Regex(
+        """^(?:make|generate|gen|create|produce|render)\s+(?:me\s+)?(?:an?|the)\s+(.+?)\s+(?:image|img|imge|pic|picture|photo|photograph|illustration|drawing|sketch|painting|artwork|wallpaper|portrait|poster|banner|logo|avatar|cartoon)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val imageDrawRegex = Regex(
+        """^(?:draw|paint|sketch|illustrate)\s+(?:me\s+)?(?:an?|the)?\s*(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Extracts the image prompt if [rawText] asks VerdeAI to generate an image
+     * (either via `/imagine ...` or natural phrasing like "make a image of a boy").
+     * Returns null for normal chat, coding, or meta questions about images.
+     */
+    fun extractImageGenPrompt(rawText: String): String? {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return null
+
+        slashImageRegex.matchEntire(trimmed)?.let { m ->
+            return m.groupValues[1].trim().takeIf { it.isNotEmpty() }
+        }
+
+        if (imageMetaQuestionRegex.containsMatchIn(trimmed)) return null
+        if (trimmed.length > 260) return null
+
+        val withoutPrefix = trimmed.replaceFirst(imagePolitePrefixRegex, "").trim()
+        if (withoutPrefix.isEmpty() || imageCodeContextRegex.containsMatchIn(withoutPrefix)) return null
+
+        val matched = imageMakeOfRegex.matchEntire(withoutPrefix)?.groupValues?.getOrNull(1)
+            ?: imageMakeSuffixRegex.matchEntire(withoutPrefix)?.groupValues?.getOrNull(1)
+            ?: imageDrawRegex.matchEntire(withoutPrefix)?.groupValues?.getOrNull(1)
+            ?: return null
+
+        val cleaned = matched
+            .trim()
+            .replace(Regex("""\s+please[.!?]*$""", RegexOption.IGNORE_CASE), "")
+            .trim(' ', '.', ',', '!', '?')
+
+        return cleaned.takeIf { it.length >= 2 }
     }
 
     private fun apiKey(): String = try {

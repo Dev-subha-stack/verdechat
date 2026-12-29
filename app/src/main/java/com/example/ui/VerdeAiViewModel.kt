@@ -6,17 +6,23 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import android.graphics.BitmapFactory
+import android.util.Base64
 import com.example.data.MediaHelper
 import com.example.data.VerdeAiClient
 import com.example.data.VerdeAiMessage
 import com.example.data.VerdeAiMode
 import com.example.data.VerdeAiModel
+import com.example.data.VerdeAiWatermark
+import com.example.data.WorkersAiClient
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,11 +32,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 class VerdeAiViewModel(
     context: Context,
     private val currentUserId: String,
+    private val isAdmin: Boolean = false,
 ) : ViewModel() {
     private val appContext: Context = context.applicationContext
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
@@ -41,6 +52,34 @@ class VerdeAiViewModel(
         .collection("users")
         .document(currentUserId)
         .collection("ai_messages")
+
+    private val usageCollection = db
+        .collection("users")
+        .document(currentUserId)
+        .collection("ai_usage")
+
+    private fun currentUtcDateKey(): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return sdf.format(Date())
+    }
+
+    val dailyImageCount: StateFlow<Int> = usageCollection
+        .document(currentUtcDateKey())
+        .snapshots()
+        .map { snap ->
+            if (snap.exists()) (snap.getLong("imageGenCount") ?: 0L).toInt().coerceAtLeast(0) else 0
+        }
+        .catch { err ->
+            Log.w(TAG, "ai_usage stream error", err)
+            emit(0)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = 0,
+        )
 
     private val _activeMode = MutableStateFlow(VerdeAiMode.BALANCED)
     val activeMode: StateFlow<VerdeAiMode> = _activeMode.asStateFlow()
@@ -65,6 +104,7 @@ class VerdeAiViewModel(
     private var activeJob: Job? = null
     private var lastSubmittedPrompt: String? = null
     private var lastSubmittedImageDataUrl: String? = null
+    private var lastSubmittedImageGenPrompt: String? = null
     private var lastSentKey: String? = null
     private var lastSentAtMs: Long = 0L
 
@@ -109,6 +149,12 @@ class VerdeAiViewModel(
         val mode = _activeMode.value
         val clean = rawPrompt.trim().take(4_000)
         if ((clean.isEmpty() && imageUri == null) || _isGenerating.value) return
+        if (imageUri == null) {
+            VerdeAiClient.extractImageGenPrompt(clean)?.let { imgPrompt ->
+                generateImage(imgPrompt)
+                return
+            }
+        }
         val promptForStorage = clean.ifBlank { "Analyze this image." }
 
         val now = System.currentTimeMillis()
@@ -123,6 +169,7 @@ class VerdeAiViewModel(
         _errorMessage.value = null
         _followUpSuggestions.value = emptyList()
         lastSubmittedPrompt = promptForStorage
+        lastSubmittedImageGenPrompt = null
 
         val userMsgId = "u_${now}_${UUID.randomUUID().toString().take(6)}"
 
@@ -169,16 +216,37 @@ class VerdeAiViewModel(
                 }
                 messagesCollection.document(userMsgId).set(msgMap).await()
 
-                val result = VerdeAiClient.streamChatCompletion(
-                    history = historySnapshot,
-                    model = model,
-                    mode = mode,
-                    personalMemories = _personalMemories.value,
-                    attachedImageDataUrl = visionDataUrl,
-                    onDelta = { partial ->
-                        _streamingReply.value = VerdeAiClient.stripFollowUpsFooterForDisplay(partial)
-                    },
-                )
+                // When a photo is attached and Workers AI is configured, try Workers AI vision first
+                val result = if (!visionDataUrl.isNullOrBlank() && WorkersAiClient.isConfigured()) {
+                    val workersRes = WorkersAiClient.analyzeImage(visionDataUrl, promptForStorage)
+                    if (workersRes.isSuccess) {
+                        workersRes.onSuccess { partial -> _streamingReply.value = partial }
+                    } else if (VerdeAiClient.isConfigured()) {
+                        VerdeAiClient.streamChatCompletion(
+                            history = historySnapshot,
+                            model = model,
+                            mode = mode,
+                            personalMemories = _personalMemories.value,
+                            attachedImageDataUrl = visionDataUrl,
+                            onDelta = { partial ->
+                                _streamingReply.value = VerdeAiClient.stripFollowUpsFooterForDisplay(partial)
+                            },
+                        )
+                    } else {
+                        workersRes
+                    }
+                } else {
+                    VerdeAiClient.streamChatCompletion(
+                        history = historySnapshot,
+                        model = model,
+                        mode = mode,
+                        personalMemories = _personalMemories.value,
+                        attachedImageDataUrl = visionDataUrl,
+                        onDelta = { partial ->
+                            _streamingReply.value = VerdeAiClient.stripFollowUpsFooterForDisplay(partial)
+                        },
+                    )
+                }
 
                 result
                     .onSuccess { rawReply ->
@@ -214,11 +282,124 @@ class VerdeAiViewModel(
         }
     }
 
+    fun generateImage(rawPrompt: String, onLimitReached: () -> Unit = {}) {
+        val cleanPrompt = rawPrompt.trim().take(1_000)
+        if (cleanPrompt.isEmpty() || _isGenerating.value) return
+        if (!isAdmin && dailyImageCount.value >= VerdeAiWatermark.DAILY_IMAGE_LIMIT) {
+            _errorMessage.value = "You've reached your daily limit of 3 generated images. Resets at midnight UTC."
+            onLimitReached()
+            return
+        }
+        if (!WorkersAiClient.isConfigured()) {
+            _errorMessage.value = "Image generation is temporarily unavailable right now."
+            return
+        }
+
+        _isGenerating.value = true
+        _streamingReply.value = "Generating your image..."
+        _errorMessage.value = null
+        _followUpSuggestions.value = emptyList()
+        lastSubmittedImageGenPrompt = cleanPrompt
+
+        val now = System.currentTimeMillis()
+        val userMsgId = "u_img_${now}_${UUID.randomUUID().toString().take(6)}"
+        val aiMsgId = "a_img_${now}_${UUID.randomUUID().toString().take(6)}"
+
+        activeJob = viewModelScope.launch {
+            try {
+                // Save user prompt message first
+                messagesCollection.document(userMsgId).set(
+                    mapOf(
+                        "role" to "user",
+                        "content" to "Create image: $cleanPrompt",
+                        "model" to VerdeAiModel.LABEL,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+
+                val rawBytes = WorkersAiClient.generateImageBytes(cleanPrompt).getOrThrow()
+                val dataUrl = withContext(Dispatchers.Default) {
+                    val watermarkedBitmap = VerdeAiWatermark.applyBottomRightWatermark(rawBytes)
+                        ?: throw IllegalStateException("Could not decode generated image.")
+                    try {
+                        VerdeAiWatermark.cacheFullResImage(appContext, aiMsgId, watermarkedBitmap)
+                        VerdeAiWatermark.encodeDataUrlUnderLimit(watermarkedBitmap)
+                    } finally {
+                        watermarkedBitmap.recycle()
+                    }
+                }
+
+                // Enforce & record daily image quota atomically in Firestore (exempt for admin)
+                val dateKey = currentUtcDateKey()
+                val usageRef = usageCollection.document(dateKey)
+                db.runTransaction { txn ->
+                    val snap = txn.get(usageRef)
+                    val current = if (snap.exists()) (snap.getLong("imageGenCount") ?: 0L).toInt() else 0
+                    if (!isAdmin && current >= VerdeAiWatermark.DAILY_IMAGE_LIMIT) {
+                        throw IllegalStateException("Daily limit reached (3 images per day). Resets at midnight UTC.")
+                    }
+                    txn.set(
+                        usageRef,
+                        mapOf(
+                            "dateKey" to dateKey,
+                            "imageGenCount" to (current + 1),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }.await()
+
+                _streamingReply.value = null
+                messagesCollection.document(aiMsgId).set(
+                    mapOf(
+                        "role" to "assistant",
+                        "content" to "Generated image: \"$cleanPrompt\"",
+                        "model" to VerdeAiModel.LABEL,
+                        "imageDataUrl" to dataUrl,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _errorMessage.value = e.localizedMessage ?: "Could not generate image right now."
+            } finally {
+                _streamingReply.value = null
+                _isGenerating.value = false
+                activeJob = null
+            }
+        }
+    }
+
+    fun saveGeneratedImageToGallery(imageDataUrl: String, onDone: (Result<Unit>) -> Unit) {
+        viewModelScope.launch {
+            val res = runCatching {
+                val base64 = imageDataUrl.substringAfter("base64,", "")
+                require(base64.isNotEmpty()) { "Invalid image data" }
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
+                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: throw IllegalStateException("Could not decode image.")
+                try {
+                    VerdeAiWatermark.saveBitmapToGallery(appContext, bitmap).getOrThrow()
+                } finally {
+                    bitmap.recycle()
+                }
+                Unit
+            }
+            onDone(res)
+        }
+    }
+
     fun stopGenerating() {
         activeJob?.cancel()
     }
 
     fun retryLast() {
+        lastSubmittedImageGenPrompt?.let { imgPrompt ->
+            if (!_isGenerating.value) {
+                generateImage(imgPrompt)
+            }
+            return
+        }
         val model = VerdeAiModel.DEFAULT
         val mode = _activeMode.value
         val prompt = lastSubmittedPrompt ?: messages.value.lastOrNull { it.isUser }?.content ?: return
@@ -344,6 +525,7 @@ class VerdeAiViewModel(
         _followUpSuggestions.value = emptyList()
         _errorMessage.value = null
         lastSubmittedPrompt = null
+        lastSubmittedImageGenPrompt = null
         lastSentKey = null
         lastSentAtMs = 0L
 

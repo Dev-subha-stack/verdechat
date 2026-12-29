@@ -31,6 +31,7 @@ class PreferencesManager(private val context: Context) {
     private val lockedChatIdsKey = stringSetPreferencesKey("locked_chat_ids")
     private val hideLockedChatsKey = booleanPreferencesKey("hide_locked_chats")
     private val lockedChatsSecretCodeHashKey = stringPreferencesKey("locked_chats_secret_code_hash")
+    private val dismissedAnnouncementIdKey = stringPreferencesKey("dismissed_announcement_id")
 
     val themePreference: Flow<ThemePreference> = context.verdeDataStore.data.map { prefs ->
         ThemePreference.fromRaw(prefs[themeKey])
@@ -90,6 +91,10 @@ class PreferencesManager(private val context: Context) {
 
     val lockedChatsSecretCodeHash: Flow<String?> = context.verdeDataStore.data.map { prefs ->
         prefs[lockedChatsSecretCodeHashKey]?.takeIf { it.isNotBlank() }
+    }
+
+    val dismissedAnnouncementId: Flow<String?> = context.verdeDataStore.data.map { prefs ->
+        prefs[dismissedAnnouncementIdKey]?.takeIf { it.isNotBlank() }
     }
 
 
@@ -213,6 +218,13 @@ class PreferencesManager(private val context: Context) {
         context.verdeDataStore.edit { prefs ->
             prefs.remove(lockedChatsSecretCodeHashKey)
             prefs[hideLockedChatsKey] = false
+        }
+    }
+
+    suspend fun setDismissedAnnouncementId(id: String) {
+        context.verdeDataStore.edit { prefs ->
+            if (id.isBlank()) prefs.remove(dismissedAnnouncementIdKey)
+            else prefs[dismissedAnnouncementIdKey] = id
         }
     }
 

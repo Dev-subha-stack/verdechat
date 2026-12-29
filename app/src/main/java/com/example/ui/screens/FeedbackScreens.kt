@@ -486,30 +486,6 @@ fun AdminFeedbackPanelScreen(
 ) {
     BackHandler(onBack = onBack)
     val verde = LocalVerdeColors.current
-    val haptic = LocalHapticFeedback.current
-
-    var statusFilter by remember { mutableStateOf<FeedbackStatus?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
-    var activeReport by remember { mutableStateOf<FeedbackReport?>(null) }
-    var deleteCandidate by remember { mutableStateOf<FeedbackReport?>(null) }
-
-    val openCount = remember(reports) { reports.count { FeedbackStatus.fromRaw(it.status) == FeedbackStatus.OPEN } }
-    val reviewCount = remember(reports) { reports.count { FeedbackStatus.fromRaw(it.status) == FeedbackStatus.IN_REVIEW } }
-    val resolvedCount = remember(reports) { reports.count { FeedbackStatus.fromRaw(it.status) == FeedbackStatus.RESOLVED } }
-
-    val filteredReports = remember(reports, statusFilter, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        reports.filter { report ->
-            val matchesStatus = statusFilter == null || FeedbackStatus.fromRaw(report.status) == statusFilter
-            val matchesQuery = q.isEmpty() ||
-                report.subject.lowercase().contains(q) ||
-                report.message.lowercase().contains(q) ||
-                report.userName.lowercase().contains(q) ||
-                report.userEmail.lowercase().contains(q) ||
-                report.category.lowercase().contains(q)
-            matchesStatus && matchesQuery
-        }
-    }
 
     Scaffold(
         topBar = {
@@ -546,17 +522,57 @@ fun AdminFeedbackPanelScreen(
             )
         },
     ) { innerPadding ->
-        Column(
+        AdminReportsContent(
+            reports = reports,
+            onUpdateStatus = onUpdateStatus,
+            onDeleteReport = onDeleteReport,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-        ) {
-            // Search & filter controls
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+        )
+    }
+}
+
+@Composable
+fun AdminReportsContent(
+    reports: List<FeedbackReport>,
+    onUpdateStatus: (reportId: String, status: FeedbackStatus, adminNote: String?) -> Unit,
+    onDeleteReport: (reportId: String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val verde = LocalVerdeColors.current
+    val haptic = LocalHapticFeedback.current
+
+    var statusFilter by remember { mutableStateOf<FeedbackStatus?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var activeReport by remember { mutableStateOf<FeedbackReport?>(null) }
+    var deleteCandidate by remember { mutableStateOf<FeedbackReport?>(null) }
+
+    val openCount = remember(reports) { reports.count { FeedbackStatus.fromRaw(it.status) == FeedbackStatus.OPEN } }
+    val reviewCount = remember(reports) { reports.count { FeedbackStatus.fromRaw(it.status) == FeedbackStatus.IN_REVIEW } }
+    val resolvedCount = remember(reports) { reports.count { FeedbackStatus.fromRaw(it.status) == FeedbackStatus.RESOLVED } }
+
+    val filteredReports = remember(reports, statusFilter, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        reports.filter { report ->
+            val matchesStatus = statusFilter == null || FeedbackStatus.fromRaw(report.status) == statusFilter
+            val matchesQuery = q.isEmpty() ||
+                report.subject.lowercase().contains(q) ||
+                report.message.lowercase().contains(q) ||
+                report.userName.lowercase().contains(q) ||
+                report.userEmail.lowercase().contains(q) ||
+                report.category.lowercase().contains(q)
+            matchesStatus && matchesQuery
+        }
+    }
+
+    Column(modifier = modifier) {
+        // Search & filter controls
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedTextField(
@@ -793,7 +809,6 @@ fun AdminFeedbackPanelScreen(
                 }
             }
         }
-    }
 
     activeReport?.let { target ->
         var selectedStatus by remember(target.id) { mutableStateOf(FeedbackStatus.fromRaw(target.status)) }

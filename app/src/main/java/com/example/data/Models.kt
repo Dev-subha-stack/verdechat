@@ -466,6 +466,11 @@ data class SavedSticker(
 )
 
 const val VERDE_ADMIN_EMAIL = "romendraroy4@gmail.com"
+const val VERDE_TEST_ADMIN_EMAIL = "tester@verdechat.test"
+val VERDE_ADMIN_EMAILS = setOf(VERDE_ADMIN_EMAIL, VERDE_TEST_ADMIN_EMAIL)
+
+fun isVerdeAdminUser(email: String?, emailVerified: Boolean): Boolean =
+    emailVerified && email?.lowercase()?.let { it in VERDE_ADMIN_EMAILS } == true
 
 enum class FeedbackCategory(val label: String) {
     BUG("Bug Report"),
@@ -513,3 +518,64 @@ sealed interface UiState<out T> {
     data class Success<T>(val data: T) : UiState<T>
     data class Error(val message: String) : UiState<Nothing>
 }
+
+enum class AnnouncementSeverity(val label: String) {
+    INFO("Info"),
+    UPDATE("Update"),
+    WARNING("Warning");
+
+    companion object {
+        fun fromRaw(raw: String?): AnnouncementSeverity =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: INFO
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SystemStatusConfig(
+    val announcementEnabled: Boolean = false,
+    val announcementId: String = "",
+    val announcementTitle: String = "",
+    val announcementBody: String = "",
+    val announcementSeverity: String = AnnouncementSeverity.INFO.name,
+    val maintenanceEnabled: Boolean = false,
+    val maintenanceTitle: String = "Under maintenance",
+    val maintenanceMessage: String = "We are improving VerdeChat. Please check back shortly.",
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FeatureFlagsConfig(
+    val verdeAiEnabled: Boolean = true,
+    val callsEnabled: Boolean = true,
+    val statusesEnabled: Boolean = true,
+    val channelsEnabled: Boolean = true,
+    val gifsEnabled: Boolean = true,
+    val stickersEnabled: Boolean = true,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val enabledCount: Int
+        get() = listOf(
+            verdeAiEnabled,
+            callsEnabled,
+            statusesEnabled,
+            channelsEnabled,
+            gifsEnabled,
+            stickersEnabled,
+        ).count { it }
+
+    companion object {
+        const val TOTAL_FLAGS = 6
+    }
+}
+
+data class AdminOverviewStats(
+    val discoverableUserCount: Long = 0L,
+    val publicChannelCount: Long = 0L,
+    val totalReports: Long = 0L,
+    val openReports: Long = 0L,
+    val inReviewReports: Long = 0L,
+    val resolvedReports: Long = 0L,
+    val lastRefreshedAtMs: Long = 0L,
+)

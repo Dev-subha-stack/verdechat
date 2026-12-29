@@ -16,4 +16,7 @@
     <string name="filter_archived">Archived</string>
     <string name="end_to_end_note">Messages are synced securely to your account</string>
     <string name="e2ee_banner_text">Messages and calls are end-to-end encrypted. No one outside of this chat, not even VerdeChat, can read or listen to them. Tap to learn more.</string>
+    <string name="composer_gif_cd">GIFs</string>
+    <string name="composer_stickers_cd">Stickers</string>
+    <string name="composer_keyboard_cd">Show keyboard</string>
 </resources>

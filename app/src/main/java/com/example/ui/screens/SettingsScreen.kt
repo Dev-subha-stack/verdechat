@@ -652,9 +652,9 @@ fun SettingsScreen(
                             SettingsNavRow(
                                 icon = Icons.Filled.AdminPanelSettings,
                                 iconTint = verde.brandGreen,
-                                title = "Admin Panel",
-                                subtitle = if (adminOpenReportCount > 0) "$adminOpenReportCount open • $VERDE_ADMIN_EMAIL"
-                                else "Manage all user reports",
+                                title = "Admin Center",
+                                subtitle = if (adminOpenReportCount > 0) "$adminOpenReportCount open • Controls, stats & AI"
+                                else "Controls, stats, reports, channels & AI",
                                 trailingBadgeText = if (adminOpenReportCount > 0) adminOpenReportCount.toString() else null,
                                 trailingBadgeTint = verde.brandGreen,
                                 solidBadge = true,
@@ -663,30 +663,6 @@ fun SettingsScreen(
                                     onOpenAdminPanel()
                                 },
                                 testTag = "settings_admin_panel_item",
-                            )
-                            SettingsRowDivider()
-                            SettingsNavRow(
-                                icon = Icons.Filled.NewReleases,
-                                iconTint = verde.accent,
-                                title = "Publish app update",
-                                subtitle = "Announce a new release for daily 3 AM checks",
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onOpenPublishUpdate()
-                                },
-                                testTag = "settings_publish_update_item",
-                            )
-                            SettingsRowDivider()
-                            SettingsNavRow(
-                                icon = Icons.Filled.AutoAwesome,
-                                iconTint = verde.brandGreen,
-                                title = "Train VerdeAI knowledge",
-                                subtitle = "Feed live app info without updating the APK",
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onOpenAiKnowledge()
-                                },
-                                testTag = "settings_ai_knowledge_item",
                             )
                         }
                     }
