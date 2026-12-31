@@ -493,6 +493,86 @@ Only for substantive answers (skip greetings/thanks/short replies), end on a new
         return cleaned.takeIf { it.length >= 2 }
     }
 
+    private val codingActionVerbs = setOf(
+        "make", "build", "create", "write", "code", "develop", "program", "generate",
+        "design", "implement", "fix", "debug", "refactor", "optimize", "convert",
+        "edit", "upgrade", "rewrite", "complete", "craft", "clone", "script",
+    )
+    private val codingTargetNouns = setOf(
+        // Games & interactive demos
+        "game", "games", "snake", "tetris", "pong", "flappy", "tictactoe", "chess",
+        "checkers", "sudoku", "quiz", "platformer", "shooter", "racing", "puzzle",
+        "minesweeper", "breakout", "arcade", "minigame", "canvas", "animation",
+        "simulation", "visualizer", "timer", "stopwatch", "pomodoro", "clock",
+        "calculator", "calendar", "dashboard", "scoreboard", "counter", "converter",
+        "piano", "paint", "drawing", "todo",
+        // Web, apps & software
+        "website", "webpage", "webapp", "landing", "portfolio", "homepage",
+        "frontend", "backend", "fullstack", "app", "extension", "bot", "api",
+        "endpoint", "server", "database", "schema", "query", "sql", "regex",
+        "script", "algorithm", "function", "component", "widget", "modal",
+        "navbar", "slider", "carousel", "login", "signup", "signin", "shader",
+        "code", "program", "software", "snippet", "template", "webpage", "form",
+        // Languages & frameworks
+        "html", "css", "javascript", "js", "typescript", "ts", "python", "kotlin",
+        "java", "swift", "dart", "flutter", "react", "nextjs", "vue", "svelte",
+        "angular", "node", "nodejs", "express", "fastapi", "flask", "django",
+        "php", "ruby", "rust", "golang", "cpp", "csharp", "bash", "shell",
+        "powershell", "compose", "tailwind", "bootstrap", "threejs", "svg", "json", "xml",
+    )
+    private val codingStrongCodeRegex = Regex(
+        """(?:```|<!doctype\s+html|<html\b|<script\b|<style\b|<svg\b|\b(?:NullPointerException|SyntaxError|TypeError|ReferenceError|Traceback\s+\(most\s+recent)\b|console\.log\(|public\s+static\s+void|\bfun\s+\w+\s*\(|\bdef\s+\w+\s*\(|\bfunction\s+\w+\s*\(|\b(?:fix|debug|refactor|optimize)\s+(?:this|my|the)\s+(?:code|bug|error|script|app|function|query|page|site|game)\b|\b(?:html|css|js|javascript|typescript|python|kotlin|java|c\+\+|c#|php|rust|sql|react|flutter|compose)\s+(?:code|script|app|game|website|page|example|snippet|program|function|bug|error)\b|\b(?:in|using|with)\s+(?:html|css|js|javascript|typescript|python|kotlin|java|c\+\+|c#|react|flutter|compose|svg|canvas)\b|\b(?:tic[\s-]*tac[\s-]*toe|flappy\s*bird|web\s*app|web\s*page|landing\s*page|to[\s-]*do\s+(?:app|list)|login\s*page|sign[\s-]*up\s*page)\b)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val codingMetaQuestionRegex = Regex(
+        """^(?:who|when|where|which|recommend|suggest|list|tell\s+me\s+(?:about|your)|what(?:'s|\s+is|\s+are)?\s+(?:your|the\s+best|a\s+good|verdechat|api\s+key)|what\s+api\s+key|how\s+verdeai\s+works)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val codingMultiWordPhraseRegex = Regex(
+        """\b(?:tic[\s-]*tac[\s-]*toe|flappy\s*bird|snake\s+game|racing\s+game|quiz\s+game|2048\s+game|web\s*app|web\s*page|landing\s*page|to[\s-]*do\s+app|drawing\s+app|music\s+player|login\s+page|sign[\s-]*up\s+page|c\+\+|c#|node\.js|next\.js|three\.js|jetpack\s+compose)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Returns true when [rawText] asks VerdeAI to write code, build a game/app/website,
+     * fix/debug code, or contains pasted source code/errors so it automatically routes
+     * to `CODING_API_KEY` even if the user hasn't switched to Coder mode manually.
+     */
+    fun isCodingPrompt(rawText: String): Boolean {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return false
+
+        // Keep image generation requests (e.g. "make a picture of a game") on the image model
+        if (extractImageGenPrompt(trimmed) != null) return false
+
+        // Explicit code blocks, markup, stack traces, or strong language/framework cues
+        if (codingStrongCodeRegex.containsMatchIn(trimmed) && !codingMetaQuestionRegex.containsMatchIn(trimmed)) {
+            return true
+        }
+
+        // Skip casual questions about games/apps or VerdeChat itself
+        if (codingMetaQuestionRegex.containsMatchIn(trimmed)) return false
+
+        val withoutPrefix = trimmed.replaceFirst(imagePolitePrefixRegex, "").trim()
+        if (withoutPrefix.isEmpty()) return false
+
+        val tokens = withoutPrefix
+            .split(Regex("""\s+"""))
+            .map { it.lowercase().trim(' ', '.', ',', '!', '?', ':', ';', '"', '\'', '(', ')') }
+            .filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return false
+
+        val hasActionVerb = tokens.take(5).any { fuzzyMatchesWord(it, codingActionVerbs) }
+        if (!hasActionVerb) return false
+
+        if (codingMultiWordPhraseRegex.containsMatchIn(withoutPrefix)) return true
+
+        return tokens.drop(1).take(18).any { token ->
+            token.length >= 2 && fuzzyMatchesWord(token, codingTargetNouns)
+        }
+    }
+
+
     private fun apiKey(): String = readBuildConfigField("GROQ_API_KEY")
 
     private fun isQuotaOrFallbackError(code: Int, errBody: String): Boolean {
@@ -873,8 +953,22 @@ Rules:
         }
 
         val hasImage = !attachedImageDataUrl.isNullOrBlank() && !isContinuation
+        val latestUserText = history
+            .lastOrNull { it.role == "user" && it.content.isNotBlank() && it.content != CONTINUATION_USER_PROMPT }
+            ?.content
+            .orEmpty()
+        val autoCoder = !hasImage &&
+            mode != VerdeAiMode.CODER &&
+            mode != VerdeAiMode.TRANSLATOR &&
+            isCodingPrompt(latestUserText)
+        val effectiveMode = if (autoCoder) {
+            Log.i("VerdeAiClient", "Auto-routing coding/game prompt to CODER mode and coding API.")
+            VerdeAiMode.CODER
+        } else {
+            mode
+        }
         val effectiveModel = if (hasImage) VerdeAiModel.VISION_SCOUT else model
-        val targets = resolveTargets(mode = mode, effectiveModel = effectiveModel, hasImage = hasImage)
+        val targets = resolveTargets(mode = effectiveMode, effectiveModel = effectiveModel, hasImage = hasImage)
 
         if (targets.isEmpty()) {
             return@withContext Result.failure(
@@ -900,7 +994,7 @@ Rules:
                 val payload = buildRequestBody(
                     history = currentHistory,
                     modelId = target.modelId,
-                    mode = mode,
+                    mode = effectiveMode,
                     personalMemories = personalMemories,
                     attachedImageDataUrl = effectiveAttachedImage,
                     isContinuation = continuingThisPass,
