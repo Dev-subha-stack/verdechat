@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.foundation.Canvas
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
@@ -63,8 +64,11 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Wallpaper
+import com.example.ui.components.VerdeLegalDocs
+import com.example.ui.components.VerdeLegalDocumentDialog
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -673,6 +677,8 @@ fun SettingsScreen(
                 var showAboutUs by remember { mutableStateOf(false) }
                 var showPrivacyPolicy by remember { mutableStateOf(false) }
                 var showTerms by remember { mutableStateOf(false) }
+                var showTrademarkNotice by remember { mutableStateOf(false) }
+                var showOpenSourceNotices by remember { mutableStateOf(false) }
 
                 Column {
                     SettingsSectionHeader("About")
@@ -717,7 +723,31 @@ fun SettingsScreen(
                             onClick = { showTerms = true },
                             testTag = "settings_terms_item",
                         )
+                        SettingsRowDivider()
+                        SettingsNavRow(
+                            icon = Icons.Filled.VerifiedUser,
+                            iconTint = verde.textSecondary,
+                            title = "Legal & Trademark Notice",
+                            subtitle = "Independent app disclaimer & IP notices",
+                            onClick = { showTrademarkNotice = true },
+                            testTag = "settings_trademark_notice_item",
+                        )
+                        SettingsRowDivider()
+                        SettingsNavRow(
+                            icon = Icons.Filled.Code,
+                            iconTint = verde.textSecondary,
+                            title = "Open-Source Notices",
+                            subtitle = "Third-party libraries & service credits",
+                            onClick = { showOpenSourceNotices = true },
+                            testTag = "settings_oss_notices_item",
+                        )
                     }
+                    Text(
+                        text = VerdeLegalDocs.INDEPENDENT_DISCLAIMER_SHORT,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = verde.textSecondary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
                 }
 
                 if (showAboutUs) {
@@ -787,6 +817,11 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = verde.textSecondary,
                                 )
+                                Text(
+                                    text = VerdeLegalDocs.INDEPENDENT_DISCLAIMER_SHORT,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = verde.textSecondary,
+                                )
                             }
                         },
                         confirmButton = {
@@ -799,33 +834,38 @@ fun SettingsScreen(
                 }
 
                 if (showPrivacyPolicy) {
-                    LegalDocumentDialog(
+                    VerdeLegalDocumentDialog(
                         title = "Privacy Policy",
-                        subtitle = "Last updated: December 2026",
-                        sections = listOf(
-                            "1. Information We Collect" to "We collect only the account and profile details you provide (such as your display name, email address, about bio, and optional profile photo) along with the messages, statuses, and media you choose to send.",
-                            "2. Message Privacy & Encryption" to "Conversations and call signaling are protected in transit using modern TLS encryption and scoped strictly to chat participants via zero-trust access rules. Only authorized members of a chat or group can read or send messages.",
-                            "3. Disappearing & Deleted Messages" to "When you delete a message for everyone, its content and attachments are permanently wiped from the shared chat record. Disappearing messages expire automatically based on your chosen timer.",
-                            "4. Account Security & Control" to "Your private account settings and call history are isolated to your authenticated account. You can update your profile, manage read receipts, or sign out at any time from Settings.",
-                            "5. Media & Third-Party Services" to "Microphone, camera, and photo picker permissions are requested only when you actively record a voice note, place a call, capture a photo, or attach media. Online GIF and song previews are fetched only when you search for them.",
-                        ),
+                        subtitle = "Last updated: ${VerdeLegalDocs.EFFECTIVE_DATE}",
+                        sections = VerdeLegalDocs.privacyPolicySections,
                         onDismiss = { showPrivacyPolicy = false },
                     )
                 }
 
                 if (showTerms) {
-                    LegalDocumentDialog(
+                    VerdeLegalDocumentDialog(
                         title = "Terms & Conditions",
-                        subtitle = "Effective: December 2026",
-                        sections = listOf(
-                            "1. Acceptance of Terms" to "By accessing or using VerdeChat, you agree to comply with these Terms & Conditions and all applicable laws.",
-                            "2. Acceptable Use" to "You agree to use VerdeChat respectfully and responsibly. You may not send spam, harassment, unlawful material, malicious files, or impersonate other individuals.",
-                            "3. Community & Group Guidelines" to "Group and community admins are responsible for moderating their spaces using the available permission controls, including restricting message sending, editing settings, and approving new participants.",
-                            "4. User Content & Responsibilities" to "You retain ownership of the messages, voice notes, photos, and statuses you share. You are responsible for ensuring you have the right to share any media you post.",
-                            "5. Service Availability" to "VerdeChat is provided as-is and may be updated with new features, performance improvements, and security enhancements over time.",
-                            "6. Contact & Credits" to "VerdeChat was designed and developed by Subhajit Roy. AI trained by sub_terra.",
-                        ),
+                        subtitle = "Effective: ${VerdeLegalDocs.EFFECTIVE_DATE}",
+                        sections = VerdeLegalDocs.termsSections,
                         onDismiss = { showTerms = false },
+                    )
+                }
+
+                if (showTrademarkNotice) {
+                    VerdeLegalDocumentDialog(
+                        title = "Legal & Trademark Notice",
+                        subtitle = "Updated: ${VerdeLegalDocs.EFFECTIVE_DATE}",
+                        sections = VerdeLegalDocs.trademarkDisclaimerSections,
+                        onDismiss = { showTrademarkNotice = false },
+                    )
+                }
+
+                if (showOpenSourceNotices) {
+                    VerdeLegalDocumentDialog(
+                        title = "Open-Source Notices",
+                        subtitle = "Third-party libraries & services",
+                        sections = VerdeLegalDocs.openSourceNoticesSections,
+                        onDismiss = { showOpenSourceNotices = false },
                     )
                 }
             }
@@ -1533,54 +1573,6 @@ private fun BlockedContactsDialog(
             } else {
                 TextButton(onClick = onDismiss) { Text("Done") }
             }
-        },
-    )
-}
-
-@Composable
-private fun LegalDocumentDialog(
-    title: String,
-    subtitle: String,
-    sections: List<Pair<String, String>>,
-    onDismiss: () -> Unit,
-) {
-    val verde = LocalVerdeColors.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Column {
-                Text(title, fontWeight = FontWeight.Bold)
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = verde.textSecondary,
-                )
-            }
-        },
-        text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-            ) {
-                sections.forEach { (heading, body) ->
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = heading,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = verde.accent,
-                        )
-                        Text(
-                            text = body,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = verde.textPrimary,
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
         },
     )
 }

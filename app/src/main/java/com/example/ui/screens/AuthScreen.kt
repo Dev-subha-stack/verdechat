@@ -89,6 +89,8 @@ import com.example.data.onGoogleSignInClicked
 import com.example.data.sendPasswordReset
 import com.example.data.signInWithEmail
 import com.example.data.signUpWithEmail
+import com.example.ui.components.VerdeLegalDocs
+import com.example.ui.components.VerdeLegalDocumentDialog
 import com.example.ui.theme.LocalVerdeColors
 
 import java.security.SecureRandom
@@ -123,6 +125,7 @@ fun AuthScreen(
     var isGoogleSigningIn by remember { mutableStateOf(false) }
     var isSendingReset by remember { mutableStateOf(false) }
     var showTestAccountDialog by remember { mutableStateOf(false) }
+    var activeLegalDoc by remember { mutableStateOf<String?>(null) }
 
     var displayName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
@@ -746,8 +749,80 @@ fun AuthScreen(
                         color = verde.textSecondary,
                     )
                 }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = stringResource(id = R.string.independent_app_disclaimer),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = verde.textSecondary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TextButton(
+                        onClick = { activeLegalDoc = "terms" },
+                        modifier = Modifier.testTag("auth_terms_link"),
+                    ) {
+                        Text(
+                            text = "Terms",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = verde.accent,
+                        )
+                    }
+                    Text("•", color = verde.textSecondary, style = MaterialTheme.typography.labelSmall)
+                    TextButton(
+                        onClick = { activeLegalDoc = "privacy" },
+                        modifier = Modifier.testTag("auth_privacy_link"),
+                    ) {
+                        Text(
+                            text = "Privacy",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = verde.accent,
+                        )
+                    }
+                    Text("•", color = verde.textSecondary, style = MaterialTheme.typography.labelSmall)
+                    TextButton(
+                        onClick = { activeLegalDoc = "legal" },
+                        modifier = Modifier.testTag("auth_legal_notice_link"),
+                    ) {
+                        Text(
+                            text = "Legal Notice",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = verde.accent,
+                        )
+                    }
+                }
             }
         }
+    }
+
+    when (activeLegalDoc) {
+        "terms" -> VerdeLegalDocumentDialog(
+            title = "Terms & Conditions",
+            subtitle = "Effective: ${VerdeLegalDocs.EFFECTIVE_DATE}",
+            sections = VerdeLegalDocs.termsSections,
+            onDismiss = { activeLegalDoc = null },
+        )
+        "privacy" -> VerdeLegalDocumentDialog(
+            title = "Privacy Policy",
+            subtitle = "Last updated: ${VerdeLegalDocs.EFFECTIVE_DATE}",
+            sections = VerdeLegalDocs.privacyPolicySections,
+            onDismiss = { activeLegalDoc = null },
+        )
+        "legal" -> VerdeLegalDocumentDialog(
+            title = "Legal & Trademark Notice",
+            subtitle = "Updated: ${VerdeLegalDocs.EFFECTIVE_DATE}",
+            sections = VerdeLegalDocs.trademarkDisclaimerSections,
+            onDismiss = { activeLegalDoc = null },
+        )
     }
 
     if (showTestAccountDialog) {
