@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
@@ -119,6 +120,7 @@ import com.example.data.VerdeAiMessage
 import com.example.data.VerdeAiMode
 import com.example.data.VerdeAiModel
 import com.example.ui.components.VerdeAiRing
+import com.example.ui.components.VerdeCodePreviewDialog
 import com.example.ui.components.VerdeMarkdownContent
 import com.example.ui.components.pressScale
 import com.example.ui.theme.LocalVerdeColors
@@ -164,6 +166,8 @@ fun VerdeAiScreen(
     onBack: () -> Unit,
     isAdmin: Boolean = false,
     dailyImagesUsed: Int = 0,
+    isLastReplyTruncated: Boolean = false,
+    onContinueGenerating: () -> Unit = {},
     onGenerateImage: (String) -> Unit = {},
     onSaveGeneratedImage: (String) -> Unit = {},
 ) {
@@ -179,6 +183,7 @@ fun VerdeAiScreen(
     var showClearConfirm by remember { mutableStateOf(false) }
     var showMemoryDialog by remember { mutableStateOf(false) }
     var fullscreenImage by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var previewCodePayload by remember { mutableStateOf<Pair<String, String>?>(null) }
     val listState = rememberLazyListState()
     val dailyLimit = com.example.data.VerdeAiWatermark.DAILY_IMAGE_LIMIT
     val remainingImages = (dailyLimit - dailyImagesUsed).coerceAtLeast(0)
@@ -498,6 +503,7 @@ fun VerdeAiScreen(
                                     isUser = msg.isUser,
                                     isStreaming = false,
                                     showRegenerate = isLatestAssistant,
+                                    showContinue = isLatestAssistant && isLastReplyTruncated && msg.imageDataUrl.isNullOrBlank(),
                                     imageDataUrl = msg.imageDataUrl,
                                     onCopy = {
                                         clipboard.setText(AnnotatedString(msg.content))
@@ -505,6 +511,9 @@ fun VerdeAiScreen(
                                     },
                                     onCopyCode = {
                                         onNotice("Code copied")
+                                    },
+                                    onPreviewCode = { lang, code ->
+                                        previewCodePayload = lang to code
                                     },
                                     onShare = {
                                         if (!msg.isUser && !msg.imageDataUrl.isNullOrBlank()) {
@@ -523,6 +532,7 @@ fun VerdeAiScreen(
                                         }
                                     },
                                     onRegenerate = onRegenerateLast,
+                                    onContinue = onContinueGenerating,
                                     onSaveImage = if (!msg.isUser && !msg.imageDataUrl.isNullOrBlank()) {
                                         { onSaveGeneratedImage(msg.imageDataUrl) }
                                     } else null,
@@ -540,11 +550,16 @@ fun VerdeAiScreen(
                                         isUser = false,
                                         isStreaming = true,
                                         showRegenerate = false,
+                                        showContinue = false,
                                         imageDataUrl = null,
                                         onCopy = {},
                                         onCopyCode = { onNotice("Code copied") },
+                                        onPreviewCode = { lang, code ->
+                                            previewCodePayload = lang to code
+                                        },
                                         onShare = {},
                                         onRegenerate = {},
+                                        onContinue = {},
                                     )
                                 }
                             }
@@ -960,6 +975,15 @@ fun VerdeAiScreen(
             }
         }
     }
+
+    previewCodePayload?.let { (lang, code) ->
+        VerdeCodePreviewDialog(
+            language = lang,
+            code = code,
+            onDismiss = { previewCodePayload = null },
+            onNotice = onNotice,
+        )
+    }
 }
 
 @Composable
@@ -1208,11 +1232,14 @@ private fun VerdeAiMessageBubble(
     isUser: Boolean,
     isStreaming: Boolean,
     showRegenerate: Boolean,
+    showContinue: Boolean = false,
     imageDataUrl: String? = null,
     onCopy: () -> Unit,
     onCopyCode: (String) -> Unit,
+    onPreviewCode: ((String, String) -> Unit)? = null,
     onShare: () -> Unit,
     onRegenerate: () -> Unit,
+    onContinue: () -> Unit = {},
     onSaveImage: (() -> Unit)? = null,
     onOpenImage: (() -> Unit)? = null,
 ) {
@@ -1238,7 +1265,13 @@ private fun VerdeAiMessageBubble(
         }
         Column(
             horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
-            modifier = Modifier.widthIn(max = 316.dp),
+            modifier = if (isUser) {
+                Modifier.widthIn(max = 316.dp)
+            } else {
+                Modifier
+                    .weight(1f, fill = false)
+                    .widthIn(max = 580.dp)
+            },
         ) {
             Surface(
                 color = if (isUser) userBubbleColor else if (verde.isDark) Color(0xFF1F272A) else verde.composerBackground,
@@ -1300,6 +1333,7 @@ private fun VerdeAiMessageBubble(
                                 textColor = verde.textPrimary,
                                 accentColor = verde.accent,
                                 onCopyCode = onCopyCode,
+                                onPreviewCode = onPreviewCode,
                             )
                         }
                     }
@@ -1352,6 +1386,38 @@ private fun VerdeAiMessageBubble(
                                 tint = verde.textSecondary,
                                 modifier = Modifier.size(17.dp),
                             )
+                        }
+                    }
+                    if (showContinue) {
+                        Spacer(Modifier.width(4.dp))
+                        Surface(
+                            color = verde.brandGreen.copy(alpha = if (verde.isDark) 0.18f else 0.12f),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(0.9.dp, verde.brandGreen.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(onClick = onContinue)
+                                .testTag("verde_ai_continue_button"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = "Continue generating",
+                                    tint = verde.brandGreen,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Continue generating",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = verde.brandGreen,
+                                )
+                            }
                         }
                     }
                 }

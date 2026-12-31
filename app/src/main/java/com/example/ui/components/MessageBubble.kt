@@ -1659,11 +1659,24 @@ fun WhatsAppMessageBubble(
                                                 )
                                             }
                                             if (isVerdeAiMessage) {
+                                                var previewPayload by remember(message.id) {
+                                                    mutableStateOf<Pair<String, String>?>(null)
+                                                }
                                                 VerdeMarkdownContent(
                                                     text = message.text,
                                                     textColor = verde.textPrimary,
                                                     accentColor = accent,
+                                                    onPreviewCode = { lang, code ->
+                                                        previewPayload = lang to code
+                                                    },
                                                 )
+                                                previewPayload?.let { (lang, code) ->
+                                                    VerdeCodePreviewDialog(
+                                                        language = lang,
+                                                        code = code,
+                                                        onDismiss = { previewPayload = null },
+                                                    )
+                                                }
                                             } else {
                                                 Text(
                                                     text = styledMessageText,

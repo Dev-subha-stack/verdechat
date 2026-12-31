@@ -96,6 +96,9 @@ class VerdeAiViewModel(
     private val _followUpSuggestions = MutableStateFlow<List<String>>(emptyList())
     val followUpSuggestions: StateFlow<List<String>> = _followUpSuggestions.asStateFlow()
 
+    private val _isLastReplyTruncated = MutableStateFlow(false)
+    val isLastReplyTruncated: StateFlow<Boolean> = _isLastReplyTruncated.asStateFlow()
+
     private val _personalMemories = MutableStateFlow(
         VerdeAiClient.getPersonalMemories(appContext, currentUserId)
     )
@@ -168,6 +171,7 @@ class VerdeAiViewModel(
         _streamingReply.value = ""
         _errorMessage.value = null
         _followUpSuggestions.value = emptyList()
+        _isLastReplyTruncated.value = false
         lastSubmittedPrompt = promptForStorage
         lastSubmittedImageGenPrompt = null
 
@@ -222,8 +226,9 @@ class VerdeAiViewModel(
                     val compactForWorkers = thumbDataUrl ?: visionDataUrl
                     WorkersAiClient.analyzeImage(compactForWorkers, promptForStorage)
                         .onSuccess { partial -> _streamingReply.value = partial }
+                        .map { VerdeAiClient.VerdeAiCompletion(text = it, truncated = false) }
                 } else {
-                    val primary = VerdeAiClient.streamChatCompletion(
+                    val primary = VerdeAiClient.streamChatCompletionWithMeta(
                         history = historySnapshot,
                         model = model,
                         mode = mode,
@@ -237,17 +242,19 @@ class VerdeAiViewModel(
                         val compactForWorkers = thumbDataUrl ?: visionDataUrl
                         WorkersAiClient.analyzeImage(compactForWorkers, promptForStorage)
                             .onSuccess { partial -> _streamingReply.value = partial }
+                            .map { VerdeAiClient.VerdeAiCompletion(text = it, truncated = false) }
                     } else {
                         primary
                     }
                 }
 
                 result
-                    .onSuccess { rawReply ->
-                        val (cleanReply, followUps) = VerdeAiClient.parseFollowUpsFooter(rawReply)
-                        val bodyToSave = cleanReply.ifBlank { rawReply.trim() }
+                    .onSuccess { completion ->
+                        val (cleanReply, followUps) = VerdeAiClient.parseFollowUpsFooter(completion.text)
+                        val bodyToSave = cleanReply.ifBlank { completion.text.trim() }
                         // Clear streaming bubble BEFORE persisting to avoid duplicate-reply flash
                         _streamingReply.value = null
+                        _isLastReplyTruncated.value = completion.truncated
                         persistAssistantMessage(bodyToSave, model)
                         if (followUps.isNotEmpty()) {
                             _followUpSuggestions.value = followUps
@@ -263,6 +270,7 @@ class VerdeAiViewModel(
                     .orEmpty()
                 _streamingReply.value = null
                 if (partial.isNotEmpty()) {
+                    _isLastReplyTruncated.value = partial.length < VerdeAiClient.MAX_PERSISTED_REPLY_CHARS
                     runCatching { persistAssistantMessage(partial, model) }
                 }
                 throw ce
@@ -299,6 +307,7 @@ class VerdeAiViewModel(
         _streamingReply.value = "Generating your image..."
         _errorMessage.value = null
         _followUpSuggestions.value = emptyList()
+        _isLastReplyTruncated.value = false
         lastSubmittedImageGenPrompt = cleanPrompt
 
         val userMsgId = "u_img_${now}_${UUID.randomUUID().toString().take(6)}"
@@ -424,11 +433,12 @@ class VerdeAiViewModel(
         _streamingReply.value = ""
         _errorMessage.value = null
         _followUpSuggestions.value = emptyList()
+        _isLastReplyTruncated.value = false
         val historySnapshot = messages.value
 
         activeJob = viewModelScope.launch {
             try {
-                val result = VerdeAiClient.streamChatCompletion(
+                val result = VerdeAiClient.streamChatCompletionWithMeta(
                     history = historySnapshot.ifEmpty {
                         listOf(VerdeAiMessage(role = "user", content = prompt, model = model.displayName))
                     },
@@ -441,10 +451,11 @@ class VerdeAiViewModel(
                     },
                 )
                 result
-                    .onSuccess { rawReply ->
-                        val (cleanReply, followUps) = VerdeAiClient.parseFollowUpsFooter(rawReply)
-                        val bodyToSave = cleanReply.ifBlank { rawReply.trim() }
+                    .onSuccess { completion ->
+                        val (cleanReply, followUps) = VerdeAiClient.parseFollowUpsFooter(completion.text)
+                        val bodyToSave = cleanReply.ifBlank { completion.text.trim() }
                         _streamingReply.value = null
+                        _isLastReplyTruncated.value = completion.truncated
                         persistAssistantMessage(bodyToSave, model)
                         if (followUps.isNotEmpty()) {
                             _followUpSuggestions.value = followUps
@@ -460,7 +471,85 @@ class VerdeAiViewModel(
                     .orEmpty()
                 _streamingReply.value = null
                 if (partial.isNotEmpty()) {
+                    _isLastReplyTruncated.value = partial.length < VerdeAiClient.MAX_PERSISTED_REPLY_CHARS
                     runCatching { persistAssistantMessage(partial, model) }
+                }
+                throw ce
+            } finally {
+                _streamingReply.value = null
+                _isGenerating.value = false
+                activeJob = null
+            }
+        }
+    }
+
+    fun continueGenerating() {
+        val model = VerdeAiModel.DEFAULT
+        val mode = _activeMode.value
+        if (_isGenerating.value) return
+        val list = messages.value
+        val lastMsg = list.lastOrNull() ?: return
+        if (lastMsg.isUser || lastMsg.content.isBlank()) return
+
+        if (lastMsg.content.length >= VerdeAiClient.MAX_PERSISTED_REPLY_CHARS) {
+            _isLastReplyTruncated.value = false
+            _errorMessage.value = "This reply reached the max saved length. Ask VerdeAI to continue in a new message."
+            return
+        }
+
+        _isGenerating.value = true
+        _streamingReply.value = lastMsg.content
+        _errorMessage.value = null
+        _followUpSuggestions.value = emptyList()
+        _isLastReplyTruncated.value = false
+
+        val continueHistory = list + VerdeAiMessage(
+            role = "user",
+            content = VerdeAiClient.CONTINUATION_USER_PROMPT,
+            model = model.displayName,
+        )
+
+        activeJob = viewModelScope.launch {
+            try {
+                val result = VerdeAiClient.streamChatCompletionWithMeta(
+                    history = continueHistory,
+                    model = model,
+                    mode = mode,
+                    personalMemories = _personalMemories.value,
+                    initialPrefix = lastMsg.content,
+                    isContinuation = true,
+                    onDelta = { partial ->
+                        _streamingReply.value = VerdeAiClient.stripFollowUpsFooterForDisplay(partial)
+                    },
+                )
+                result
+                    .onSuccess { completion ->
+                        val (cleanReply, followUps) = VerdeAiClient.parseFollowUpsFooter(completion.text)
+                        val bodyToSave = cleanReply.ifBlank { completion.text.trim() }
+                        _streamingReply.value = null
+                        _isLastReplyTruncated.value = completion.truncated
+                        replaceAssistantMessage(oldMessageId = lastMsg.id, newReply = bodyToSave, model = model)
+                        if (followUps.isNotEmpty()) {
+                            _followUpSuggestions.value = followUps
+                        }
+                    }
+                    .onFailure { err ->
+                        _isLastReplyTruncated.value = true
+                        _errorMessage.value = err.localizedMessage ?: "Could not continue reply."
+                    }
+            } catch (ce: CancellationException) {
+                val partial = _streamingReply.value
+                    ?.let { VerdeAiClient.stripFollowUpsFooterForDisplay(it) }
+                    ?.trim()
+                    .orEmpty()
+                _streamingReply.value = null
+                if (partial.length > lastMsg.content.length) {
+                    _isLastReplyTruncated.value = partial.length < VerdeAiClient.MAX_PERSISTED_REPLY_CHARS
+                    runCatching {
+                        replaceAssistantMessage(oldMessageId = lastMsg.id, newReply = partial, model = model)
+                    }
+                } else {
+                    _isLastReplyTruncated.value = true
                 }
                 throw ce
             } finally {
@@ -484,6 +573,7 @@ class VerdeAiViewModel(
         _streamingReply.value = ""
         _errorMessage.value = null
         _followUpSuggestions.value = emptyList()
+        _isLastReplyTruncated.value = false
 
         activeJob = viewModelScope.launch {
             try {
@@ -493,7 +583,7 @@ class VerdeAiViewModel(
                 } else {
                     list
                 }
-                val result = VerdeAiClient.streamChatCompletion(
+                val result = VerdeAiClient.streamChatCompletionWithMeta(
                     history = trimmedHistory,
                     model = model,
                     mode = mode,
@@ -504,10 +594,11 @@ class VerdeAiViewModel(
                     },
                 )
                 result
-                    .onSuccess { rawReply ->
-                        val (cleanReply, followUps) = VerdeAiClient.parseFollowUpsFooter(rawReply)
-                        val bodyToSave = cleanReply.ifBlank { rawReply.trim() }
+                    .onSuccess { completion ->
+                        val (cleanReply, followUps) = VerdeAiClient.parseFollowUpsFooter(completion.text)
+                        val bodyToSave = cleanReply.ifBlank { completion.text.trim() }
                         _streamingReply.value = null
+                        _isLastReplyTruncated.value = completion.truncated
                         persistAssistantMessage(bodyToSave, model)
                         if (followUps.isNotEmpty()) {
                             _followUpSuggestions.value = followUps
@@ -523,6 +614,7 @@ class VerdeAiViewModel(
                     .orEmpty()
                 _streamingReply.value = null
                 if (partial.isNotEmpty()) {
+                    _isLastReplyTruncated.value = partial.length < VerdeAiClient.MAX_PERSISTED_REPLY_CHARS
                     runCatching { persistAssistantMessage(partial, model) }
                 }
                 throw ce
@@ -537,6 +629,7 @@ class VerdeAiViewModel(
     fun clearConversation(onDone: () -> Unit = {}) {
         stopGenerating()
         _followUpSuggestions.value = emptyList()
+        _isLastReplyTruncated.value = false
         _errorMessage.value = null
         lastSubmittedPrompt = null
         lastSubmittedImageGenPrompt = null
@@ -569,7 +662,7 @@ class VerdeAiViewModel(
         model: VerdeAiModel,
     ) {
         val aiMsgId = "a_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
-        val cleanReply = reply.take(16_000)
+        val cleanReply = reply.take(VerdeAiClient.MAX_PERSISTED_REPLY_CHARS)
         messagesCollection.document(aiMsgId).set(
             mapOf(
                 "role" to "assistant",
@@ -578,6 +671,33 @@ class VerdeAiViewModel(
                 "createdAt" to FieldValue.serverTimestamp(),
             )
         ).await()
+    }
+
+    /**
+     * Replaces a truncated assistant message atomically (Firestore rules disallow `update`
+     * on `ai_messages`, so we delete the old doc and create the merged doc in one batch).
+     */
+    private suspend fun replaceAssistantMessage(
+        oldMessageId: String,
+        newReply: String,
+        model: VerdeAiModel,
+    ) {
+        val aiMsgId = "a_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        val cleanReply = newReply.take(VerdeAiClient.MAX_PERSISTED_REPLY_CHARS)
+        val batch = db.batch()
+        if (oldMessageId.isNotBlank()) {
+            batch.delete(messagesCollection.document(oldMessageId))
+        }
+        batch.set(
+            messagesCollection.document(aiMsgId),
+            mapOf(
+                "role" to "assistant",
+                "content" to cleanReply,
+                "model" to model.displayName,
+                "createdAt" to FieldValue.serverTimestamp(),
+            ),
+        )
+        batch.commit().await()
     }
 
     companion object {

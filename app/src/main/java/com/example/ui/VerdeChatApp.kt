@@ -403,6 +403,7 @@ private fun AuthenticatedApp(
     val verdeAiError by verdeAiVm.errorMessage.collectAsStateWithLifecycle()
     val verdeAiMemories by verdeAiVm.personalMemories.collectAsStateWithLifecycle()
     val verdeAiDailyImagesUsed by verdeAiVm.dailyImageCount.collectAsStateWithLifecycle()
+    val verdeAiTruncated by verdeAiVm.isLastReplyTruncated.collectAsStateWithLifecycle()
     var pendingVerdeAiPrompt by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(user.uid) {
@@ -943,6 +944,8 @@ private fun AuthenticatedApp(
                     onBack = { subRoute = SubRoute.Home },
                     isAdmin = vm.isAdmin,
                     dailyImagesUsed = verdeAiDailyImagesUsed,
+                    isLastReplyTruncated = verdeAiTruncated,
+                    onContinueGenerating = { verdeAiVm.continueGenerating() },
                     onGenerateImage = { prompt -> verdeAiVm.generateImage(prompt) },
                     onSaveGeneratedImage = { dataUrl ->
                         verdeAiVm.saveGeneratedImageToGallery(dataUrl) { res ->

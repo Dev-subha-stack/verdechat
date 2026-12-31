@@ -26,12 +26,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -74,6 +77,7 @@ fun VerdeMarkdownContent(
     accentColor: Color = LocalVerdeColors.current.accent,
     modifier: Modifier = Modifier,
     onCopyCode: ((String) -> Unit)? = null,
+    onPreviewCode: ((language: String, code: String) -> Unit)? = null,
 ) {
     val verde = LocalVerdeColors.current
     val clipboard = LocalClipboardManager.current
@@ -260,6 +264,12 @@ fun VerdeMarkdownContent(
                             clipboard.setText(AnnotatedString(code))
                             onCopyCode?.invoke(code)
                         },
+                        onPreview = if (onPreviewCode != null && isPreviewableCode(block.language, block.code)) {
+                            {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onPreviewCode(block.language, block.code)
+                            }
+                        } else null,
                     )
                 }
             }
@@ -385,6 +395,7 @@ private fun SyntaxHighlightedCodeBlock(
     language: String,
     code: String,
     onCopy: (String) -> Unit,
+    onPreview: (() -> Unit)? = null,
 ) {
     val verde = LocalVerdeColors.current
     var copied by remember(code) { mutableStateOf(false) }
@@ -424,11 +435,43 @@ private fun SyntaxHighlightedCodeBlock(
                     color = Color(0xFF9EB0BA),
                     modifier = Modifier.weight(1f),
                 )
+                if (onPreview != null) {
+                    Surface(
+                        color = Color(0xFF69F0AE).copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(0.6.dp, Color(0xFF69F0AE).copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onPreview)
+                            .testTag("code_block_preview_button"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Visibility,
+                                contentDescription = "Preview code",
+                                tint = Color(0xFF69F0AE),
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = "Preview",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF69F0AE),
+                            )
+                        }
+                    }
+                }
                 IconButton(
                     onClick = {
                         copied = true
                         onCopy(code)
                     },
+                    modifier = Modifier.testTag("code_block_copy_button"),
                 ) {
                     Icon(
                         imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
@@ -722,7 +765,7 @@ private val codeTokenRegex = Regex(
     """(//[^\n]*|/\*[\s\S]*?\*/|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|@[A-Za-z_][A-Za-z0-9_]*|\b\d+(?:\.\d+)?[fFLl]?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)"""
 )
 
-private fun highlightCode(code: String, language: String): AnnotatedString = buildAnnotatedString {
+internal fun highlightCode(code: String, language: String): AnnotatedString = buildAnnotatedString {
     val baseColor = Color(0xFFE9EDEF)
     val commentColor = Color(0xFF7D939E)
     val stringColor = Color(0xFFA5D6A7)

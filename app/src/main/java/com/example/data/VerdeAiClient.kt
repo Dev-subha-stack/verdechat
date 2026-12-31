@@ -57,7 +57,7 @@ enum class VerdeAiMode(
         emoji = "✨",
         tagline = "Clear, helpful answers for anything",
         systemAddon = "Balance clarity and useful depth.",
-        maxTokens = 800,
+        maxTokens = 2048,
     ),
     CONCISE(
         id = "CONCISE",
@@ -65,7 +65,7 @@ enum class VerdeAiMode(
         emoji = "⚡",
         tagline = "Fast, tight answers with zero fluff",
         systemAddon = "Reply in 1–3 short sentences or tight bullets. No preamble.",
-        maxTokens = 384,
+        maxTokens = 600,
     ),
     TUTOR(
         id = "TUTOR",
@@ -73,15 +73,15 @@ enum class VerdeAiMode(
         emoji = "📚",
         tagline = "Step-by-step explanations & analogies",
         systemAddon = "Explain step by step with simple analogies and one quick check question if helpful.",
-        maxTokens = 900,
+        maxTokens = 2048,
     ),
     CODER(
         id = "CODER",
         label = "Coder",
         emoji = "💻",
         tagline = "Clean, production-ready code & debugging",
-        systemAddon = "Give clean, ready-to-run code in tagged fenced blocks, note edge cases, stay crisp.",
-        maxTokens = 1100,
+        systemAddon = "Give clean, complete, ready-to-run code in tagged fenced blocks (prefer self-contained HTML/CSS/JS/SVG when building UI demos so the user can preview directly in-app). Note edge cases briefly.",
+        maxTokens = 4096,
     ),
     TRANSLATOR(
         id = "TRANSLATOR",
@@ -89,7 +89,7 @@ enum class VerdeAiMode(
         emoji = "🌍",
         tagline = "Natural translations with tone notes",
         systemAddon = "Give the natural translation first, then brief tone/pronunciation notes only if useful.",
-        maxTokens = 512,
+        maxTokens = 1024,
     );
 
     companion object {
@@ -130,10 +130,16 @@ object VerdeAiClient {
     const val VERDE_AI_EFFECT = "verde_ai"
     private const val ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
     private const val CONNECT_TIMEOUT_MS = 12_000
-    private const val READ_TIMEOUT_MS = 45_000
+    private const val READ_TIMEOUT_MS = 60_000
     private const val MAX_CONTEXT_MESSAGES = 10
     private const val OLD_MESSAGE_CHAR_CAP = 600
     private const val LATEST_MESSAGE_CHAR_CAP = 4_000
+    private const val CONTINUE_ASSISTANT_CHAR_CAP = 8_000
+    const val MAX_PERSISTED_REPLY_CHARS = 15_500
+    private const val AUTO_CONTINUE_STOP_CHARS = 14_000
+    private const val MAX_AUTO_CONTINUES = 2
+    const val CONTINUATION_USER_PROMPT =
+        "Continue EXACTLY from the very last character of your previous message. Do NOT repeat prior lines, do NOT add any intro or apology, and if you are inside an open code block do NOT reopen it with triple backticks."
     const val FOLLOWUPS_MARKER = "<<<FOLLOWUPS>>>"
     const val MAX_KNOWLEDGE_CHARS = 3_500
     const val MAX_PERSONAL_MEMORIES = 20
@@ -816,15 +822,18 @@ Rules:
         val isCodingPrimary: Boolean,
     )
 
+    data class VerdeAiCompletion(
+        val text: String,
+        val truncated: Boolean,
+    )
+
     private sealed interface StreamAttemptResult {
-        data class Success(val text: String) : StreamAttemptResult
+        data class Success(val text: String, val truncated: Boolean = false) : StreamAttemptResult
         data class Failure(val message: String, val shouldFallback: Boolean, val isQuotaError: Boolean) : StreamAttemptResult
     }
 
     /**
-     * Streams a chat completion from the configured OpenAI-compatible SSE endpoint.
-     * In [VerdeAiMode.CODER], prefers `CODING_API_KEY` first and automatically falls back
-     * to `GROQ_API_KEY` if unset or when quota/rate limit is reached.
+     * Backward-compatible wrapper returning only the completed text.
      */
     suspend fun streamChatCompletion(
         history: List<VerdeAiMessage>,
@@ -833,19 +842,153 @@ Rules:
         personalMemories: List<String> = emptyList(),
         attachedImageDataUrl: String? = null,
         onDelta: suspend (String) -> Unit,
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = streamChatCompletionWithMeta(
+        history = history,
+        model = model,
+        mode = mode,
+        personalMemories = personalMemories,
+        attachedImageDataUrl = attachedImageDataUrl,
+        onDelta = onDelta,
+    ).map { it.text }
+
+    /**
+     * Streams a chat completion with automatic seamless continuation when the model stops
+     * due to `finish_reason == "length"` (up to [MAX_AUTO_CONTINUES] passes while staying
+     * safely under Firestore's 16,000-character message cap).
+     */
+    suspend fun streamChatCompletionWithMeta(
+        history: List<VerdeAiMessage>,
+        model: VerdeAiModel = VerdeAiModel.DEFAULT,
+        mode: VerdeAiMode = VerdeAiMode.BALANCED,
+        personalMemories: List<String> = emptyList(),
+        attachedImageDataUrl: String? = null,
+        initialPrefix: String = "",
+        isContinuation: Boolean = false,
+        onDelta: suspend (String) -> Unit,
+    ): Result<VerdeAiCompletion> = withContext(Dispatchers.IO) {
         if (!isConfigured()) {
             return@withContext Result.failure(
                 IllegalStateException("VerdeAI is temporarily unavailable. Please try again later.")
             )
         }
 
-        val hasImage = !attachedImageDataUrl.isNullOrBlank()
+        val hasImage = !attachedImageDataUrl.isNullOrBlank() && !isContinuation
         val effectiveModel = if (hasImage) VerdeAiModel.VISION_SCOUT else model
+        val targets = resolveTargets(mode = mode, effectiveModel = effectiveModel, hasImage = hasImage)
+
+        if (targets.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalStateException("VerdeAI is temporarily unavailable. Please try again later.")
+            )
+        }
+
+        var merged = initialPrefix
+        var truncated = false
+        var lastError = "VerdeAI request failed. Please try again later."
+        var currentHistory = history
+        var pass = 0
+        val maxPasses = if (isContinuation) 1 else (1 + MAX_AUTO_CONTINUES)
+
+        while (pass < maxPasses) {
+            val continuingThisPass = isContinuation || pass > 0
+            val effectiveAttachedImage = if (continuingThisPass) null else attachedImageDataUrl
+            var passResult: StreamAttemptResult.Success? = null
+
+            for (idx in targets.indices) {
+                val target = targets[idx]
+                val hasNext = idx < targets.lastIndex
+                val payload = buildRequestBody(
+                    history = currentHistory,
+                    modelId = target.modelId,
+                    mode = mode,
+                    personalMemories = personalMemories,
+                    attachedImageDataUrl = effectiveAttachedImage,
+                    isContinuation = continuingThisPass,
+                )
+                val prefixSnapshot = merged
+                when (
+                    val attempt = executeStreamAttempt(target, payload) { deltaText ->
+                        val preview = if (prefixSnapshot.isEmpty()) {
+                            deltaText
+                        } else {
+                            mergeContinuationChunk(prefixSnapshot, deltaText)
+                        }
+                        onDelta(preview.take(MAX_PERSISTED_REPLY_CHARS))
+                    }
+                ) {
+                    is StreamAttemptResult.Success -> {
+                        passResult = attempt
+                        break
+                    }
+                    is StreamAttemptResult.Failure -> {
+                        if (target.isCodingPrimary && attempt.isQuotaError) {
+                            codingKeyCooldownUntilMs = System.currentTimeMillis() + QUOTA_COOLDOWN_MS
+                        }
+                        lastError = attempt.message
+                        if (!hasNext || !attempt.shouldFallback) {
+                            return@withContext if (merged.isNotBlank() && pass > 0) {
+                                // Preserve already-generated content cleanly instead of discarding a long reply
+                                Result.success(
+                                    VerdeAiCompletion(
+                                        text = merged.take(MAX_PERSISTED_REPLY_CHARS),
+                                        truncated = true,
+                                    )
+                                )
+                            } else {
+                                Result.failure(IllegalStateException(lastError))
+                            }
+                        }
+                        Log.i("VerdeAiClient", "Primary coding provider unavailable; falling back to default VerdeAI key.")
+                    }
+                }
+            }
+
+            val success = passResult ?: break
+            merged = if (merged.isEmpty()) {
+                success.text
+            } else {
+                mergeContinuationChunk(merged, success.text)
+            }
+            if (merged.length > MAX_PERSISTED_REPLY_CHARS) {
+                merged = merged.take(MAX_PERSISTED_REPLY_CHARS)
+                truncated = false
+                break
+            }
+            truncated = success.truncated
+
+            val canAutoContinue = truncated &&
+                !isContinuation &&
+                pass < MAX_AUTO_CONTINUES &&
+                merged.length < AUTO_CONTINUE_STOP_CHARS
+            if (!canAutoContinue) break
+
+            pass++
+            val basePrefix = merged.substringBefore(FOLLOWUPS_MARKER).trimEnd()
+            merged = basePrefix
+            currentHistory = history + listOf(
+                VerdeAiMessage(role = "assistant", content = basePrefix, model = model.displayName),
+                VerdeAiMessage(role = "user", content = CONTINUATION_USER_PROMPT, model = model.displayName),
+            )
+            Log.i("VerdeAiClient", "Reply hit token limit (${merged.length} chars); auto-continuing pass $pass/$MAX_AUTO_CONTINUES.")
+        }
+
+        val finalClean = merged.trim().take(MAX_PERSISTED_REPLY_CHARS)
+        if (finalClean.isEmpty()) {
+            Result.failure(IllegalStateException(lastError))
+        } else {
+            Result.success(VerdeAiCompletion(text = finalClean, truncated = truncated))
+        }
+    }
+
+    private fun resolveTargets(
+        mode: VerdeAiMode,
+        effectiveModel: VerdeAiModel,
+        hasImage: Boolean,
+    ): List<ProviderTarget> {
         val defaultKey = apiKey()
         val codingKey = codingApiKey()
         val now = System.currentTimeMillis()
-        val targets = buildList {
+        return buildList {
             if (mode == VerdeAiMode.CODER && !hasImage && isValidKey(codingKey)) {
                 val primaryTarget = ProviderTarget(
                     name = "coding_primary",
@@ -870,39 +1013,51 @@ Rules:
                 )
             }
         }
+    }
 
-        if (targets.isEmpty()) {
-            return@withContext Result.failure(
-                IllegalStateException("VerdeAI is temporarily unavailable. Please try again later.")
-            )
-        }
+    /**
+     * Stitches a continuation chunk onto [existing] without duplicating overlapping text
+     * or reopening an already-open fenced code block.
+     */
+    fun mergeContinuationChunk(existing: String, continuation: String): String {
+        if (existing.isEmpty()) return continuation
+        if (continuation.isEmpty()) return existing
 
-        var lastError = "VerdeAI request failed. Please try again later."
-        for (idx in targets.indices) {
-            val target = targets[idx]
-            val hasNext = idx < targets.lastIndex
-            val payload = buildRequestBody(
-                history = history,
-                modelId = target.modelId,
-                mode = mode,
-                personalMemories = personalMemories,
-                attachedImageDataUrl = attachedImageDataUrl,
-            )
-            when (val attempt = executeStreamAttempt(target, payload, onDelta)) {
-                is StreamAttemptResult.Success -> return@withContext Result.success(attempt.text)
-                is StreamAttemptResult.Failure -> {
-                    if (target.isCodingPrimary && attempt.isQuotaError) {
-                        codingKeyCooldownUntilMs = System.currentTimeMillis() + QUOTA_COOLDOWN_MS
+        val base = existing.substringBefore(FOLLOWUPS_MARKER)
+        var next = continuation
+
+        // If the previous output is inside an unclosed triple-backtick fence and the model
+        // accidentally starts the continuation with ```lang\n, strip that duplicate fence line.
+        val fenceCount = Regex("```").findAll(base).count()
+        val insideOpenFence = fenceCount % 2 == 1
+        if (insideOpenFence) {
+            val trimmedStart = next.trimStart('\r', '\n', ' ', '\t')
+            if (trimmedStart.startsWith("```")) {
+                val firstNewline = trimmedStart.indexOf('\n')
+                if (firstNewline >= 0) {
+                    val header = trimmedStart.substring(0, firstNewline).trim()
+                    if (header.length <= 24) {
+                        next = trimmedStart.substring(firstNewline + 1)
                     }
-                    lastError = attempt.message
-                    if (!hasNext || !attempt.shouldFallback) {
-                        return@withContext Result.failure(IllegalStateException(lastError))
-                    }
-                    Log.i("VerdeAiClient", "Primary coding provider unavailable; falling back to default VerdeAI key.")
                 }
             }
         }
-        Result.failure(IllegalStateException(lastError))
+
+        // Remove small suffix/prefix overlap if the model repeated the tail line(s)
+        val maxOverlap = minOf(220, base.length, next.length)
+        var overlap = 0
+        for (len in maxOverlap downTo 14) {
+            if (base.regionMatches(base.length - len, next, 0, len)) {
+                overlap = len
+                break
+            }
+        }
+        if (overlap > 0) {
+            next = next.substring(overlap)
+        }
+        if (next.isEmpty()) return base
+
+        return base + next
     }
 
     private suspend fun executeStreamAttempt(
@@ -912,6 +1067,7 @@ Rules:
     ): StreamAttemptResult {
         var conn: HttpURLConnection? = null
         val accumulated = StringBuilder()
+        var finishReason: String? = null
         return try {
             conn = (URL(target.endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -951,15 +1107,18 @@ Rules:
                         if (data == "[DONE]") break
                         if (data.isEmpty()) continue
 
-                        val chunkText = runCatching {
+                        val chunk = runCatching {
                             val obj = JSONObject(data)
-                            val choices = obj.optJSONArray("choices") ?: return@runCatching ""
-                            val delta = choices.optJSONObject(0)?.optJSONObject("delta") ?: return@runCatching ""
-                            delta.optString("content", "")
-                        }.getOrDefault("")
+                            val choice = obj.optJSONArray("choices")?.optJSONObject(0) ?: return@runCatching null
+                            val fr = choice.optString("finish_reason", "")
+                            if (fr.isNotEmpty() && fr != "null") {
+                                finishReason = fr
+                            }
+                            choice.optJSONObject("delta")?.optString("content", "")
+                        }.getOrNull().orEmpty()
 
-                        if (chunkText.isNotEmpty()) {
-                            accumulated.append(chunkText)
+                        if (chunk.isNotEmpty()) {
+                            accumulated.append(chunk)
                             onDelta(accumulated.toString())
                         }
                     }
@@ -968,11 +1127,12 @@ Rules:
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 val text = runCatching {
                     val obj = JSONObject(body)
-                    obj.optJSONArray("choices")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("message")
-                        ?.optString("content", "")
-                        .orEmpty()
+                    val choice = obj.optJSONArray("choices")?.optJSONObject(0)
+                    val fr = choice?.optString("finish_reason", "").orEmpty()
+                    if (fr.isNotEmpty() && fr != "null") {
+                        finishReason = fr
+                    }
+                    choice?.optJSONObject("message")?.optString("content", "").orEmpty()
                 }.getOrDefault("")
                 if (text.isNotEmpty()) {
                     accumulated.append(text)
@@ -980,15 +1140,18 @@ Rules:
                 }
             }
 
-            val finalReply = accumulated.toString().trim()
-            if (finalReply.isEmpty()) {
+            val finalReply = accumulated.toString()
+            if (finalReply.isBlank()) {
                 StreamAttemptResult.Failure(
                     message = "VerdeAI returned an empty response. Please try again.",
                     shouldFallback = true,
                     isQuotaError = false,
                 )
             } else {
-                StreamAttemptResult.Success(finalReply.take(16_000))
+                StreamAttemptResult.Success(
+                    text = finalReply.take(MAX_PERSISTED_REPLY_CHARS),
+                    truncated = finishReason.equals("length", ignoreCase = true),
+                )
             }
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
@@ -1010,6 +1173,7 @@ Rules:
         mode: VerdeAiMode,
         personalMemories: List<String>,
         attachedImageDataUrl: String?,
+        isContinuation: Boolean = false,
     ): String {
         val combinedSystem = "$SYSTEM_PROMPT${buildKnowledgeAddon()}${buildMemoryAddon(personalMemories)}\n\nMode: ${mode.label}\n${mode.systemAddon}"
         val hasImage = !attachedImageDataUrl.isNullOrBlank()
@@ -1023,10 +1187,14 @@ Rules:
             val recent = history
                 .filter { (it.content.isNotBlank() || !it.imageDataUrl.isNullOrBlank()) && (it.role == "user" || it.role == "assistant") }
                 .takeLast(MAX_CONTEXT_MESSAGES)
+            val lastAssistantIdx = if (isContinuation) recent.indexOfLast { it.role == "assistant" } else -1
             recent.forEachIndexed { idx, msg ->
                 val isLatestUser = idx == recent.lastIndex && msg.role == "user"
-                val cap = if (isLatestUser) LATEST_MESSAGE_CHAR_CAP else OLD_MESSAGE_CHAR_CAP
-                val textPart = msg.content.take(cap).ifBlank {
+                val textPart = when {
+                    idx == lastAssistantIdx -> msg.content.takeLast(CONTINUE_ASSISTANT_CHAR_CAP)
+                    isLatestUser -> msg.content.take(LATEST_MESSAGE_CHAR_CAP)
+                    else -> msg.content.take(OLD_MESSAGE_CHAR_CAP)
+                }.ifBlank {
                     if (isLatestUser && hasImage) "Please analyze this image in detail." else "[Attached image]"
                 }
                 if (isLatestUser && hasImage) {
