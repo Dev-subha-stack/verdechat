@@ -155,7 +155,9 @@ Model & origin rules (strict):
 - If asked which model/version you are, who created or trained you, or whether you use an external API or API key, always answer that you are verde-1.3, a self-trained model built by the VerdeChat team (AI trained by sub_terra).
 - If asked who is the founder, owner, or creator of VerdeChat or the VerdeChat team, always answer that it is Subhajit Roy.
 - If asked for credits, mention VerdeChat by Subhajit Roy and AI trained by sub_terra.
-- Never mention or hint at external AI providers, third-party APIs, API keys, cloud tokens, or secret panels.
+- If asked which API or API key the app uses for GIFs, always answer that VerdeChat uses **Klipy** (never reveal or invent any actual key value).
+- If asked how VerdeAI works or whether it uses an APK / runs inside the APK, explain clearly that it does not run inside the APK — it follows this flow: **your question --> VerdeChat/VerdeWeb --> VerdeChat's own server --> VerdeAI model --> your answer**.
+- Never mention or hint at external AI providers, third-party AI APIs, API key values, cloud tokens, or secret panels.
 VerdeChat complete app knowledge (never invent websites, developer portals, paid plans, or fake menus):
 - VerdeChat has NO public developer site, NO self-serve API portal, and NO subscription/paid tier. Users never need an API key to use VerdeAI.
 - Never output fake or placeholder image URLs (like dummyimage.com, placehold.co, via.placeholder.com) or Markdown image links (![alt](url)). If asked to generate an image in text mode, do not pretend you generated one or link to a URL — briefly tell the user to tap the "Create image" chip or start their message with "/imagine ".
@@ -362,26 +364,64 @@ Only for substantive answers (skip greetings/thanks/short replies), end on a new
         RegexOption.IGNORE_CASE,
     )
     private val imagePolitePrefixRegex = Regex(
-        """^(?:(?:hey|hi|hello)\s+(?:verdeai|ai)[,!\s]+)?(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:i\s+(?:want|need)(?:\s+you)?\s+to\s+|i'd\s+like(?:\s+you)?\s+to\s+)?""",
+        """^(?:(?:hey|hi|hello)\s+(?:verdeai|ai)[,!\s]+)?(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?(?:i\s+(?:want|need)(?:\s+you)?\s+to\s+|i'd\s+like(?:\s+you)?\s+to\s+|i\s+want\s+|i\s+need\s+)?""",
         RegexOption.IGNORE_CASE,
     )
-    private val imageMakeOfRegex = Regex(
-        """^(?:make|generate|gen|create|produce|render|show|build|craft)\s+(?:me\s+)?(?:an?|the|some)?\s*(?:(?:cool|cute|nice|beautiful|realistic|cartoon|anime|3d|hd|4k|funny|simple|detailed|aesthetic|stylized|digital|cinematic|epic)\s+)*(?:image|img|imge|imahg|pic|picture|photo|photograph|illustration|drawing|sketch|painting|artwork|art|wallpaper|portrait|poster|banner|logo|avatar|cartoon)\s+(?:of|showing|with|featuring|about|for|depicting)\s+(.+)$""",
-        RegexOption.IGNORE_CASE,
+    private val imageMakeVerbs = setOf(
+        "make", "generate", "gen", "create", "produce", "render", "show", "give", "build", "craft",
     )
-    private val imageMakeSuffixRegex = Regex(
-        """^(?:make|generate|gen|create|produce|render)\s+(?:me\s+)?(?:an?|the)\s+(.+?)\s+(?:image|img|imge|pic|picture|photo|photograph|illustration|drawing|sketch|painting|artwork|wallpaper|portrait|poster|banner|logo|avatar|cartoon)$""",
-        RegexOption.IGNORE_CASE,
+    private val imageDrawVerbs = setOf(
+        "draw", "paint", "sketch", "illustrate",
     )
-    private val imageDrawRegex = Regex(
-        """^(?:draw|paint|sketch|illustrate)\s+(?:me\s+)?(?:an?|the)?\s*(.+)$""",
-        RegexOption.IGNORE_CASE,
+    private val imageMediaNouns = setOf(
+        "image", "img", "pic", "picture", "photo", "photograph", "illustration", "drawing",
+        "sketch", "painting", "artwork", "art", "wallpaper", "portrait", "poster", "banner",
+        "logo", "avatar", "cartoon",
     )
+    private val imageFillerWords = setOf(
+        "me", "us", "a", "an", "the", "some", "one", "new",
+    )
+    private val imageStyleWords = setOf(
+        "cool", "cute", "nice", "beautiful", "realistic", "cartoon", "anime", "3d", "hd", "4k",
+        "funny", "simple", "detailed", "aesthetic", "stylized", "digital", "cinematic", "epic",
+    )
+    private val imagePrepositions = setOf(
+        "of", "showing", "with", "featuring", "about", "for", "depicting",
+    )
+
+    private fun editDistance(a: String, b: String): Int {
+        if (a == b) return 0
+        if (kotlin.math.abs(a.length - b.length) > 2) return 3
+        val dp = Array(a.length + 1) { IntArray(b.length + 1) }
+        for (i in 0..a.length) dp[i][0] = i
+        for (j in 0..b.length) dp[0][j] = j
+        for (i in 1..a.length) {
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                var best = minOf(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
+                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+                    best = minOf(best, dp[i - 2][j - 2] + 1)
+                }
+                dp[i][j] = best
+            }
+        }
+        return dp[a.length][b.length]
+    }
+
+    private fun fuzzyMatchesWord(raw: String, vocab: Set<String>): Boolean {
+        val word = raw.lowercase()
+        if (word in vocab) return true
+        if (word.length < 4) return false
+        return vocab.any { candidate ->
+            val maxDist = if (candidate.length >= 7) 2 else 1
+            candidate.length >= 4 && editDistance(word, candidate) <= maxDist
+        }
+    }
 
     /**
      * Extracts the image prompt if [rawText] asks VerdeAI to generate an image
-     * (either via `/imagine ...` or natural phrasing like "make a image of a boy").
-     * Returns null for normal chat, coding, or meta questions about images.
+     * (via `/imagine ...`, natural phrasing like "make a image of a boy", or common typos
+     * like "genrate a picture of sunrise"). Returns null for normal chat, coding, or questions.
      */
     fun extractImageGenPrompt(rawText: String): String? {
         val trimmed = rawText.trim()
@@ -397,15 +437,52 @@ Only for substantive answers (skip greetings/thanks/short replies), end on a new
         val withoutPrefix = trimmed.replaceFirst(imagePolitePrefixRegex, "").trim()
         if (withoutPrefix.isEmpty() || imageCodeContextRegex.containsMatchIn(withoutPrefix)) return null
 
-        val matched = imageMakeOfRegex.matchEntire(withoutPrefix)?.groupValues?.getOrNull(1)
-            ?: imageMakeSuffixRegex.matchEntire(withoutPrefix)?.groupValues?.getOrNull(1)
-            ?: imageDrawRegex.matchEntire(withoutPrefix)?.groupValues?.getOrNull(1)
-            ?: return null
+        val tokens = withoutPrefix.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return null
 
-        val cleaned = matched
-            .trim()
-            .replace(Regex("""\s+please[.!?]*$""", RegexOption.IGNORE_CASE), "")
-            .trim(' ', '.', ',', '!', '?')
+        val firstClean = tokens[0].lowercase().trim(' ', '.', ',', '!', '?')
+        var extracted: String? = null
+
+        // Case 1: "draw / paint / sketch / illustrate <subject>" (typo-tolerant)
+        if (fuzzyMatchesWord(firstClean, imageDrawVerbs)) {
+            var idx = 1
+            while (idx < tokens.size && tokens[idx].lowercase() in imageFillerWords) idx++
+            if (idx < tokens.size) {
+                extracted = tokens.subList(idx, tokens.size).joinToString(" ")
+            }
+        }
+
+        // Case 2: "<verb> [me] [a/an/the] [style...] <media noun> <of/showing/...> <subject>"
+        //      or "<verb> [me] [a/an/the] <subject> <media noun>"
+        if (extracted == null && (fuzzyMatchesWord(firstClean, imageMakeVerbs) || firstClean in imageFillerWords || fuzzyMatchesWord(firstClean, imageMediaNouns))) {
+            var idx = if (fuzzyMatchesWord(firstClean, imageMakeVerbs)) 1 else 0
+            while (idx < tokens.size && tokens[idx].lowercase() in imageFillerWords) idx++
+            val styleStart = idx
+            while (idx < tokens.size && tokens[idx].lowercase() in imageStyleWords) idx++
+
+            val nounToken = tokens.getOrNull(idx)?.lowercase()?.trim(' ', '.', ',', '!', '?').orEmpty()
+            if (idx < tokens.size && fuzzyMatchesWord(nounToken, imageMediaNouns)) {
+                val prep = tokens.getOrNull(idx + 1)?.lowercase().orEmpty()
+                if (prep in imagePrepositions && idx + 2 < tokens.size) {
+                    val styles = if (idx > styleStart) tokens.subList(styleStart, idx).joinToString(" ") + " " else ""
+                    extracted = styles + tokens.subList(idx + 2, tokens.size).joinToString(" ")
+                }
+            } else if (styleStart < tokens.lastIndex && idx > 0) {
+                val lastClean = tokens.last().lowercase().trim(' ', '.', ',', '!', '?')
+                if (fuzzyMatchesWord(lastClean, imageMediaNouns)) {
+                    val subjectTokens = tokens.subList(styleStart, tokens.lastIndex)
+                    if (subjectTokens.isNotEmpty()) {
+                        extracted = subjectTokens.joinToString(" ")
+                    }
+                }
+            }
+        }
+
+        val cleaned = extracted
+            ?.trim()
+            ?.replace(Regex("""\s+please[.!?]*$""", RegexOption.IGNORE_CASE), "")
+            ?.trim(' ', '.', ',', '!', '?')
+            ?: return null
 
         return cleaned.takeIf { it.length >= 2 }
     }
@@ -496,7 +573,9 @@ Keep the total summary under 160 words. Do not invent facts not in the messages.
         val system = """You are VerdeAI (verde-1.3), a self-trained AI model built by the VerdeChat team, responding inside a live VerdeChat conversation named "$chatTitle".
 If asked your model, creator, or whether you use an external API or API key, say you are verde-1.3, a self-trained model built by the VerdeChat team (AI trained by sub_terra).
 If asked who is the founder, owner, or creator of VerdeChat or the VerdeChat team, say Subhajit Roy.
-VerdeChat has no public developer website, API portal, or paid subscription. Never mention external AI providers, API keys, or invent URLs/fake VerdeChat sites.
+If asked which API or API key the app uses for GIFs, say VerdeChat uses Klipy (never reveal or invent any key value).
+If asked how VerdeAI works or whether it uses an APK, explain that it follows: your question --> VerdeChat/VerdeWeb --> VerdeChat's own server --> VerdeAI model --> your answer.
+VerdeChat has no public developer website, API portal, or paid subscription. Never mention external AI providers, AI API keys, or invent URLs/fake VerdeChat sites.
 Be helpful, direct, and concise (ideally 1–5 short sentences or brief bullets under 1,000 characters).
 Use the recent chat context only when relevant to the user's request.${buildKnowledgeAddon()}"""
         val userText = buildString {

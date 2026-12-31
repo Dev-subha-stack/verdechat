@@ -154,39 +154,91 @@ export default {
 };
 
 async function runImageGenerationWithFallback(env, payload) {
-  const primaryAccount = (env.CF_IMAGE_PRIMARY_ACCOUNT_ID || env.CF_ACCOUNT_ID || "").trim();
-  const primaryToken = (env.CF_IMAGE_PRIMARY_API_TOKEN || "").trim();
-  if (primaryAccount && primaryToken) {
+  const primaryUrl = (env.IMAGE_GEN_API_URL || "").trim();
+  const primaryKey = (env.IMAGE_GEN_API_KEY || "").trim();
+  const primaryModel = (env.IMAGE_GEN_MODEL || "").trim();
+
+  if (primaryUrl.startsWith("https://") && primaryKey) {
     try {
-      const resp = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${primaryAccount}/ai/run/${IMAGE_MODEL}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${primaryToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(payload),
-        }
-      );
+      const isHuggingFace = primaryUrl.toLowerCase().includes("huggingface.co");
+      const reqBody = isHuggingFace
+        ? { inputs: payload.prompt, parameters: { num_inference_steps: payload.steps } }
+        : {
+            prompt: payload.prompt,
+            ...(primaryModel ? { model: primaryModel } : {}),
+            n: 1,
+            size: "1024x1024",
+            response_format: "b64_json",
+          };
+
+      const resp = await fetch(primaryUrl, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${primaryKey}`,
+          "Content-Type": "application/json",
+          Accept: "image/jpeg, image/png, image/webp, application/json",
+        },
+        body: JSON.stringify(reqBody),
+      });
+
       if (resp.ok) {
-        return resp.json();
-      }
-      // Fall back to default binding / secondary token on quota, auth, or server error
-      const shouldFallback =
-        resp.status === 401 ||
-        resp.status === 402 ||
-        resp.status === 403 ||
-        resp.status === 429 ||
-        resp.status >= 500;
-      if (!shouldFallback) {
-        throw new Error(`Primary image generation HTTP ${resp.status}`);
+        const ct = (resp.headers.get("Content-Type") || "").toLowerCase();
+        if (ct.startsWith("image/")) {
+          const b64 = arrayBufferToBase64(await resp.arrayBuffer());
+          if (b64) return { image: b64 };
+        } else {
+          const data = await resp.json();
+          const b64 =
+            data?.data?.[0]?.b64_json ||
+            data?.images?.[0]?.b64_json ||
+            data?.artifacts?.[0]?.base64 ||
+            data?.result?.image ||
+            (typeof data?.image === "string" && !data.image.startsWith("https://") ? data.image : "");
+          if (b64) {
+            return { image: b64.includes("base64,") ? b64.split("base64,")[1] : b64 };
+          }
+          const imgUrl =
+            data?.data?.[0]?.url ||
+            data?.images?.[0]?.url ||
+            (typeof data?.images?.[0] === "string" ? data.images[0] : "") ||
+            (typeof data?.output?.[0] === "string" ? data.output[0] : "") ||
+            data?.url ||
+            "";
+          if (typeof imgUrl === "string" && imgUrl.startsWith("https://")) {
+            const imgResp = await fetch(imgUrl, { headers: { Accept: "image/*" } });
+            if (imgResp.ok) {
+              const fetchedB64 = arrayBufferToBase64(await imgResp.arrayBuffer());
+              if (fetchedB64) return { image: fetchedB64 };
+            }
+          }
+        }
+      } else {
+        const shouldFallback =
+          resp.status === 401 ||
+          resp.status === 402 ||
+          resp.status === 403 ||
+          resp.status === 429 ||
+          resp.status >= 500;
+        if (!shouldFallback) {
+          throw new Error(`Primary image generation HTTP ${resp.status}`);
+        }
       }
     } catch {
-      // Proceed to fallback below
+      // Fall back to Cloudflare Workers AI below
     }
   }
+
   return runWorkersAi(env, IMAGE_MODEL, payload);
+}
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
 }
 
 async function runWorkersAi(env, model, payload) {
