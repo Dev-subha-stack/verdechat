@@ -38,22 +38,34 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -82,9 +94,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.SavedCodeSnippet
+import com.example.data.SavedCodeSnippetsStore
 import com.example.ui.theme.LocalVerdeColors
 import kotlinx.coroutines.delay
 import java.io.ByteArrayInputStream
+import java.text.DateFormat
+import java.util.Date
 
 private val PREVIEWABLE_LANGUAGES = setOf(
     "html", "htm", "xhtml", "svg", "xml", "css", "js", "javascript", "mjs",
@@ -282,6 +298,8 @@ fun VerdeCodePreviewDialog(
     code: String,
     onDismiss: () -> Unit,
     onNotice: (String) -> Unit = {},
+    initialTitle: String? = null,
+    initiallySaved: Boolean = false,
 ) {
     val verde = LocalVerdeColors.current
     val context = LocalContext.current
@@ -290,8 +308,15 @@ fun VerdeCodePreviewDialog(
 
     var activeTab by remember { mutableStateOf(PreviewTab.PREVIEW) }
     var desktopMode by remember { mutableStateOf(false) }
+    var fullPageMode by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var copied by remember { mutableStateOf(false) }
+    var isSaved by remember(code, language, initiallySaved) { mutableStateOf(initiallySaved) }
+    var showSaveDialog by remember { mutableStateOf(false) }
+    val suggestedTitle = remember(language, code, initialTitle) {
+        initialTitle?.takeIf { it.isNotBlank() } ?: SavedCodeSnippetsStore.suggestTitle(language, code)
+    }
+    var saveTitleDraft by remember(suggestedTitle) { mutableStateOf(suggestedTitle) }
     var showConsole by remember { mutableStateOf(false) }
     val consoleLogs = remember { mutableStateListOf<Pair<Boolean, String>>() }
 
@@ -442,7 +467,9 @@ fun VerdeCodePreviewDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (fullPageMode) fullPageMode = false else onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
@@ -453,7 +480,8 @@ fun VerdeCodePreviewDialog(
                 .testTag("verde_code_preview_dialog"),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Header
+                // Header (hidden in full-page zen mode)
+                if (!fullPageMode) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -477,7 +505,7 @@ fun VerdeCodePreviewDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "Code Preview",
+                                text = initialTitle?.takeIf { it.isNotBlank() } ?: "Code Preview",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = verde.topBarContent,
@@ -508,7 +536,7 @@ fun VerdeCodePreviewDialog(
                                 modifier = Modifier.size(11.dp),
                             )
                             Text(
-                                text = "Offline sandbox • External links blocked",
+                                text = "Offline sandbox",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = verde.textSecondary,
                                 maxLines = 1,
@@ -516,6 +544,100 @@ fun VerdeCodePreviewDialog(
                             )
                         }
                     }
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            saveTitleDraft = suggestedTitle
+                            showSaveDialog = true
+                        },
+                        modifier = Modifier.testTag("code_preview_save_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (isSaved) Icons.Filled.BookmarkAdded else Icons.Filled.BookmarkAdd,
+                            contentDescription = if (isSaved) "Saved to snippets" else "Save snippet",
+                            tint = if (isSaved) verde.brandGreen else verde.topBarContent,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val exportHtml = wrapCodeForPreview(language = language, code = code, desktopViewport = false)
+                            SavedCodeSnippetsStore.shareSnippetAsHtmlFile(
+                                context = context,
+                                title = saveTitleDraft,
+                                wrappedHtml = exportHtml,
+                            ).onFailure {
+                                onNotice("Could not share HTML file")
+                            }
+                        },
+                        modifier = Modifier.testTag("code_preview_share_html_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = "Share as HTML file",
+                            tint = verde.topBarContent,
+                        )
+                    }
+                    if (activeTab == PreviewTab.PREVIEW) {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                fullPageMode = true
+                            },
+                            modifier = Modifier.testTag("code_preview_fullscreen_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Fullscreen,
+                                contentDescription = "Full-page preview",
+                                tint = verde.topBarContent,
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                clipboard.setText(AnnotatedString(code))
+                                copied = true
+                                onNotice("Code copied")
+                            },
+                            modifier = Modifier.testTag("code_preview_copy_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                                contentDescription = if (copied) "Copied" else "Copy code",
+                                tint = if (copied) verde.brandGreen else verde.topBarContent,
+                            )
+                        }
+                    }
+                }
+
+                // Segmented Preview / Code tabs + compact viewport/reload controls
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(verde.topBarContainer)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    PreviewModePill(
+                        label = "Preview",
+                        icon = Icons.Filled.Visibility,
+                        selected = activeTab == PreviewTab.PREVIEW,
+                        onClick = { activeTab = PreviewTab.PREVIEW },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("code_preview_tab_preview"),
+                    )
+                    PreviewModePill(
+                        label = "Code",
+                        icon = Icons.Filled.Code,
+                        selected = activeTab == PreviewTab.CODE,
+                        onClick = { activeTab = PreviewTab.CODE },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("code_preview_tab_code"),
+                    )
                     if (activeTab == PreviewTab.PREVIEW) {
                         IconButton(
                             onClick = {
@@ -544,52 +666,9 @@ fun VerdeCodePreviewDialog(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            clipboard.setText(AnnotatedString(code))
-                            copied = true
-                            onNotice("Code copied")
-                        },
-                        modifier = Modifier.testTag("code_preview_copy_button"),
-                    ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
-                            contentDescription = if (copied) "Copied" else "Copy code",
-                            tint = if (copied) verde.brandGreen else verde.topBarContent,
-                        )
-                    }
-                }
-
-                // Segmented Preview / Code tabs
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(verde.topBarContainer)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    PreviewModePill(
-                        label = "Preview",
-                        icon = Icons.Filled.Visibility,
-                        selected = activeTab == PreviewTab.PREVIEW,
-                        onClick = { activeTab = PreviewTab.PREVIEW },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("code_preview_tab_preview"),
-                    )
-                    PreviewModePill(
-                        label = "Code",
-                        icon = Icons.Filled.Code,
-                        selected = activeTab == PreviewTab.CODE,
-                        onClick = { activeTab = PreviewTab.CODE },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("code_preview_tab_code"),
-                    )
                 }
                 HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                }
 
                 // Body
                 Box(
@@ -604,6 +683,39 @@ fun VerdeCodePreviewDialog(
                                 .fillMaxSize()
                                 .testTag("code_preview_webview"),
                         )
+                        if (fullPageMode) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.68f),
+                                shape = RoundedCornerShape(24.dp),
+                                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(12.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .clickable { fullPageMode = false }
+                                    .testTag("code_preview_exit_fullscreen"),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FullscreenExit,
+                                        contentDescription = "Exit full-page preview",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Exit",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+                        }
                     } else {
                         val highlighted = remember(code, language) { highlightCode(code, language) }
                         Box(
@@ -628,7 +740,7 @@ fun VerdeCodePreviewDialog(
 
                 // Collapsible Console strip when JS logs or errors appear
                 val errorCount = consoleLogs.count { it.first }
-                AnimatedVisibility(visible = activeTab == PreviewTab.PREVIEW && consoleLogs.isNotEmpty()) {
+                AnimatedVisibility(visible = !fullPageMode && activeTab == PreviewTab.PREVIEW && consoleLogs.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -679,6 +791,296 @@ fun VerdeCodePreviewDialog(
                                         lineHeight = 16.sp,
                                         color = if (isErr) Color(0xFFFF8A80) else Color(0xFFCFD8DC),
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSaveDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveDialog = false },
+            containerColor = if (verde.isDark) Color(0xFF13191D) else MaterialTheme.colorScheme.surface,
+            title = { Text("Save snippet", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = saveTitleDraft,
+                    onValueChange = { saveTitleDraft = it.take(60) },
+                    label = { Text("Title") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("save_snippet_title_input"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        SavedCodeSnippetsStore.save(
+                            context = context,
+                            title = saveTitleDraft,
+                            language = language,
+                            code = code,
+                        )
+                        isSaved = true
+                        showSaveDialog = false
+                        onNotice("Snippet saved")
+                    },
+                    modifier = Modifier.testTag("save_snippet_confirm_button"),
+                ) {
+                    Text("Save", color = verde.brandGreen, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun SavedCodeSnippetsDialog(
+    onDismiss: () -> Unit,
+    onPreview: (SavedCodeSnippet) -> Unit,
+    onNotice: (String) -> Unit = {},
+) {
+    val verde = LocalVerdeColors.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+
+    var snippets by remember { mutableStateOf(SavedCodeSnippetsStore.getAll(context)) }
+    var searchQuery by remember { mutableStateOf("") }
+    val dateFormat = remember { DateFormat.getDateInstance(DateFormat.MEDIUM) }
+
+    val filtered = remember(snippets, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) snippets
+        else snippets.filter {
+            it.title.lowercase().contains(q) || it.language.lowercase().contains(q)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars))
+                .testTag("saved_code_snippets_dialog"),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(verde.topBarContainer)
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("saved_snippets_close_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close saved snippets",
+                            tint = verde.topBarContent,
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Saved Snippets",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = verde.topBarContent,
+                        )
+                        Text(
+                            text = "${snippets.size} saved on this device",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = verde.textSecondary,
+                        )
+                    }
+                }
+                HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+
+                if (snippets.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search snippets...") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("saved_snippets_search_input"),
+                    )
+                }
+
+                if (filtered.isEmpty()) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Code,
+                                contentDescription = null,
+                                tint = verde.textSecondary.copy(alpha = 0.55f),
+                                modifier = Modifier.size(44.dp),
+                            )
+                            Text(
+                                text = if (snippets.isEmpty()) "No saved snippets yet" else "No matching snippets",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = verde.textPrimary,
+                            )
+                            Text(
+                                text = if (snippets.isEmpty()) {
+                                    "Tap Preview on any code block in VerdeAI, then tap the bookmark icon to keep it here."
+                                } else {
+                                    "Try a different title or language."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = verde.textSecondary,
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        items(filtered, key = { it.id }) { item ->
+                            Surface(
+                                color = if (verde.isDark) verde.incomingBubble else MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(0.5.dp, verde.divider),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onPreview(item) }
+                                    .testTag("saved_snippet_item_${item.id}"),
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = verde.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Surface(
+                                            color = verde.accent.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(6.dp),
+                                        ) {
+                                            Text(
+                                                text = item.language.uppercase(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = verde.accent,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = if (item.savedAtMillis > 0L) dateFormat.format(Date(item.savedAtMillis)) else "Saved snippet",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = verde.textSecondary,
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onPreview(item)
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Visibility,
+                                                contentDescription = "Preview snippet",
+                                                tint = verde.brandGreen,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                clipboard.setText(AnnotatedString(item.code))
+                                                onNotice("Code copied")
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ContentCopy,
+                                                contentDescription = "Copy snippet code",
+                                                tint = verde.textSecondary,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                val html = wrapCodeForPreview(
+                                                    language = item.language,
+                                                    code = item.code,
+                                                    desktopViewport = false,
+                                                )
+                                                SavedCodeSnippetsStore.shareSnippetAsHtmlFile(
+                                                    context = context,
+                                                    title = item.title,
+                                                    wrappedHtml = html,
+                                                ).onFailure {
+                                                    onNotice("Could not share HTML file")
+                                                }
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Share,
+                                                contentDescription = "Share snippet as HTML",
+                                                tint = verde.textSecondary,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                snippets = SavedCodeSnippetsStore.delete(context, item.id)
+                                                onNotice("Snippet deleted")
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.DeleteOutline,
+                                                contentDescription = "Delete snippet",
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

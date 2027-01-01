@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -148,7 +149,9 @@ import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.VerdeAiRing
 import com.example.ui.components.pressScale
+import com.example.ui.theme.AppLayoutStyle
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.LocalAppLayoutStyle
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.UnreadBadgeGreen
 
@@ -1292,18 +1295,34 @@ internal fun SwipeableChatItem(
             }
         },
     ) {
+    val layoutStyle = LocalAppLayoutStyle.current
+    val isModernCard = layoutStyle == AppLayoutStyle.MODERN_CARD
+    val isCompactPro = layoutStyle == AppLayoutStyle.COMPACT_PRO
+    val cardShape = RoundedCornerShape(16.dp)
+    val rowBg = if (isSelected) {
+        verde.accent.copy(alpha = 0.1f)
+    } else if (isModernCard) {
+        if (verde.isDark) verde.incomingBubble else MaterialTheme.colorScheme.surface
+    } else {
+        MaterialTheme.colorScheme.background
+    }
+
+    val rowContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    if (isSelected) verde.accent.copy(alpha = 0.1f)
-                    else MaterialTheme.colorScheme.background
-                )
                 .combinedClickable(
                     onClick = onOpenChat,
                     onLongClick = onLongClick,
                 )
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(
+                    horizontal = if (isModernCard) 12.dp else 16.dp,
+                    vertical = when {
+                        isCompactPro -> 7.dp
+                        isModernCard -> 10.dp
+                        else -> 12.dp
+                    },
+                )
                 .testTag("chat_item_${chat.id}"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1312,10 +1331,10 @@ internal fun SwipeableChatItem(
                 photoUrl = chat.resolveAvatarUrl(currentUserId, publicUsers, selfPhotoUrl),
                 isGroup = isGroup,
                 isOnline = peerOnline,
-                size = 52.dp,
+                size = if (isCompactPro) 44.dp else 52.dp,
             )
 
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(if (isCompactPro) 11.dp else 14.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -1463,6 +1482,33 @@ internal fun SwipeableChatItem(
                 }
             }
         }
+    }
+
+    if (isModernCard) {
+        Surface(
+            color = rowBg,
+            shape = cardShape,
+            border = BorderStroke(
+                width = 0.5.dp,
+                color = if (isSelected) verde.accent.copy(alpha = 0.5f) else verde.divider.copy(alpha = 0.65f),
+            ),
+            tonalElevation = 0.dp,
+            shadowElevation = if (verde.isDark) 0.dp else 1.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        ) {
+            rowContent()
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(rowBg),
+        ) {
+            rowContent()
+        }
+    }
     }
 }
 

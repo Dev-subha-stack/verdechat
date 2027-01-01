@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
@@ -130,6 +131,7 @@ import com.example.ui.components.TimestampFormatter
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.rememberCameraCaptureLauncher
 import com.example.ui.theme.AccentThemePalette
+import com.example.ui.theme.AppLayoutStyle
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.ThemePreference
 import kotlinx.coroutines.launch
@@ -140,6 +142,8 @@ fun SettingsScreen(
     userPrivate: UserPrivate?,
     themePreference: ThemePreference,
     accentColorId: String,
+    layoutStyleId: String = AppLayoutStyle.CLASSIC.id,
+    onApplyLayoutStyle: (String) -> Unit = {},
     wallpaperId: String,
     customWallpaperPath: String?,
     wallpaperDimAlpha: Float,
@@ -186,6 +190,10 @@ fun SettingsScreen(
     onOpenPublishUpdate: () -> Unit = {},
     onOpenAiKnowledge: () -> Unit = {},
     onSignOut: () -> Unit,
+    onDeleteAccount: (onError: (String) -> Unit, onFinished: () -> Unit) -> Unit = { onErr, onDone ->
+        onErr("Account deletion is unavailable right now.")
+        onDone()
+    },
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -206,6 +214,10 @@ fun SettingsScreen(
     var showBlockedContactsDialog by remember { mutableStateOf(false) }
     var showFeedbackSheet by remember { mutableStateOf(false) }
     var showQrHandleDialog by remember { mutableStateOf(false) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    var deleteConfirmText by remember { mutableStateOf("") }
+    var isDeletingAccount by remember { mutableStateOf(false) }
+    var deleteAccountError by remember { mutableStateOf<String?>(null) }
     val biometricSupported = remember(context) { isBiometricAvailable(context) }
     val clipboard = LocalClipboardManager.current
     val userHandle = remember(userPrivate?.email, userPrivate?.displayName) {
@@ -910,6 +922,56 @@ fun SettingsScreen(
                         )
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    color = cardBg,
+                    shape = RoundedCornerShape(16.dp),
+                    tonalElevation = 0.dp,
+                    shadowElevation = if (verde.isDark) 0.dp else 1.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                deleteConfirmText = ""
+                                deleteAccountError = null
+                                showDeleteAccountDialog = true
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("delete_account_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteForever,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Delete account",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Permanently remove your profile & saved data",
+                                color = verde.textSecondary,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
                 Text(
                     text = "VerdeChat v${BuildConfig.VERSION_NAME}",
@@ -922,6 +984,100 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    if (showDeleteAccountDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isDeletingAccount) showDeleteAccountDialog = false
+            },
+            title = {
+                Text(
+                    text = "Delete account?",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "This permanently deletes your VerdeChat profile, call logs, scheduled messages, VerdeAI threads, saved snippets, and login account. This cannot be undone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = verde.textSecondary,
+                    )
+                    Text(
+                        text = "Type DELETE below to confirm:",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = verde.textPrimary,
+                    )
+                    OutlinedTextField(
+                        value = deleteConfirmText,
+                        onValueChange = { deleteConfirmText = it },
+                        placeholder = { Text("DELETE") },
+                        singleLine = true,
+                        enabled = !isDeletingAccount,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delete_account_confirm_input"),
+                    )
+                    if (!deleteAccountError.isNullOrBlank()) {
+                        Text(
+                            text = deleteAccountError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        if (deleteAccountError.orEmpty().contains("sign out and sign back in", ignoreCase = true)) {
+                            TextButton(
+                                onClick = {
+                                    showDeleteAccountDialog = false
+                                    onSignOut()
+                                },
+                                modifier = Modifier.testTag("delete_account_reauth_signout_button"),
+                            ) {
+                                Text("Sign out now", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isDeletingAccount = true
+                        deleteAccountError = null
+                        onDeleteAccount(
+                            { err -> deleteAccountError = err },
+                            { isDeletingAccount = false },
+                        )
+                    },
+                    enabled = !isDeletingAccount && deleteConfirmText.trim().equals("DELETE", ignoreCase = true),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("delete_account_confirm_button"),
+                ) {
+                    if (isDeletingAccount) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onError,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text("Delete forever")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteAccountDialog = false },
+                    enabled = !isDeletingAccount,
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     if (showAvatarSheet) {
@@ -1058,11 +1214,13 @@ fun SettingsScreen(
             initialHasChatOverride = false,
             initialCustomPhotoPath = customWallpaperPath,
             initialDimAlpha = wallpaperDimAlpha,
+            initialLayoutStyleId = layoutStyleId,
             focusWallpaperOnly = themeStudioFocusWallpaper,
             onDismiss = { showThemeStudio = false },
             onApply = { theme, accent, wp, customPath, dim, _ ->
                 onApplyThemeAndWallpaper(theme, accent, wp, customPath, dim)
             },
+            onApplyLayoutStyle = onApplyLayoutStyle,
         )
     }
 

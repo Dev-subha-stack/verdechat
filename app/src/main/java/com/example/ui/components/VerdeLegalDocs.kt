@@ -52,6 +52,8 @@ object VerdeLegalDocs {
             "Microphone, camera, and notification permissions are requested only when you actively use those features. Media selection uses the Android Photo Picker without broad storage permissions. GIF search uses Klipy only when you search for GIFs.",
         "6. Account Security & Control" to
             "Your private account settings and call history are isolated to your authenticated account. You can update your profile, manage read receipts, lock chats, or sign out at any time from Settings.",
+        "7. Account & Data Deletion" to
+            "You can permanently delete your VerdeChat account directly in the app via Settings → Delete account. After confirming with a recent sign-in, your profile, call logs, scheduled messages, VerdeAI threads, FCM device tokens, saved snippets, and login account are permanently deleted. To stay compliant with security rules, non-identifiable usage counters and shared messages already sent to other chat members may remain unless deleted for everyone first.",
     )
 
     val termsSections: List<Pair<String, String>> = listOf(

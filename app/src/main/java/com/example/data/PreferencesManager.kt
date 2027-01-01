@@ -18,6 +18,7 @@ class PreferencesManager(private val context: Context) {
     private val themeKey = stringPreferencesKey("theme_mode")
     private val wallpaperKey = stringPreferencesKey("wallpaper_id")
     private val accentColorKey = stringPreferencesKey("accent_color_id")
+    private val layoutStyleKey = stringPreferencesKey("layout_style_id")
     private val customWallpaperPathKey = stringPreferencesKey("custom_wallpaper_path")
     private val wallpaperDimAlphaKey = floatPreferencesKey("wallpaper_dim_alpha")
     private val readReceiptsKey = booleanPreferencesKey("read_receipts")
@@ -43,6 +44,10 @@ class PreferencesManager(private val context: Context) {
 
     val accentColorId: Flow<String> = context.verdeDataStore.data.map { prefs ->
         prefs[accentColorKey] ?: "emerald"
+    }
+
+    val layoutStyleId: Flow<String> = context.verdeDataStore.data.map { prefs ->
+        prefs[layoutStyleKey] ?: "classic"
     }
 
     val customWallpaperPath: Flow<String?> = context.verdeDataStore.data.map { prefs ->
@@ -129,6 +134,10 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setAccentColorId(id: String) {
         context.verdeDataStore.edit { it[accentColorKey] = id }
+    }
+
+    suspend fun setLayoutStyleId(id: String) {
+        context.verdeDataStore.edit { it[layoutStyleKey] = id }
     }
 
     suspend fun setCustomWallpaperPath(path: String?) {

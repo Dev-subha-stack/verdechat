@@ -1137,6 +1137,24 @@ class NotificationReplyReceiver : BroadcastReceiver() {
                     chatRef.get().await().toObject(ChatThread::class.java)
                 }.getOrNull()
 
+                if (chat != null && user.uid !in chat.memberUids) {
+                    Log.w("NotificationReply", "Blocked inline reply: user not a member of chat $chatId")
+                    NotificationHelper.showIncomingMessageNotification(
+                        context = appContext,
+                        chatId = chatId,
+                        chatTitle = chatTitle,
+                        senderName = originalSenderName,
+                        senderId = originalSenderId,
+                        senderPhotoUrl = originalSenderPhotoUrl,
+                        isGroup = isGroup,
+                        messageText = originalMessageText,
+                        memberUids = fallbackMemberUids,
+                        replyErrorText = "Open VerdeChat to reply safely",
+                        onlyAlertOnce = true,
+                    )
+                    return@launch
+                }
+
                 if (chat != null && (chat.isPendingRequest() || chat.isDeclinedRequest())) {
                     NotificationHelper.showIncomingMessageNotification(
                         context = appContext,
@@ -1205,6 +1223,10 @@ class NotificationReplyReceiver : BroadcastReceiver() {
                     )
                 )
                 batch.commit().await()
+
+                if (memberUids.size > 1) {
+                    NotificationWorkScheduler.enqueueMessageNotify(appContext, chatId, msgId)
+                }
 
                 val approxSeconds = System.currentTimeMillis() / 1000L
                 MessageNotificationState.tryClaimMessageId(appContext, msgId)

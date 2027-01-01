@@ -18,10 +18,14 @@ import com.google.firebase.Firebase
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.CollectionReference
+import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -275,6 +279,115 @@ fun signOut(
                 Firebase.auth.signOut()
                 onSignOutComplete()
             }
+        }
+    }
+}
+
+private const val RECENT_LOGIN_MAX_AGE_MS = 4L * 60L * 1000L
+
+private suspend fun deleteCollectionInBatches(
+    db: FirebaseFirestore,
+    collection: CollectionReference,
+) {
+    val snapshot = collection.get().await()
+    if (snapshot.isEmpty) return
+    val refs = snapshot.documents.map { it.reference }
+    deleteReferencesInBatches(db, refs)
+}
+
+private suspend fun deleteReferencesInBatches(
+    db: FirebaseFirestore,
+    refs: List<DocumentReference>,
+) {
+    if (refs.isEmpty()) return
+    refs.chunked(400).forEach { chunk ->
+        val batch = db.batch()
+        chunk.forEach { batch.delete(it) }
+        batch.commit().await()
+    }
+}
+
+/**
+ * Deletes the signed-in user's owned Firestore records, Firebase Auth account,
+ * and device-local caches. Enforces recent sign-in before deleting any data so
+ * a user is never left with wiped records and a still-active Auth account.
+ */
+fun deleteUserAccount(
+    context: Context,
+    credentialManager: CredentialManager,
+    scope: CoroutineScope,
+    beforeCleanup: suspend () -> Unit = {},
+    onSuccess: () -> Unit = {},
+    onError: (String) -> Unit,
+) {
+    val user = Firebase.auth.currentUser
+    if (user == null) {
+        onError("No active account found. Please sign in and try again.")
+        return
+    }
+    val uid = user.uid
+    val lastSignInMs = user.metadata?.lastSignInTimestamp ?: 0L
+    if (lastSignInMs == 0L || System.currentTimeMillis() - lastSignInMs > RECENT_LOGIN_MAX_AGE_MS) {
+        onError("For security, please sign out and sign back in, then delete your account right away.")
+        return
+    }
+
+    val appContext = context.applicationContext
+    val dbId = appContext.getString(R.string.firestore_database_id)
+
+    scope.launch {
+        try {
+            val db = FirebaseFirestore.getInstance(dbId)
+            val userDoc = db.collection("users").document(uid)
+
+            // Delete nested ai_threads/{threadId}/messages before deleting threads
+            val threadsSnap = runCatching { userDoc.collection("ai_threads").get().await() }.getOrNull()
+            if (threadsSnap != null) {
+                for (threadDoc in threadsSnap.documents) {
+                    runCatching { deleteCollectionInBatches(db, threadDoc.reference.collection("messages")) }
+                }
+                runCatching { deleteReferencesInBatches(db, threadsSnap.documents.map { it.reference }) }
+            }
+
+            // Delete owner-scoped subcollections allowed by firestore.rules (skip ai_usage: allow delete: if false)
+            val subcollections = listOf(
+                "calls",
+                "scheduled_messages",
+                "ai_messages",
+                "fcm_tokens",
+                "chat_lists",
+                "saved_stickers",
+            )
+            for (sub in subcollections) {
+                runCatching { deleteCollectionInBatches(db, userDoc.collection(sub)) }
+            }
+
+            // Delete public profile and private user doc
+            runCatching { db.collection("users_public").document(uid).delete().await() }
+            runCatching { userDoc.delete().await() }
+
+            // Delete Firebase Auth account
+            user.delete().await()
+
+            // Clear device-local caches & session state
+            withContext(NonCancellable) {
+                runCatching { beforeCleanup() }
+                runCatching { SavedCodeSnippetsStore.clearAll(appContext) }
+                runCatching { VerdeAiClient.clearPersonalMemories(appContext, uid) }
+                runCatching { PreferencesManager(appContext).clearAppLock() }
+                runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
+                runCatching { Firebase.auth.signOut() }
+            }
+            pendingSignUpDisplayName = null
+            onSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthRecentLoginRequiredException) {
+            Log.w("Auth", "Recent login required to delete account", e)
+            onError("For security, please sign out and sign back in, then try deleting your account again.")
+        } catch (e: Exception) {
+            Log.e("Auth", "Failed to delete user account", e)
+            onError(e.localizedMessage ?: "Could not delete your account right now. Please try again.")
         }
     }
 }

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.ViewQuilt
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,6 +95,8 @@ import com.example.ui.components.WallpaperPresetOption
 import com.example.ui.components.pressScale
 import com.example.ui.components.rememberCameraCaptureLauncher
 import com.example.ui.theme.AccentThemePalette
+import com.example.ui.theme.AppLayoutStyle
+import com.example.ui.theme.LocalAppLayoutStyle
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.ThemePreference
 import kotlinx.coroutines.launch
@@ -110,6 +113,7 @@ fun ThemeAndWallpaperDialog(
     initialCustomPhotoPath: String?,
     initialDimAlpha: Float,
     focusWallpaperOnly: Boolean = false,
+    initialLayoutStyleId: String = LocalAppLayoutStyle.current.id,
     onDismiss: () -> Unit,
     onApply: (
         theme: ThemePreference,
@@ -119,6 +123,7 @@ fun ThemeAndWallpaperDialog(
         dimAlpha: Float,
         applyToThisChatOnly: Boolean,
     ) -> Unit,
+    onApplyLayoutStyle: ((layoutStyleId: String) -> Unit)? = null,
     onResetChatOverride: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -128,6 +133,7 @@ fun ThemeAndWallpaperDialog(
 
     var selectedTheme by remember { mutableStateOf(initialTheme) }
     var selectedAccent by remember { mutableStateOf(initialAccentId) }
+    var selectedLayoutStyle by remember { mutableStateOf(AppLayoutStyle.fromId(initialLayoutStyleId)) }
     var selectedWallpaper by remember { mutableStateOf(initialWallpaperId) }
     var selectedCategory by remember { mutableStateOf(WallpaperCatalog.categoryFor(initialWallpaperId)) }
     var overlayDoodleOnSolid by remember { mutableStateOf(initialWallpaperId.startsWith("color:")) }
@@ -262,6 +268,7 @@ fun ThemeAndWallpaperDialog(
                                     dimAlpha,
                                     applyPerChatOnly,
                                 )
+                                onApplyLayoutStyle?.invoke(selectedLayoutStyle.id)
                                 onDismiss()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = previewPalette.primary),
@@ -329,14 +336,19 @@ fun ThemeAndWallpaperDialog(
                                 .padding(start = 14.dp, end = 14.dp, top = 38.dp, bottom = 14.dp),
                             verticalArrangement = Arrangement.SpaceEvenly,
                         ) {
+                            val previewIncomingShape = when (selectedLayoutStyle) {
+                                AppLayoutStyle.CLASSIC -> RoundedCornerShape(topStart = 2.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
+                                AppLayoutStyle.MODERN_CARD -> RoundedCornerShape(20.dp)
+                                AppLayoutStyle.COMPACT_PRO -> RoundedCornerShape(topStart = 4.dp, topEnd = 10.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+                            }
+                            val previewOutgoingShape = when (selectedLayoutStyle) {
+                                AppLayoutStyle.CLASSIC -> RoundedCornerShape(topStart = 14.dp, topEnd = 2.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
+                                AppLayoutStyle.MODERN_CARD -> RoundedCornerShape(20.dp)
+                                AppLayoutStyle.COMPACT_PRO -> RoundedCornerShape(topStart = 10.dp, topEnd = 4.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+                            }
                             Surface(
                                 color = if (previewIsDark) Color(0xFF1F272A) else Color.White,
-                                shape = RoundedCornerShape(
-                                    topStart = 2.dp,
-                                    topEnd = 14.dp,
-                                    bottomStart = 14.dp,
-                                    bottomEnd = 14.dp,
-                                ),
+                                shape = previewIncomingShape,
                                 shadowElevation = 1.dp,
                             ) {
                                 Row(
@@ -345,7 +357,7 @@ fun ThemeAndWallpaperDialog(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = "Hey! Loving this chat background",
+                                        text = "Hey! Loving this ${selectedLayoutStyle.label.lowercase()} style",
                                         color = if (previewIsDark) Color(0xFFF7F8FA) else Color(0xFF111B21),
                                         style = MaterialTheme.typography.bodyMedium,
                                         modifier = Modifier.weight(1f, fill = false),
@@ -364,12 +376,7 @@ fun ThemeAndWallpaperDialog(
                                     } else {
                                         previewPalette.lightOutgoingBubble
                                     },
-                                    shape = RoundedCornerShape(
-                                        topStart = 14.dp,
-                                        topEnd = 2.dp,
-                                        bottomStart = 14.dp,
-                                        bottomEnd = 14.dp,
-                                    ),
+                                    shape = previewOutgoingShape,
                                     shadowElevation = 1.dp,
                                 ) {
                                     Row(
@@ -449,6 +456,83 @@ fun ThemeAndWallpaperDialog(
                     }
 
                     HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+
+                    if (onApplyLayoutStyle != null) {
+                        // Layout Style Picker (distinct app-wide layout styles)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.ViewQuilt,
+                                    contentDescription = null,
+                                    tint = previewPalette.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    "Layout Style",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AppLayoutStyle.entries.forEach { style ->
+                                    val isSelected = selectedLayoutStyle == style
+                                    Surface(
+                                        color = if (isSelected) {
+                                            previewPalette.primary.copy(alpha = if (verde.isDark) 0.2f else 0.12f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            width = if (isSelected) 1.5.dp else 0.6.dp,
+                                            color = if (isSelected) previewPalette.primary else verde.divider,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                selectedLayoutStyle = style
+                                            }
+                                            .testTag("layout_style_${style.id}"),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = style.label,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                                    color = if (isSelected) previewPalette.primary else MaterialTheme.colorScheme.onSurface,
+                                                )
+                                                Text(
+                                                    text = style.description,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = verde.textSecondary,
+                                                )
+                                            }
+                                            if (isSelected) {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = "Selected layout",
+                                                    tint = previewPalette.primary,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = verde.divider, thickness = 0.5.dp)
+                    }
 
                     // 2. Accent & Bubble Theme Color
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

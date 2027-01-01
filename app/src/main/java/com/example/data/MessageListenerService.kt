@@ -326,6 +326,12 @@ class MessageListenerService : Service() {
         fun start(context: Context) {
             val appContext = context.applicationContext
             if (Firebase.auth.currentUser == null) return
+            // When the Cloudflare FCM Worker is configured, FCM delivers pushes directly
+            // with zero persistent foreground service or duplicate Firestore listeners.
+            if (NotificationApiClient.isConfigured()) {
+                stop(appContext)
+                return
+            }
             ensureBackgroundChannel(appContext)
             val intent = Intent(appContext, MessageListenerService::class.java).apply {
                 action = ACTION_START
@@ -366,6 +372,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
             FirebaseApp.initializeApp(appContext)
         }
         if (Firebase.auth.currentUser == null) return
+        if (NotificationApiClient.isConfigured()) return
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {

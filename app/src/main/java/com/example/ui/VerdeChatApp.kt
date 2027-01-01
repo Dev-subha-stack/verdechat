@@ -15,8 +15,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -65,6 +67,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -99,6 +102,7 @@ import com.example.data.CallType
 import com.example.data.ChatMessage
 import com.example.data.ChatThread
 import com.example.data.ChatType
+import com.example.data.FcmTokenManager
 import com.example.data.MediaHelper
 import com.example.data.MessageListenerService
 import com.example.data.MessageNotificationState
@@ -110,6 +114,7 @@ import com.example.data.PreferencesManager
 import com.example.data.UiState
 import com.example.data.VerdeAiClient
 import com.example.data.authStateFlow
+import com.example.data.deleteUserAccount
 import com.example.data.signOut
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.TopAppBar
@@ -143,7 +148,9 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StarredMessagesScreen
 import com.example.ui.screens.UpdatesTab
 import com.example.ui.screens.isBiometricAvailable
+import com.example.ui.theme.AppLayoutStyle
 import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.LocalAppLayoutStyle
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.ThemePreference
 import com.example.ui.theme.UnreadBadgeGreen
@@ -184,6 +191,7 @@ fun VerdeChatRoot(
     val prefs = remember(context) { PreferencesManager(context) }
     val localTheme by prefs.themePreference.collectAsStateWithLifecycle(initialValue = ThemePreference.SYSTEM)
     val localAccentId by prefs.accentColorId.collectAsStateWithLifecycle(initialValue = "emerald")
+    val localLayoutStyleId by prefs.layoutStyleId.collectAsStateWithLifecycle(initialValue = AppLayoutStyle.CLASSIC.id)
     val localWallpaper by prefs.wallpaperId.collectAsStateWithLifecycle(initialValue = "doodle")
     val localCustomWallpaperPath by prefs.customWallpaperPath.collectAsStateWithLifecycle(initialValue = null)
     val localWallpaperDimAlpha by prefs.wallpaperDimAlpha.collectAsStateWithLifecycle(initialValue = 0.12f)
@@ -236,7 +244,11 @@ fun VerdeChatRoot(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    VerdeChatTheme(themePreference = localTheme, accentColorId = localAccentId) {
+    VerdeChatTheme(
+        themePreference = localTheme,
+        accentColorId = localAccentId,
+        layoutStyleId = localLayoutStyleId,
+    ) {
         val showLockGate = isAppLocked && appLockEnabled && !appLockPinHash.isNullOrBlank()
         if (showLockGate) {
             AppLockScreen(
@@ -259,6 +271,8 @@ fun VerdeChatRoot(
                     prefs = prefs,
                     localTheme = localTheme,
                     localAccentId = localAccentId,
+                    localLayoutStyleId = localLayoutStyleId,
+                    onApplyLayoutStyle = { id -> scope.launch { prefs.setLayoutStyleId(id) } },
                     localWallpaper = localWallpaper,
                     localCustomWallpaperPath = localCustomWallpaperPath,
                     localWallpaperDimAlpha = localWallpaperDimAlpha,
@@ -306,6 +320,8 @@ private fun AuthenticatedApp(
     prefs: PreferencesManager,
     localTheme: ThemePreference,
     localAccentId: String,
+    localLayoutStyleId: String,
+    onApplyLayoutStyle: (String) -> Unit,
     localWallpaper: String,
     localCustomWallpaperPath: String?,
     localWallpaperDimAlpha: Float,
@@ -538,8 +554,10 @@ private fun AuthenticatedApp(
         }
         if (backgroundNotificationsEnabled) {
             MessageListenerService.start(context)
+            FcmTokenManager.syncCurrentToken(context, user.uid)
         } else {
             MessageListenerService.stop(context)
+            FcmTokenManager.unregisterCurrentToken(context, user.uid)
         }
     }
 
@@ -702,6 +720,8 @@ private fun AuthenticatedApp(
                 userPrivate = userPrivate,
                 themePreference = effectiveTheme,
                 accentColorId = effectiveAccentId,
+                layoutStyleId = localLayoutStyleId,
+                onApplyLayoutStyle = onApplyLayoutStyle,
                 wallpaperId = effectiveWallpaper,
                 customWallpaperPath = localCustomWallpaperPath,
                 wallpaperDimAlpha = localWallpaperDimAlpha,
@@ -816,6 +836,27 @@ private fun AuthenticatedApp(
                     signOut(
                         credentialManager = credentialManager,
                         scope = scope,
+                        beforeSignOut = {
+                            FcmTokenManager.unregisterCurrentToken(context, user.uid)
+                        },
+                    )
+                },
+                onDeleteAccount = { onErr, onFinished ->
+                    deleteUserAccount(
+                        context = context,
+                        credentialManager = credentialManager,
+                        scope = scope,
+                        beforeCleanup = {
+                            MessageListenerService.stop(context)
+                            NotificationHelper.clearAllChatNotifications(context)
+                        },
+                        onSuccess = {
+                            onFinished()
+                        },
+                        onError = { errMsg ->
+                            onErr(errMsg)
+                            onFinished()
+                        },
                     )
                 },
             )
@@ -1094,67 +1135,100 @@ private fun AuthenticatedApp(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
                     if (!isExpanded) {
-                        Column {
-                            HorizontalDivider(color = verde.divider.copy(alpha = 0.7f), thickness = 0.5.dp)
-                            NavigationBar(
-                                containerColor = verde.navBarContainer,
-                                tonalElevation = 0.dp,
-                                windowInsets = WindowInsets.navigationBars,
-                            ) {
-                                HomeTab.entries.forEach { tab ->
-                                    val selected = activeTab == tab
-                                    val label = when (tab) {
-                                        HomeTab.CHATS -> stringResource(R.string.tab_chats)
-                                        HomeTab.UPDATES -> stringResource(R.string.tab_updates)
-                                        HomeTab.COMMUNITIES -> stringResource(R.string.tab_communities)
-                                        HomeTab.CALLS -> stringResource(R.string.tab_calls)
-                                    }
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { activeTab = tab },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            indicatorColor = verde.navIndicatorBg,
-                                            selectedIconColor = verde.navIndicatorIcon,
-                                            selectedTextColor = verde.textPrimary,
-                                            unselectedIconColor = verde.textPrimary.copy(alpha = 0.78f),
-                                            unselectedTextColor = verde.textPrimary.copy(alpha = 0.78f),
-                                        ),
-                                        icon = {
-                                            val icon = when (tab) {
-                                                HomeTab.CHATS -> if (selected) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Outlined.Chat
-                                                HomeTab.UPDATES -> if (selected) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge
-                                                HomeTab.COMMUNITIES -> if (selected) Icons.Filled.Groups else Icons.Outlined.Groups
-                                                HomeTab.CALLS -> if (selected) Icons.Filled.Call else Icons.Outlined.Call
-                                            }
-                                            if (tab == HomeTab.CHATS && unreadChatCount > 0) {
-                                                BadgedBox(
-                                                    badge = {
-                                                        Badge(
-                                                            containerColor = UnreadBadgeGreen,
-                                                            contentColor = if (verde.isDark) Color(0xFF0B1014) else Color.White,
-                                                        ) {
-                                                            Text(
-                                                                text = unreadChatCount.toString(),
-                                                                fontWeight = FontWeight.Bold,
-                                                            )
-                                                        }
-                                                    },
-                                                ) {
-                                                    Icon(icon, contentDescription = label)
-                                                }
-                                            } else {
+                        val layoutStyle = LocalAppLayoutStyle.current
+                        val isModernCard = layoutStyle == AppLayoutStyle.MODERN_CARD
+                        val isCompactPro = layoutStyle == AppLayoutStyle.COMPACT_PRO
+                        val navItemsContent: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
+                            HomeTab.entries.forEach { tab ->
+                                val selected = activeTab == tab
+                                val label = when (tab) {
+                                    HomeTab.CHATS -> stringResource(R.string.tab_chats)
+                                    HomeTab.UPDATES -> stringResource(R.string.tab_updates)
+                                    HomeTab.COMMUNITIES -> stringResource(R.string.tab_communities)
+                                    HomeTab.CALLS -> stringResource(R.string.tab_calls)
+                                }
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { activeTab = tab },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        indicatorColor = verde.navIndicatorBg,
+                                        selectedIconColor = verde.navIndicatorIcon,
+                                        selectedTextColor = verde.textPrimary,
+                                        unselectedIconColor = verde.textPrimary.copy(alpha = 0.78f),
+                                        unselectedTextColor = verde.textPrimary.copy(alpha = 0.78f),
+                                    ),
+                                    icon = {
+                                        val icon = when (tab) {
+                                            HomeTab.CHATS -> if (selected) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Outlined.Chat
+                                            HomeTab.UPDATES -> if (selected) Icons.Filled.DonutLarge else Icons.Outlined.DonutLarge
+                                            HomeTab.COMMUNITIES -> if (selected) Icons.Filled.Groups else Icons.Outlined.Groups
+                                            HomeTab.CALLS -> if (selected) Icons.Filled.Call else Icons.Outlined.Call
+                                        }
+                                        if (tab == HomeTab.CHATS && unreadChatCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(
+                                                        containerColor = UnreadBadgeGreen,
+                                                        contentColor = if (verde.isDark) Color(0xFF0B1014) else Color.White,
+                                                    ) {
+                                                        Text(
+                                                            text = unreadChatCount.toString(),
+                                                            fontWeight = FontWeight.Bold,
+                                                        )
+                                                    }
+                                                },
+                                            ) {
                                                 Icon(icon, contentDescription = label)
                                             }
-                                        },
-                                        label = {
-                                            Text(
-                                                text = label,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
+                                        } else {
+                                            Icon(icon, contentDescription = label)
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
+                                )
+                            }
+                        }
+                        if (isModernCard) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Surface(
+                                    color = verde.navBarContainer,
+                                    shape = RoundedCornerShape(28.dp),
+                                    border = BorderStroke(0.75.dp, verde.divider.copy(alpha = 0.7f)),
+                                    tonalElevation = 0.dp,
+                                    shadowElevation = if (verde.isDark) 4.dp else 6.dp,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    NavigationBar(
+                                        containerColor = Color.Transparent,
+                                        tonalElevation = 0.dp,
+                                        windowInsets = WindowInsets(0, 0, 0, 0),
+                                        modifier = Modifier.height(68.dp),
+                                        content = navItemsContent,
                                     )
                                 }
+                            }
+                        } else {
+                            Column {
+                                HorizontalDivider(color = verde.divider.copy(alpha = 0.7f), thickness = 0.5.dp)
+                                NavigationBar(
+                                    containerColor = verde.navBarContainer,
+                                    tonalElevation = 0.dp,
+                                    windowInsets = WindowInsets.navigationBars,
+                                    modifier = if (isCompactPro) Modifier.height(64.dp) else Modifier,
+                                    content = navItemsContent,
+                                )
                             }
                         }
                     }

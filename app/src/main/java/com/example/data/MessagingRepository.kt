@@ -46,9 +46,12 @@ import java.util.concurrent.ConcurrentHashMap
 class MessagingRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
+    private val appContext: Context? = null,
 ) {
     constructor(context: Context) : this(
-        createConfiguredFirestore(context)
+        db = createConfiguredFirestore(context),
+        auth = Firebase.auth,
+        appContext = context.applicationContext,
     )
 
     companion object {
@@ -682,6 +685,10 @@ class MessagingRepository(
             )
             batch.commit().await()
 
+            if (safeMembers.size > 1 && messageType != MessageType.SYSTEM && messageType != MessageType.CALL) {
+                NotificationWorkScheduler.enqueueMessageNotify(appContext, chat.id, msgId)
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -895,6 +902,10 @@ class MessagingRepository(
                 )
             )
             batch.commit().await()
+
+            if (hasRemoteRecipients) {
+                NotificationWorkScheduler.enqueueMessageNotify(appContext, chat.id, msgId)
+            }
 
             onProgress(1f)
             Result.success(msgId)
@@ -2487,6 +2498,11 @@ class MessagingRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
             db.document(path).set(payload).await()
+            NotificationWorkScheduler.enqueueCallNotify(
+                appContext,
+                NotificationDispatchWorker.TYPE_CALL_START,
+                sessionId,
+            )
             Result.success(sessionId)
         } catch (e: CancellationException) {
             throw e
@@ -2507,6 +2523,11 @@ class MessagingRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
+            NotificationWorkScheduler.enqueueCallNotify(
+                appContext,
+                NotificationDispatchWorker.TYPE_CALL_END,
+                sessionId,
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2526,6 +2547,13 @@ class MessagingRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
+            if (status != CallStatus.RINGING) {
+                NotificationWorkScheduler.enqueueCallNotify(
+                    appContext,
+                    NotificationDispatchWorker.TYPE_CALL_END,
+                    sessionId,
+                )
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

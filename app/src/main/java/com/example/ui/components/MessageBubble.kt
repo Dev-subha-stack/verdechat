@@ -125,7 +125,9 @@ import com.example.data.UserPublic
 import com.example.data.VerdeAiClient
 import com.example.data.VerdeAiModel
 import com.example.data.parsePollVoteIndices
+import com.example.ui.theme.AppLayoutStyle
 import com.example.ui.theme.AttachLocationColor
+import com.example.ui.theme.LocalAppLayoutStyle
 import com.example.ui.theme.LocalVerdeColors
 import com.example.ui.theme.MissedCallRed
 import kotlinx.coroutines.delay
@@ -240,10 +242,19 @@ fun WhatsAppMessageBubble(
         }
     }
 
-    val bubbleShape = if (isMine) {
-        RoundedCornerShape(topStart = 14.dp, topEnd = 4.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
-    } else {
-        RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
+    val layoutStyle = LocalAppLayoutStyle.current
+    val bubbleShape = when (layoutStyle) {
+        AppLayoutStyle.MODERN_CARD -> RoundedCornerShape(20.dp)
+        AppLayoutStyle.COMPACT_PRO -> if (isMine) {
+            RoundedCornerShape(topStart = 10.dp, topEnd = 4.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+        } else {
+            RoundedCornerShape(topStart = 4.dp, topEnd = 10.dp, bottomStart = 10.dp, bottomEnd = 10.dp)
+        }
+        AppLayoutStyle.CLASSIC -> if (isMine) {
+            RoundedCornerShape(topStart = 14.dp, topEnd = 4.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
+        } else {
+            RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 14.dp)
+        }
     }
 
     val isStickerMessage = !message.deletedForEveryone && (
@@ -529,7 +540,7 @@ fun WhatsAppMessageBubble(
                         },
                     )
                 }
-                if (!isMine && !isFramelessSticker) {
+                if (!isMine && !isFramelessSticker && layoutStyle == AppLayoutStyle.CLASSIC) {
                     Canvas(modifier = Modifier.size(width = 7.dp, height = 10.dp)) {
                         val path = Path().apply {
                             moveTo(size.width, 0f)

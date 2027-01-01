@@ -1,0 +1,23 @@
+name = "verdechat-notification-api"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+# Must match R.string.firestore_database_id in the Android app and firebase.json
+FIRESTORE_DATABASE_ID = "ai-studio-android-verdecha-a94d4d17-a7bd-47f7-ab92-0a340796473b"
+# Comma-separated web origins allowed for CORS. Native Android apps send no Origin header.
+# Leave empty to deny browser cross-origin calls (recommended for Android-only API).
+ALLOWED_ORIGINS = ""
+# Optional rate limit per authenticated sender UID per minute
+MAX_REQUESTS_PER_MINUTE = "45"
+
+# Required secrets (configure via Cloudflare Dashboard or `npx wrangler secret put <NAME>`):
+#   FCM_PROJECT_ID     -> e.g. gen-lang-client-0455683572
+#   FCM_CLIENT_EMAIL   -> dedicated service account email (least-privilege IAM)
+#   FCM_PRIVATE_KEY    -> PEM private key string from the service account JSON
+#
+# Optional KV namespace for cross-isolate idempotency & stricter rate limiting (Free Plan supported):
+# Run: npx wrangler kv namespace create NOTIFY_KV
+# [[kv_namespaces]]
+# binding = "NOTIFY_KV"
+# id = "YOUR_KV_NAMESPACE_ID"

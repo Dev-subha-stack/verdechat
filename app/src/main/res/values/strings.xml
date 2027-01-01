@@ -14,8 +14,8 @@
     <string name="filter_favorites">Favorites</string>
     <string name="filter_groups">Groups</string>
     <string name="filter_archived">Archived</string>
-    <string name="end_to_end_note">Messages are synced securely to your account</string>
-    <string name="e2ee_banner_text">Messages and calls are end-to-end encrypted. No one outside of this chat, not even VerdeChat, can read or listen to them. Tap to learn more.</string>
+    <string name="end_to_end_note">Protected in transit with TLS &amp; participant-only access</string>
+    <string name="e2ee_banner_text">Messages and calls are protected in transit with TLS encryption and restricted to chat participants via strict access rules.</string>
     <string name="composer_gif_cd">GIFs</string>
     <string name="composer_stickers_cd">Stickers</string>
     <string name="composer_keyboard_cd">Show keyboard</string>

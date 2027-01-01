@@ -57,6 +57,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -119,6 +120,7 @@ import com.example.data.VerdeAiClient
 import com.example.data.VerdeAiMessage
 import com.example.data.VerdeAiMode
 import com.example.data.VerdeAiModel
+import com.example.ui.components.SavedCodeSnippetsDialog
 import com.example.ui.components.VerdeAiRing
 import com.example.ui.components.VerdeCodePreviewDialog
 import com.example.ui.components.VerdeMarkdownContent
@@ -182,8 +184,11 @@ fun VerdeAiScreen(
     var imageGenMode by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showMemoryDialog by remember { mutableStateOf(false) }
+    var showSavedSnippetsDialog by remember { mutableStateOf(false) }
     var fullscreenImage by remember { mutableStateOf<Triple<String, String, String>?>(null) }
     var previewCodePayload by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var previewCodeTitle by remember { mutableStateOf<String?>(null) }
+    var previewCodeSaved by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val dailyLimit = com.example.data.VerdeAiWatermark.DAILY_IMAGE_LIMIT
     val remainingImages = (dailyLimit - dailyImagesUsed).coerceAtLeast(0)
@@ -278,6 +283,16 @@ fun VerdeAiScreen(
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = { showSavedSnippetsDialog = true },
+                            modifier = Modifier.testTag("verde_ai_saved_snippets_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Bookmarks,
+                                contentDescription = "Saved snippets",
+                                tint = verde.topBarContent,
+                            )
+                        }
                         IconButton(
                             onClick = { showMemoryDialog = true },
                             modifier = Modifier.testTag("verde_ai_memory_button"),
@@ -513,6 +528,8 @@ fun VerdeAiScreen(
                                         onNotice("Code copied")
                                     },
                                     onPreviewCode = { lang, code ->
+                                        previewCodeTitle = null
+                                        previewCodeSaved = false
                                         previewCodePayload = lang to code
                                     },
                                     onShare = {
@@ -976,11 +993,30 @@ fun VerdeAiScreen(
         }
     }
 
+    if (showSavedSnippetsDialog) {
+        SavedCodeSnippetsDialog(
+            onDismiss = { showSavedSnippetsDialog = false },
+            onPreview = { snippet ->
+                showSavedSnippetsDialog = false
+                previewCodeTitle = snippet.title
+                previewCodeSaved = true
+                previewCodePayload = snippet.language to snippet.code
+            },
+            onNotice = onNotice,
+        )
+    }
+
     previewCodePayload?.let { (lang, code) ->
         VerdeCodePreviewDialog(
             language = lang,
             code = code,
-            onDismiss = { previewCodePayload = null },
+            initialTitle = previewCodeTitle,
+            initiallySaved = previewCodeSaved,
+            onDismiss = {
+                previewCodePayload = null
+                previewCodeTitle = null
+                previewCodeSaved = false
+            },
             onNotice = onNotice,
         )
     }

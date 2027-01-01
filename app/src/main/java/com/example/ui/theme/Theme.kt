@@ -244,6 +244,35 @@ enum class ThemePreference {
     }
 }
 
+enum class AppLayoutStyle(
+    val id: String,
+    val label: String,
+    val description: String,
+) {
+    CLASSIC(
+        id = "classic",
+        label = "Classic",
+        description = "Clean divider rows & rounded bubbles",
+    ),
+    MODERN_CARD(
+        id = "modern_card",
+        label = "Card Studio",
+        description = "Floating pill nav, card chats & soft bubbles",
+    ),
+    COMPACT_PRO(
+        id = "compact_pro",
+        label = "Compact Pro",
+        description = "Denser chat list & crisp geometric bubbles",
+    );
+
+    companion object {
+        fun fromId(id: String?): AppLayoutStyle =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: CLASSIC
+    }
+}
+
+val LocalAppLayoutStyle = staticCompositionLocalOf { AppLayoutStyle.CLASSIC }
+
 private const val THEME_ANIM_MS = 260
 
 @Composable
@@ -258,6 +287,7 @@ private fun animateColor(target: Color, label: String): Color =
 fun VerdeChatTheme(
     themePreference: ThemePreference = ThemePreference.SYSTEM,
     accentColorId: String = "emerald",
+    layoutStyleId: String = AppLayoutStyle.CLASSIC.id,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (themePreference) {
@@ -315,7 +345,12 @@ fun VerdeChatTheme(
         }
     }
 
-    CompositionLocalProvider(LocalVerdeColors provides verdeColors) {
+    val layoutStyle = AppLayoutStyle.fromId(layoutStyleId)
+
+    CompositionLocalProvider(
+        LocalVerdeColors provides verdeColors,
+        LocalAppLayoutStyle provides layoutStyle,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = Typography,

@@ -9,4 +9,7 @@
     <cache-path
         name="verde_ai_images"
         path="verde_ai_images/" />
+    <cache-path
+        name="verde_code_snippets"
+        path="verde_code_snippets/" />
 </paths>
