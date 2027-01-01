@@ -81,7 +81,24 @@ class MessagingRepository(
     }
 
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val purgedExpiredStatusIds = ConcurrentHashMap.newKeySet<String>()
+    private val statusDelegate by lazy {
+        StatusRepositoryDelegate(
+            db = db,
+            auth = auth,
+            requireUserId = ::requireUserId,
+            batchDeleteRefs = { refs -> batchDeleteRefs(refs) },
+            statusTtlMs = STATUS_TTL_MS,
+        )
+    }
+    private val adminFeedbackDelegate by lazy {
+        AdminFeedbackRepositoryDelegate(
+            db = db,
+            auth = auth,
+            requireUserId = ::requireUserId,
+            wrapFirestoreFlow = { path -> this.wrapFirestoreFlow(path) },
+            batchDeleteRefs = { refs -> batchDeleteRefs(refs) },
+        )
+    }
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
@@ -298,71 +315,11 @@ class MessagingRepository(
         )
     }
 
-    fun observeStatuses(uid: String? = auth.currentUser?.uid): Flow<List<StatusUpdate>> = flow {
-        val currentUid = requireUserId()
-        val effectiveUid = uid?.takeIf { it.isNotBlank() } ?: currentUid
-        val path = "statuses"
-        val cutoff = Timestamp(Date(System.currentTimeMillis() - STATUS_TTL_MS))
+    fun observeStatuses(uid: String? = auth.currentUser?.uid): Flow<List<StatusUpdate>> =
+        statusDelegate.observeStatuses(uid)
 
-        val sharedFlow = db.collection("statuses")
-            .whereArrayContains("allowedUids", effectiveUid)
-            .whereGreaterThan("createdAt", cutoff)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(60L)
-            .snapshots()
-            .map { it.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-            .catch { emit(emptyList()) }
-
-        val ownFlow = db.collection("statuses")
-            .whereEqualTo("authorId", effectiveUid)
-            .whereGreaterThan("createdAt", cutoff)
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(60L)
-            .snapshots()
-            .map { it.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-            .catch { emit(emptyList()) }
-
-        val clockTickerFlow = flow {
-            while (true) {
-                emit(System.currentTimeMillis())
-                delay(30_000L)
-            }
-        }
-
-        emitAll(
-            combine(sharedFlow, ownFlow, clockTickerFlow) { shared, own, nowMs ->
-                (shared + own)
-                    .distinctBy { it.id }
-                    .filter { st -> !st.isExpiredAt(nowMs) }
-                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-            }.distinctUntilChanged()
-        )
-    }
-
-    suspend fun purgeExpiredOwnStatuses(uid: String? = auth.currentUser?.uid) {
-        val currentUid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
-        val effectiveUid = uid?.takeIf { it.isNotBlank() } ?: currentUid
-        if (effectiveUid != currentUid) return
-        val nowMs = System.currentTimeMillis()
-        val cutoff = Timestamp(Date(nowMs - STATUS_TTL_MS))
-        runCatching {
-            val snap = db.collection("statuses")
-                .whereEqualTo("authorId", currentUid)
-                .whereLessThanOrEqualTo("createdAt", cutoff)
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(200L)
-                .get()
-                .await()
-            val docs = snap.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            val expired = docs.filter { st ->
-                st.id.isNotBlank() && purgedExpiredStatusIds.add(st.id)
-            }
-            if (expired.isNotEmpty()) {
-                batchDeleteRefs(expired.map { db.document("statuses/${it.id}") })
-                    .onFailure { expired.forEach { st -> purgedExpiredStatusIds.remove(st.id) } }
-            }
-        }
-    }
+    suspend fun purgeExpiredOwnStatuses(uid: String? = auth.currentUser?.uid) =
+        statusDelegate.purgeExpiredOwnStatuses(uid)
 
     fun observeChannels(limit: Long = 30L): Flow<List<Channel>> = flow {
         requireUserId()
@@ -1760,219 +1717,38 @@ class MessagingRepository(
         songDurationSec: Long? = null,
         audienceMode: String = "ALL",
         allowedUids: List<String> = emptyList(),
-    ): Result<Unit> {
-        val statusId = "st_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val path = "statuses/$statusId"
-        return try {
-            val uid = requireUserId()
-            val mediaLen = mediaData?.length ?: 0
-            val songLen = songData?.length ?: 0
-            require(songLen <= 700_000) { "Selected song is too large. Please pick a shorter clip." }
-            require(mediaLen + songLen <= 895_000) { "Status photo and song exceed cloud size limit. Please pick a shorter song clip." }
-            val safeAvatarUrl = authorPhotoUrl?.take(245_000)?.takeIf {
-                it.length + mediaLen + songLen <= 920_000
-            }
-            val cleanMode = if (audienceMode in listOf("ALL", "ONLY", "EXCEPT")) audienceMode else "ALL"
-            // Never broadcast statuses publicly: always scope to explicit allowedUids (accepted contacts + author).
-            val visibility = "PRIVATE"
-            val cleanAllowed = (allowedUids.filter { it.isNotBlank() } + uid).distinct().take(200)
-            val payload = mapOf(
-                "authorId" to uid,
-                "authorName" to authorName.ifBlank { "You" }.take(80),
-                "authorPhotoUrl" to safeAvatarUrl,
-                "statusType" to statusType.name,
-                "text" to text.trim().take(500),
-                "backgroundColorHex" to backgroundColorHex,
-                "mediaData" to mediaData,
-                "songData" to songData,
-                "songTitle" to songTitle?.trim()?.take(100)?.takeIf { it.isNotEmpty() },
-                "songArtist" to songArtist?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
-                "songDurationSec" to songDurationSec?.coerceIn(0L, 600L),
-                "visibility" to visibility,
-                "audienceMode" to cleanMode,
-                "allowedUids" to cleanAllowed,
-                "viewedBy" to emptyList<String>(),
-                "viewerTimestamps" to emptyMap<String, Long>(),
-                "reactions" to emptyMap<String, String>(),
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            ).filterValues { it != null }
-            db.document(path).set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
-    }
+    ): Result<Unit> = statusDelegate.postStatus(
+        authorName = authorName,
+        authorPhotoUrl = authorPhotoUrl,
+        statusType = statusType,
+        text = text,
+        backgroundColorHex = backgroundColorHex,
+        mediaData = mediaData,
+        songData = songData,
+        songTitle = songTitle,
+        songArtist = songArtist,
+        songDurationSec = songDurationSec,
+        audienceMode = audienceMode,
+        allowedUids = allowedUids,
+    )
 
-    /**
-     * Keeps the current user's active statuses in sync when a chat request is accepted,
-     * declined, or a user is blocked/unblocked.
-     */
-    suspend fun syncStatusAudienceForPeer(peerUid: String, add: Boolean) {
-        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
-        if (peerUid.isBlank() || peerUid == uid) return
-        val nowMs = System.currentTimeMillis()
-        runCatching {
-            val snap = db.collection("statuses")
-                .whereEqualTo("authorId", uid)
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(60L)
-                .get()
-                .await()
-            val docs = snap.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            val batch = db.batch()
-            var ops = 0
-            docs.filter { it.id.isNotBlank() && !it.isExpiredAt(nowMs) }.forEach { st ->
-                val updatedAllowed = if (add) {
-                    if (st.audienceMode != "ALL") return@forEach
-                    (st.allowedUids + uid + peerUid).distinct().take(200)
-                } else {
-                    if (peerUid !in st.allowedUids && st.visibility != "PUBLIC") return@forEach
-                    ((st.allowedUids - peerUid) + uid).distinct().take(200)
-                }
-                if (updatedAllowed != st.allowedUids || st.visibility != "PRIVATE") {
-                    batch.update(
-                        db.document("statuses/${st.id}"),
-                        mapOf(
-                            "visibility" to "PRIVATE",
-                            "allowedUids" to updatedAllowed,
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        )
-                    )
-                    ops++
-                }
-            }
-            if (ops > 0) batch.commit().await()
-        }.onFailure { err ->
-            Log.w("MessagingRepo", "Failed syncing status audience for $peerUid", err)
-        }
-    }
+    suspend fun syncStatusAudienceForPeer(peerUid: String, add: Boolean) =
+        statusDelegate.syncStatusAudienceForPeer(peerUid, add)
 
-    /**
-     * One-time safety migration converting any active legacy PUBLIC statuses owned by [uid]
-     * to PRIVATE scoped strictly to [acceptedPeerUids] + [uid].
-     */
-    suspend fun lockDownLegacyPublicOwnStatuses(uid: String, acceptedPeerUids: Set<String>) {
-        val currentUid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
-        if (uid != currentUid) return
-        val nowMs = System.currentTimeMillis()
-        val cutoff = Timestamp(Date(nowMs - STATUS_TTL_MS))
-        runCatching {
-            val snap = db.collection("statuses")
-                .whereEqualTo("authorId", currentUid)
-                .whereEqualTo("visibility", "PUBLIC")
-                .whereGreaterThan("createdAt", cutoff)
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(60L)
-                .get()
-                .await()
-            val docs = snap.toObjects(StatusUpdate::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            val batch = db.batch()
-            var ops = 0
-            docs.filter { it.id.isNotBlank() && !it.isExpiredAt(nowMs) }.forEach { st ->
-                val lockedAllowed = (acceptedPeerUids + currentUid).distinct().take(200)
-                batch.update(
-                    db.document("statuses/${st.id}"),
-                    mapOf(
-                        "visibility" to "PRIVATE",
-                        "allowedUids" to lockedAllowed,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                )
-                ops++
-            }
-            if (ops > 0) batch.commit().await()
-        }.onFailure { err ->
-            Log.w("MessagingRepo", "Failed locking down legacy public statuses", err)
-        }
-    }
+    suspend fun lockDownLegacyPublicOwnStatuses(uid: String, acceptedPeerUids: Set<String>) =
+        statusDelegate.lockDownLegacyPublicOwnStatuses(uid, acceptedPeerUids)
 
-    suspend fun markStatusViewed(status: StatusUpdate): Result<Unit> {
-        val path = "statuses/${status.id}"
-        return try {
-            val uid = requireUserId()
-            if (uid == status.authorId) return Result.success(Unit)
-            if (uid in status.viewedBy && status.viewerTimestamps.containsKey(uid)) {
-                return Result.success(Unit)
-            }
-            db.document(path).update(
-                mapOf(
-                    "viewedBy" to FieldValue.arrayUnion(uid),
-                    "viewerTimestamps.$uid" to System.currentTimeMillis(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
+    suspend fun markStatusViewed(status: StatusUpdate): Result<Unit> =
+        statusDelegate.markStatusViewed(status)
 
-    suspend fun toggleStatusReaction(status: StatusUpdate, emoji: String): Result<Unit> {
-        val path = "statuses/${status.id}"
-        return try {
-            val uid = requireUserId()
-            val cleanEmoji = emoji.trim().take(16)
-            require(cleanEmoji.isNotEmpty()) { "Emoji must not be empty" }
-            val value: Any = if (status.reactions[uid] == cleanEmoji) {
-                FieldValue.delete()
-            } else {
-                cleanEmoji
-            }
-            db.document(path).update(
-                mapOf(
-                    "reactions.$uid" to value,
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
+    suspend fun toggleStatusReaction(status: StatusUpdate, emoji: String): Result<Unit> =
+        statusDelegate.toggleStatusReaction(status, emoji)
 
-    suspend fun toggleStatusLike(status: StatusUpdate, liked: Boolean): Result<Unit> {
-        val path = "statuses/${status.id}"
-        return try {
-            val uid = requireUserId()
-            val op: FieldValue = if (liked) FieldValue.arrayUnion(uid) else FieldValue.arrayRemove(uid)
-            db.document(path).update(
-                mapOf(
-                    "likedBy" to op,
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
+    suspend fun toggleStatusLike(status: StatusUpdate, liked: Boolean): Result<Unit> =
+        statusDelegate.toggleStatusLike(status, liked)
 
-    suspend fun deleteStatus(statusId: String): Result<Unit> {
-        val path = "statuses/$statusId"
-        return try {
-            requireUserId()
-            db.document(path).delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
-        }
-    }
+    suspend fun deleteStatus(statusId: String): Result<Unit> =
+        statusDelegate.deleteStatus(statusId)
 
     suspend fun createChannel(name: String, description: String): Result<Unit> {
         val channelId = "ch_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -2890,48 +2666,14 @@ class MessagingRepository(
         }
     }
 
-    fun isCurrentUserAdmin(): Boolean {
-        val user = auth.currentUser ?: return false
-        return isVerdeAdminUser(user.email, user.isEmailVerified)
-    }
+    fun isCurrentUserAdmin(): Boolean =
+        adminFeedbackDelegate.isCurrentUserAdmin()
 
-    fun observeMyFeedbackReports(uid: String, limit: Long = 50L): Flow<List<FeedbackReport>> = flow {
-        val current = requireUserId()
-        check(current == uid) { "Cross-user feedback query forbidden" }
-        val path = "feedback_reports"
-        emitAll(
-            db.collection("feedback_reports")
-                .whereEqualTo("userId", uid)
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(limit.coerceIn(1L, 100L))
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(FeedbackReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .distinctUntilChanged()
-                .wrapFirestoreFlow(path)
-        )
-    }
+    fun observeMyFeedbackReports(uid: String, limit: Long = 50L): Flow<List<FeedbackReport>> =
+        adminFeedbackDelegate.observeMyFeedbackReports(uid, limit)
 
-    fun observeAllFeedbackReportsForAdmin(limit: Long = 100L): Flow<List<FeedbackReport>> = flow {
-        requireUserId()
-        if (!isCurrentUserAdmin()) {
-            emit(emptyList())
-            return@flow
-        }
-        val path = "feedback_reports"
-        emitAll(
-            db.collection("feedback_reports")
-                .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(limit.coerceIn(1L, 200L))
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(FeedbackReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .distinctUntilChanged()
-                .wrapFirestoreFlow(path)
-        )
-    }
+    fun observeAllFeedbackReportsForAdmin(limit: Long = 100L): Flow<List<FeedbackReport>> =
+        adminFeedbackDelegate.observeAllFeedbackReportsForAdmin(limit)
 
     suspend fun submitFeedbackReport(
         category: FeedbackCategory,
@@ -2940,87 +2682,23 @@ class MessagingRepository(
         userName: String,
         appVersion: String,
         deviceInfo: String,
-    ): Result<Unit> {
-        val reportId = "fb_${UUID.randomUUID().toString().replace("-", "").take(18)}"
-        val path = "feedback_reports/$reportId"
-        return try {
-            val uid = requireUserId()
-            val user = auth.currentUser
-            val cleanSubject = subject.trim().take(120)
-            val cleanMessage = message.trim().take(2000)
-            require(cleanSubject.isNotEmpty()) { "Please enter a brief subject." }
-            require(cleanMessage.isNotEmpty()) { "Please describe your feedback or bug report." }
-            val cleanName = userName.trim().ifBlank {
-                user?.displayName?.takeIf { it.isNotBlank() } ?: "VerdeChat User"
-            }.take(80)
-            val payload = mutableMapOf<String, Any>(
-                "userId" to uid,
-                "userName" to cleanName,
-                "category" to category.name,
-                "subject" to cleanSubject,
-                "message" to cleanMessage,
-                "status" to FeedbackStatus.OPEN.name,
-                "appVersion" to appVersion.trim().take(40),
-                "deviceInfo" to deviceInfo.trim().take(120),
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-            user?.email?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                payload["userEmail"] = it.take(200)
-            }
-            db.document(path).set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
-    }
+    ): Result<Unit> = adminFeedbackDelegate.submitFeedbackReport(
+        category = category,
+        subject = subject,
+        message = message,
+        userName = userName,
+        appVersion = appVersion,
+        deviceInfo = deviceInfo,
+    )
 
     suspend fun updateFeedbackReportStatus(
         reportId: String,
         status: FeedbackStatus,
         adminNote: String?,
-    ): Result<Unit> {
-        val path = "feedback_reports/$reportId"
-        return try {
-            requireUserId()
-            check(isCurrentUserAdmin()) { "Admin access required." }
-            val updates = mutableMapOf<String, Any>(
-                "status" to status.name,
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-            val cleanNote = adminNote?.trim().orEmpty().take(1000)
-            if (cleanNote.isNotEmpty()) {
-                updates["adminNote"] = cleanNote
-            } else {
-                updates["adminNote"] = FieldValue.delete()
-            }
-            db.document(path).update(updates).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
+    ): Result<Unit> = adminFeedbackDelegate.updateFeedbackReportStatus(reportId, status, adminNote)
 
-    suspend fun deleteFeedbackReport(reportId: String): Result<Unit> {
-        val path = "feedback_reports/$reportId"
-        return try {
-            requireUserId()
-            check(isCurrentUserAdmin()) { "Admin access required." }
-            db.document(path).delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
-        }
-    }
+    suspend fun deleteFeedbackReport(reportId: String): Result<Unit> =
+        adminFeedbackDelegate.deleteFeedbackReport(reportId)
 
     private suspend fun ensureSelfChatExists(uid: String, displayName: String, photoUrl: String?) {
         val selfChatId = "self_$uid"
@@ -3092,213 +2770,24 @@ class MessagingRepository(
 
     // ---- Privacy-First Admin Center & Remote Runtime Config ----
 
-    fun observeSystemStatus(): Flow<SystemStatusConfig> = flow {
-        requireUserId()
-        val path = "app_config/system_status"
-        emitAll(
-            db.document(path)
-                .snapshots()
-                .map { snap ->
-                    if (!snap.exists()) {
-                        SystemStatusConfig()
-                    } else {
-                        snap.toObject(SystemStatusConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                            ?: SystemStatusConfig()
-                    }
-                }
-                .distinctUntilChanged()
-                .catch { e ->
-                    if (e is CancellationException) throw e
-                    Log.w("MessagingRepo", "system_status stream fallback to defaults", e)
-                    emit(SystemStatusConfig())
-                }
-        )
-    }
+    fun observeSystemStatus(): Flow<SystemStatusConfig> =
+        adminFeedbackDelegate.observeSystemStatus()
 
-    fun observeFeatureFlags(): Flow<FeatureFlagsConfig> = flow {
-        requireUserId()
-        val path = "app_config/feature_flags"
-        emitAll(
-            db.document(path)
-                .snapshots()
-                .map { snap ->
-                    if (!snap.exists()) {
-                        FeatureFlagsConfig()
-                    } else {
-                        snap.toObject(FeatureFlagsConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                            ?: FeatureFlagsConfig()
-                    }
-                }
-                .distinctUntilChanged()
-                .catch { e ->
-                    if (e is CancellationException) throw e
-                    Log.w("MessagingRepo", "feature_flags stream fallback to defaults", e)
-                    emit(FeatureFlagsConfig())
-                }
-        )
-    }
+    fun observeFeatureFlags(): Flow<FeatureFlagsConfig> =
+        adminFeedbackDelegate.observeFeatureFlags()
 
-    suspend fun saveSystemStatus(config: SystemStatusConfig): Result<Unit> {
-        val path = "app_config/system_status"
-        return try {
-            requireUserId()
-            check(isCurrentUserAdmin()) { "Admin access required." }
-            val severity = AnnouncementSeverity.fromRaw(config.announcementSeverity).name
-            val payload = mapOf(
-                "announcementEnabled" to config.announcementEnabled,
-                "announcementId" to config.announcementId.trim().take(80),
-                "announcementTitle" to config.announcementTitle.trim().take(80),
-                "announcementBody" to config.announcementBody.trim().take(280),
-                "announcementSeverity" to severity,
-                "maintenanceEnabled" to config.maintenanceEnabled,
-                "maintenanceTitle" to config.maintenanceTitle.trim().ifBlank { "Under maintenance" }.take(80),
-                "maintenanceMessage" to config.maintenanceMessage.trim().ifBlank { "We are improving VerdeChat. Please check back shortly." }.take(280),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-            db.document(path).set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
-    }
+    suspend fun saveSystemStatus(config: SystemStatusConfig): Result<Unit> =
+        adminFeedbackDelegate.saveSystemStatus(config)
 
-    suspend fun saveFeatureFlags(flags: FeatureFlagsConfig): Result<Unit> {
-        val path = "app_config/feature_flags"
-        return try {
-            requireUserId()
-            check(isCurrentUserAdmin()) { "Admin access required." }
-            val payload = mapOf(
-                "verdeAiEnabled" to flags.verdeAiEnabled,
-                "callsEnabled" to flags.callsEnabled,
-                "statusesEnabled" to flags.statusesEnabled,
-                "channelsEnabled" to flags.channelsEnabled,
-                "gifsEnabled" to flags.gifsEnabled,
-                "stickersEnabled" to flags.stickersEnabled,
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-            db.document(path).set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
-    }
+    suspend fun saveFeatureFlags(flags: FeatureFlagsConfig): Result<Unit> =
+        adminFeedbackDelegate.saveFeatureFlags(flags)
 
-    /**
-     * Fetches strictly anonymous aggregate counts via Firestore server-side count().
-     * Zero personal profiles, chats, messages, statuses, calls, or AI threads are read.
-     */
-    suspend fun fetchAdminOverviewStats(): Result<AdminOverviewStats> {
-        val path = "aggregate_stats"
-        return try {
-            requireUserId()
-            check(isCurrentUserAdmin()) { "Admin access required." }
-            val stats = coroutineScope {
-                val usersDef = async {
-                    db.collection("users_public")
-                        .whereEqualTo("discoverable", true)
-                        .count()
-                        .get(AggregateSource.SERVER)
-                        .await()
-                        .count
-                }
-                val channelsDef = async {
-                    db.collection("channels")
-                        .whereEqualTo("visibility", "PUBLIC")
-                        .count()
-                        .get(AggregateSource.SERVER)
-                        .await()
-                        .count
-                }
-                val totalReportsDef = async {
-                    db.collection("feedback_reports")
-                        .count()
-                        .get(AggregateSource.SERVER)
-                        .await()
-                        .count
-                }
-                val openReportsDef = async {
-                    db.collection("feedback_reports")
-                        .whereEqualTo("status", FeedbackStatus.OPEN.name)
-                        .count()
-                        .get(AggregateSource.SERVER)
-                        .await()
-                        .count
-                }
-                val reviewReportsDef = async {
-                    db.collection("feedback_reports")
-                        .whereEqualTo("status", FeedbackStatus.IN_REVIEW.name)
-                        .count()
-                        .get(AggregateSource.SERVER)
-                        .await()
-                        .count
-                }
-                val resolvedReportsDef = async {
-                    db.collection("feedback_reports")
-                        .whereEqualTo("status", FeedbackStatus.RESOLVED.name)
-                        .count()
-                        .get(AggregateSource.SERVER)
-                        .await()
-                        .count
-                }
-                AdminOverviewStats(
-                    discoverableUserCount = usersDef.await(),
-                    publicChannelCount = channelsDef.await(),
-                    totalReports = totalReportsDef.await(),
-                    openReports = openReportsDef.await(),
-                    inReviewReports = reviewReportsDef.await(),
-                    resolvedReports = resolvedReportsDef.await(),
-                    lastRefreshedAtMs = System.currentTimeMillis(),
-                )
-            }
-            Result.success(stats)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, path)
-            Result.failure(e)
-        }
-    }
+    suspend fun fetchAdminOverviewStats(): Result<AdminOverviewStats> =
+        adminFeedbackDelegate.fetchAdminOverviewStats()
 
-    suspend fun deleteChannelPostAsAdmin(channelId: String, postId: String): Result<Unit> {
-        val path = "channels/$channelId/posts/$postId"
-        return try {
-            requireUserId()
-            check(isCurrentUserAdmin()) { "Admin access required." }
-            db.document(path).delete().await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
-        }
-    }
+    suspend fun deleteChannelPostAsAdmin(channelId: String, postId: String): Result<Unit> =
+        adminFeedbackDelegate.deleteChannelPostAsAdmin(channelId, postId)
 
-    suspend fun deleteChannelAsAdmin(channelId: String): Result<Unit> {
-        val path = "channels/$channelId"
-        return try {
-            requireUserId()
-            check(isCurrentUserAdmin()) { "Admin access required." }
-            val postsSnap = db.document(path)
-                .collection("posts")
-                .whereEqualTo("visibility", "PUBLIC")
-                .limit(200L)
-                .get()
-                .await()
-            val refs = postsSnap.documents.map { it.reference } + db.document(path)
-            batchDeleteRefs(refs).getOrThrow()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
-        }
-    }
+    suspend fun deleteChannelAsAdmin(channelId: String): Result<Unit> =
+        adminFeedbackDelegate.deleteChannelAsAdmin(channelId)
 }

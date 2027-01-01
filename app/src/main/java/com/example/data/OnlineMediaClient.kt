@@ -255,7 +255,8 @@ object OnlineMediaClient {
     }
 
     private fun klipyApiKey(): String = try {
-        BuildConfig.KLIPY_API_KEY.trim()
+        val field = BuildConfig::class.java.getField("KLIPY_API_KEY")
+        (field.get(null) as? String).orEmpty().trim()
     } catch (_: Exception) {
         ""
     }

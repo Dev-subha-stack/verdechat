@@ -8,6 +8,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -22,6 +23,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -2055,15 +2058,26 @@ fun ChatDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(MissedCallRed.copy(alpha = recDotAlpha)),
-                                )
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.size(16.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(MissedCallRed.copy(alpha = recDotAlpha * 0.30f)),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(MissedCallRed.copy(alpha = recDotAlpha)),
+                                    )
+                                }
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = formattedRecordTime,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                                     fontWeight = FontWeight.SemiBold,
                                     color = verde.textPrimary,
                                 )
@@ -2137,27 +2151,45 @@ fun ChatDetailScreen(
                         // Slide-up-to-lock indicator above mic button while holding
                         AnimatedVisibility(
                             visible = isRecording && !isRecordingLocked,
-                            modifier = Modifier.align(Alignment.End).padding(end = 12.dp, bottom = 4.dp),
+                            enter = fadeIn(tween(150)) + slideInVertically { it / 2 },
+                            exit = fadeOut(tween(120)) + slideOutVertically { it / 2 },
+                            modifier = Modifier.align(Alignment.End).padding(end = 12.dp, bottom = 6.dp),
                         ) {
+                            val lockArmed = holdDragY < -90f
+                            val lockBg by animateColorAsState(
+                                targetValue = if (lockArmed) verde.accent else verde.composerBackground,
+                                animationSpec = tween(150),
+                                label = "lockPillBg",
+                            )
+                            val lockTint by animateColorAsState(
+                                targetValue = if (lockArmed) Color.White else verde.accent,
+                                animationSpec = tween(150),
+                                label = "lockPillTint",
+                            )
                             Surface(
-                                color = verde.composerBackground,
+                                color = lockBg,
                                 shape = RoundedCornerShape(20.dp),
-                                shadowElevation = 3.dp,
+                                border = BorderStroke(0.75.dp, verde.accent.copy(alpha = if (lockArmed) 0.9f else 0.25f)),
+                                shadowElevation = if (lockArmed) 6.dp else 3.dp,
+                                modifier = Modifier.offset {
+                                    IntOffset(0, (holdDragY * 0.16f).coerceIn(-18f, 0f).roundToInt())
+                                },
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Lock,
                                         contentDescription = "Slide up to lock",
-                                        tint = verde.accent,
+                                        tint = lockTint,
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Text(
-                                        text = "↑ Lock",
+                                        text = if (lockArmed) "Release" else "↑ Lock",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = verde.textSecondary,
+                                        fontWeight = if (lockArmed) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (lockArmed) Color.White else verde.textSecondary,
                                     )
                                 }
                             }
@@ -2516,10 +2548,16 @@ fun ChatDetailScreen(
                                             }
                                         }
                                         Spacer(Modifier.width(8.dp))
+                                        val cancelColor by animateColorAsState(
+                                            targetValue = if (holdDragX < -100f) MissedCallRed else verde.textSecondary,
+                                            animationSpec = tween(140),
+                                            label = "voiceCancelColor",
+                                        )
                                         Text(
-                                            text = "‹ Cancel",
+                                            text = if (holdDragX < -100f) "Release to cancel" else "‹ Cancel",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = if (holdDragX < -100f) MissedCallRed else verde.textSecondary,
+                                            fontWeight = if (holdDragX < -100f) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = cancelColor,
                                             modifier = Modifier.offset {
                                                 IntOffset((holdDragX * 0.2f).roundToInt(), 0)
                                             },

@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -8,11 +9,13 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -120,6 +123,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.ChatMessage
 import com.example.data.MediaHelper
 import com.example.data.MessageType
+import com.example.data.AudioCallFormatters
 import com.example.ui.theme.AttachAudioColor
 import com.example.data.UserPublic
 import com.example.data.VerdeAiClient
@@ -954,16 +958,8 @@ fun WhatsAppMessageBubble(
                                 }
 
                                 MessageType.AUDIO -> {
-                                    val rawBars = message.waveform?.takeIf { it.isNotEmpty() }
-                                        ?: listOf(22L, 48L, 76L, 35L, 84L, 60L, 40L, 72L, 52L, 30L, 66L, 44L, 58L, 82L, 36L, 64L)
-                                    val targetCount = 28
-                                    val bars = remember(rawBars) {
-                                        List(targetCount) { idx ->
-                                            val srcIdx = ((idx.toFloat() / targetCount) * rawBars.size)
-                                                .toInt()
-                                                .coerceIn(0, rawBars.lastIndex)
-                                            rawBars[srcIdx].coerceIn(14L, 100L)
-                                        }
+                                    val bars = remember(message.waveform) {
+                                        AudioCallFormatters.resampleWaveformBars(message.waveform, targetCount = 28)
                                     }
                                     val totalSecs = (message.mediaDurationSec ?: 0L).coerceAtLeast(0L)
                                     var isScrubbing by remember(message.id) { mutableStateOf(false) }
@@ -974,23 +970,38 @@ fun WhatsAppMessageBubble(
                                         else -> 0f
                                     }
                                     val elapsedSecs = (totalSecs * displayProgress).toLong().coerceIn(0L, totalSecs)
-                                    val formatSecs: (Long) -> String = { s ->
-                                        "${s / 60L}:${(s % 60L).toString().padStart(2, '0')}"
-                                    }
                                     val timeText = if ((isPlayingAudio || isScrubbing) && totalSecs > 0L) {
-                                        "${formatSecs(elapsedSecs)} / ${formatSecs(totalSecs)}"
+                                        "${AudioCallFormatters.formatAudioSeconds(elapsedSecs)} / ${AudioCallFormatters.formatAudioSeconds(totalSecs)}"
                                     } else {
-                                        formatSecs(totalSecs)
+                                        AudioCallFormatters.formatAudioSeconds(totalSecs)
                                     }
-                                    val speedLabel = when (audioSpeed) {
-                                        1.5f -> "1.5x"
-                                        2.0f -> "2x"
-                                        else -> "1x"
-                                    }
+                                    val speedLabel = AudioCallFormatters.formatPlaybackSpeed(audioSpeed)
 
                                     val isUploadedAudioFile = !message.mediaFileName.isNullOrBlank() &&
                                         !message.text.equals("Voice message", ignoreCase = true)
                                     val audioBadgeColor = if (isUploadedAudioFile) Color(0xFFF97316) else accent
+                                    val speedBgColor by animateColorAsState(
+                                        targetValue = if (isPlayingAudio || audioSpeed != 1.0f) {
+                                            audioBadgeColor
+                                        } else {
+                                            audioBadgeColor.copy(alpha = 0.14f)
+                                        },
+                                        animationSpec = tween(180),
+                                        label = "audioSpeedBg",
+                                    )
+                                    val speedTextColor by animateColorAsState(
+                                        targetValue = if (isPlayingAudio || audioSpeed != 1.0f) Color.White else audioBadgeColor,
+                                        animationSpec = tween(180),
+                                        label = "audioSpeedTxt",
+                                    )
+                                    val thumbSize by animateDpAsState(
+                                        targetValue = if (isScrubbing) 13.dp else 9.dp,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium,
+                                        ),
+                                        label = "audioThumbSize",
+                                    )
 
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1001,38 +1012,77 @@ fun WhatsAppMessageBubble(
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                         ) {
-                                            Surface(
-                                                color = if (isUploadedAudioFile) audioBadgeColor else audioBadgeColor.copy(alpha = 0.14f),
-                                                shape = CircleShape,
-                                                modifier = Modifier.size(44.dp),
+                                            IconButton(
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onToggleAudioPlay()
+                                                },
+                                                modifier = Modifier
+                                                    .pressScale()
+                                                    .testTag("audio_play_toggle_${message.id}"),
                                             ) {
-                                                IconButton(
-                                                    onClick = onToggleAudioPlay,
-                                                    modifier = Modifier.testTag("audio_play_toggle_${message.id}"),
+                                                Surface(
+                                                    color = if (isUploadedAudioFile) audioBadgeColor else audioBadgeColor.copy(alpha = if (isPlayingAudio) 0.22f else 0.14f),
+                                                    shape = CircleShape,
+                                                    modifier = Modifier.size(42.dp),
                                                 ) {
-                                                    Icon(
-                                                        imageVector = if (isPlayingAudio) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                                        contentDescription = if (isPlayingAudio) "Pause audio" else "Play audio",
-                                                        tint = if (isUploadedAudioFile) Color.White else audioBadgeColor,
-                                                        modifier = Modifier.size(26.dp),
-                                                    )
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        AnimatedContent(
+                                                            targetState = isPlayingAudio,
+                                                            transitionSpec = {
+                                                                (scaleIn(
+                                                                    spring(
+                                                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                                        stiffness = Spring.StiffnessMedium,
+                                                                    )
+                                                                ) + fadeIn(tween(110))) togetherWith (scaleOut(tween(90)) + fadeOut(tween(90)))
+                                                            },
+                                                            label = "audioPlayPauseMorph",
+                                                        ) { playing ->
+                                                            Icon(
+                                                                imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                                contentDescription = if (playing) "Pause audio" else "Play audio",
+                                                                tint = if (isUploadedAudioFile) Color.White else audioBadgeColor,
+                                                                modifier = Modifier.size(24.dp),
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                             if (isUploadedAudioFile) {
                                                 Text(
-                                                    text = formatSecs(if (isPlayingAudio || isScrubbing) elapsedSecs else totalSecs),
+                                                    text = AudioCallFormatters.formatAudioSeconds(if (isPlayingAudio || isScrubbing) elapsedSecs else totalSecs),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = verde.textSecondary,
                                                     fontSize = 10.sp,
                                                 )
                                             }
                                         }
-                                        Spacer(Modifier.width(8.dp))
+                                        Spacer(Modifier.width(6.dp))
                                         Column(modifier = Modifier.weight(1f)) {
+                                            AnimatedVisibility(
+                                                visible = isScrubbing && totalSecs > 0L,
+                                                enter = fadeIn(tween(100)) + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
+                                                exit = fadeOut(tween(90)),
+                                            ) {
+                                                Surface(
+                                                    color = audioBadgeColor,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.padding(bottom = 2.dp),
+                                                ) {
+                                                    Text(
+                                                        text = AudioCallFormatters.formatAudioSeconds(elapsedSecs),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
                                             BoxWithConstraints(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(32.dp)
+                                                    .height(34.dp)
                                                     .pointerInput(message.id, isPlayingAudio) {
                                                         detectTapGestures { offset ->
                                                             if (size.width > 0) {
@@ -1071,7 +1121,7 @@ fun WhatsAppMessageBubble(
                                                 contentAlignment = Alignment.CenterStart,
                                             ) {
                                                 val trackWidth = maxWidth
-                                                val thumbSize = if (isScrubbing) 12.dp else 9.dp
+                                                val headIndex = (displayProgress * bars.size).toInt()
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     verticalAlignment = Alignment.CenterVertically,
@@ -1080,21 +1130,38 @@ fun WhatsAppMessageBubble(
                                                     bars.forEachIndexed { idx, amp ->
                                                         val fraction = idx.toFloat() / bars.size.coerceAtLeast(1)
                                                         val active = (isPlayingAudio || isScrubbing) && fraction <= displayProgress
-                                                        val barHeight = (4f + (amp / 100f) * 22f).dp
+                                                        val nearHead = isPlayingAudio && kotlin.math.abs(idx - headIndex) <= 1
+                                                        val targetHeight = (4f + (amp / 100f) * 20f + if (nearHead) 3.5f else 0f).dp
+                                                        val barHeight by animateDpAsState(
+                                                            targetValue = targetHeight,
+                                                            animationSpec = tween(durationMillis = 120),
+                                                            label = "audioBarH$idx",
+                                                        )
+                                                        val barColor by animateColorAsState(
+                                                            targetValue = if (active) audioBadgeColor else verde.textSecondary.copy(alpha = 0.38f),
+                                                            animationSpec = tween(durationMillis = 110),
+                                                            label = "audioBarC$idx",
+                                                        )
                                                         Box(
                                                             modifier = Modifier
                                                                 .weight(1f)
                                                                 .height(barHeight)
                                                                 .clip(RoundedCornerShape(3.dp))
-                                                                .background(
-                                                                    if (active) audioBadgeColor
-                                                                    else verde.textSecondary.copy(alpha = 0.42f)
-                                                                ),
+                                                                .background(barColor),
                                                         )
                                                     }
                                                 }
                                                 if (isPlayingAudio || isScrubbing || !isUploadedAudioFile) {
                                                     val thumbOffsetX = ((trackWidth - thumbSize) * displayProgress).coerceAtLeast(0.dp)
+                                                    if (isScrubbing) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .offset(x = (thumbOffsetX - 5.dp).coerceAtLeast(0.dp))
+                                                                .size(thumbSize + 10.dp)
+                                                                .clip(CircleShape)
+                                                                .background(audioBadgeColor.copy(alpha = 0.24f)),
+                                                        )
+                                                    }
                                                     Box(
                                                         modifier = Modifier
                                                             .offset(x = thumbOffsetX)
@@ -1112,7 +1179,7 @@ fun WhatsAppMessageBubble(
                                             ) {
                                                 Text(
                                                     text = if (isUploadedAudioFile) message.mediaFileName.orEmpty() else timeText,
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                                     color = if ((isPlayingAudio || isScrubbing) && !isUploadedAudioFile) audioBadgeColor else verde.textSecondary,
                                                     fontWeight = if ((isPlayingAudio || isScrubbing) && !isUploadedAudioFile) FontWeight.SemiBold else FontWeight.Normal,
                                                     maxLines = 1,
@@ -1123,6 +1190,7 @@ fun WhatsAppMessageBubble(
                                                     contentAlignment = Alignment.Center,
                                                     modifier = Modifier
                                                         .minimumInteractiveComponentSize()
+                                                        .pressScale()
                                                         .clip(RoundedCornerShape(10.dp))
                                                         .clickable {
                                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1134,12 +1202,10 @@ fun WhatsAppMessageBubble(
                                                         text = speedLabel,
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = if (isPlayingAudio || audioSpeed != 1.0f) Color.White else audioBadgeColor,
+                                                        color = speedTextColor,
                                                         modifier = Modifier
                                                             .clip(RoundedCornerShape(8.dp))
-                                                            .background(
-                                                                if (isPlayingAudio || audioSpeed != 1.0f) audioBadgeColor else audioBadgeColor.copy(alpha = 0.14f)
-                                                            )
+                                                            .background(speedBgColor)
                                                             .padding(horizontal = 7.dp, vertical = 2.dp),
                                                     )
                                                 }

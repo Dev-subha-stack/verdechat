@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -17,14 +18,18 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -119,6 +124,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.AudioCallFormatters
 import com.example.data.CallAudioCuePlayer
 import com.example.data.CallDirection
 import com.example.data.CallSession
@@ -150,17 +156,7 @@ private val WaEndRed = Color(0xFFEA0038)
 private val WaMutedText = Color(0xB8FFFFFF)
 private val WaSubtleText = Color(0x8FFFFFFF)
 
-private fun formatCallTimer(seconds: Long): String {
-    val safe = seconds.coerceAtLeast(0L)
-    val h = safe / 3600L
-    val m = (safe % 3600L) / 60L
-    val s = safe % 60L
-    return if (h > 0L) {
-        "%d:%02d:%02d".format(h, m, s)
-    } else {
-        "%02d:%02d".format(m, s)
-    }
-}
+private fun formatCallTimer(seconds: Long): String = AudioCallFormatters.formatCallTimer(seconds)
 
 /**
  * Subtle WhatsApp-inspired dark doodle backdrop drawn with Canvas so voice calls
@@ -286,17 +282,102 @@ private fun WhatsAppCallHeader(
             textAlign = if (centered) TextAlign.Center else TextAlign.Start,
         )
         Spacer(Modifier.height(4.dp))
-        Text(
-            text = subtitle,
-            color = if (isConnected) Color(0xE6FFFFFF) else WaMutedText,
-            fontSize = if (centered) 15.sp else 13.sp,
-            fontWeight = if (isConnected) FontWeight.Normal else FontWeight.Normal,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontFeatureSettings = "tnum",
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        AnimatedContent(
+            targetState = subtitle,
+            transitionSpec = {
+                val isTimerTick = isConnected && targetState.contains(':') && initialState.contains(':')
+                if (isTimerTick) {
+                    fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+                } else {
+                    (fadeIn(tween(220)) + slideInVertically { it / 3 }) togetherWith
+                        (fadeOut(tween(160)) + slideOutVertically { -it / 3 })
+                }
+            },
+            label = "callStatusSubtitle",
+        ) { currentText ->
+            Text(
+                text = currentText,
+                color = if (isConnected) Color(0xF0FFFFFF) else WaMutedText,
+                fontSize = if (centered) 15.sp else 13.sp,
+                fontWeight = if (isConnected) FontWeight.Medium else FontWeight.Normal,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveVoiceEqualizer(
+    active: Boolean,
+    muted: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val barCount = 5
+    val barTargets = if (active && !muted) {
+        val infinite = rememberInfiniteTransition(label = "voiceCallEq")
+        listOf(
+            infinite.animateFloat(
+                initialValue = 0.28f,
+                targetValue = 0.92f,
+                animationSpec = infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "eq0",
+            ).value,
+            infinite.animateFloat(
+                initialValue = 0.55f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(tween(540, delayMillis = 80, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "eq1",
+            ).value,
+            infinite.animateFloat(
+                initialValue = 0.36f,
+                targetValue = 0.88f,
+                animationSpec = infiniteRepeatable(tween(380, delayMillis = 160, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "eq2",
+            ).value,
+            infinite.animateFloat(
+                initialValue = 0.62f,
+                targetValue = 0.96f,
+                animationSpec = infiniteRepeatable(tween(510, delayMillis = 40, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "eq3",
+            ).value,
+            infinite.animateFloat(
+                initialValue = 0.24f,
+                targetValue = 0.78f,
+                animationSpec = infiniteRepeatable(tween(460, delayMillis = 120, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "eq4",
+            ).value,
         )
+    } else {
+        List(barCount) { 0.18f }
+    }
+    val barColor by animateColorAsState(
+        targetValue = if (muted) Color.White.copy(alpha = 0.32f) else WaAccentGreen,
+        animationSpec = tween(220),
+        label = "eqColor",
+    )
+    Row(
+        modifier = modifier.height(22.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        barTargets.forEachIndexed { idx, level ->
+            val h by animateDpAsState(
+                targetValue = (4f + level * 18f).dp,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                label = "eqBar$idx",
+            )
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .height(h)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(barColor),
+            )
+        }
     }
 }
 
@@ -310,7 +391,7 @@ private fun WhatsAppPulsingAvatar(
 ) {
     Box(
         contentAlignment = Alignment.Center,
-        modifier = modifier.size(avatarSize + 96.dp),
+        modifier = modifier.size(avatarSize + 108.dp),
     ) {
         if (animateRings) {
             val infinite = rememberInfiniteTransition(label = "waCallRipples")
@@ -318,7 +399,7 @@ private fun WhatsAppPulsingAvatar(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
-                    animation = tween(2200, easing = LinearEasing),
+                    animation = tween(2400, easing = LinearEasing),
                     repeatMode = RepeatMode.Restart,
                 ),
                 label = "wave1",
@@ -327,14 +408,23 @@ private fun WhatsAppPulsingAvatar(
                 initialValue = 0f,
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
-                    animation = tween(2200, delayMillis = 1100, easing = LinearEasing),
+                    animation = tween(2400, delayMillis = 800, easing = LinearEasing),
                     repeatMode = RepeatMode.Restart,
                 ),
                 label = "wave2",
             )
-            listOf(wave1, wave2).forEach { progress ->
-                val ringScale = 1f + progress * 0.56f
-                val ringAlpha = (1f - progress) * 0.24f
+            val wave3 by infinite.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(2400, delayMillis = 1600, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "wave3",
+            )
+            listOf(wave1, wave2, wave3).forEach { progress ->
+                val ringScale = 1f + progress * 0.62f
+                val ringAlpha = (1f - progress) * 0.28f
                 Box(
                     modifier = Modifier
                         .size(avatarSize)
@@ -344,24 +434,34 @@ private fun WhatsAppPulsingAvatar(
                             alpha = ringAlpha
                         }
                         .clip(CircleShape)
-                        .border(1.5.dp, Color.White, CircleShape)
-                        .background(WaAccentGreen.copy(alpha = 0.42f)),
+                        .border(1.5.dp, WaAccentGreen.copy(alpha = 0.85f), CircleShape)
+                        .background(WaAccentGreen.copy(alpha = 0.22f)),
                 )
             }
         } else {
-            // Subtle calm halo during active connected voice call (zero infinite animations)
+            // Soft calm emerald halo during active connected voice call
+            Box(
+                modifier = Modifier
+                    .size(avatarSize + 36.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(WaAccentGreen.copy(alpha = 0.16f), Color.Transparent),
+                        )
+                    ),
+            )
             Box(
                 modifier = Modifier
                     .size(avatarSize + 18.dp)
                     .clip(CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape),
+                    .border(1.dp, WaAccentGreen.copy(alpha = 0.28f), CircleShape),
             )
         }
         Box(
             modifier = Modifier
                 .size(avatarSize)
                 .clip(CircleShape)
-                .border(1.5.dp, Color.White.copy(alpha = 0.14f), CircleShape),
+                .border(2.dp, if (animateRings) Color.White.copy(alpha = 0.22f) else WaAccentGreen.copy(alpha = 0.45f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             UserAvatar(
@@ -568,7 +668,17 @@ fun IncomingCallDialog(
                         )
                     }
 
-                    // Answer (supports both tap and swipe-up just like WhatsApp)
+                    // Answer (supports both tap and swipe-up with spring return feedback)
+                    val animatedDragY by animateFloatAsState(
+                        targetValue = dragOffsetY,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
+                        label = "answerDragSpring",
+                    )
+                    val swipeProgress = (-animatedDragY / acceptThresholdPx).coerceIn(0f, 1f)
+                    val readyToAnswer = dragOffsetY <= -acceptThresholdPx
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.pointerInput(session.id) {
@@ -591,48 +701,74 @@ fun IncomingCallDialog(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .alpha(chevronAlpha)
+                                .alpha(if (readyToAnswer) 1f else chevronAlpha)
                                 .offset { IntOffset(0, (answerBouncePx * 0.45f).roundToInt()) },
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.KeyboardArrowUp,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.72f),
+                                tint = if (readyToAnswer) WaAccentGreen else Color.White.copy(alpha = 0.72f),
                                 modifier = Modifier.size(22.dp),
                             )
-                            Text(
-                                text = "Swipe up or tap",
-                                color = Color.White.copy(alpha = 0.56f),
-                                fontSize = 11.sp,
-                            )
+                            AnimatedContent(
+                                targetState = readyToAnswer,
+                                transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(100)) },
+                                label = "swipeHintLabel",
+                            ) { armed ->
+                                Text(
+                                    text = if (armed) "Release to answer" else "Swipe up or tap",
+                                    color = if (armed) WaAccentGreen else Color.White.copy(alpha = 0.56f),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (armed) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            }
                         }
                         Spacer(Modifier.height(8.dp))
-                        Surface(
-                            color = WaAnswerGreen,
-                            shape = CircleShape,
-                            shadowElevation = 8.dp,
-                            modifier = Modifier
-                                .offset {
-                                    val y = if (dragOffsetY < 0f) dragOffsetY else answerBouncePx
-                                    IntOffset(0, y.roundToInt())
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .offset {
+                                        val y = if (dragOffsetY < 0f) animatedDragY else answerBouncePx
+                                        IntOffset(0, y.roundToInt())
+                                    }
+                                    .size(68.dp)
+                                    .graphicsLayer {
+                                        val s = 1f + swipeProgress * 0.42f
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = swipeProgress * 0.45f
+                                    }
+                                    .clip(CircleShape)
+                                    .background(WaAnswerGreen),
+                            )
+                            Surface(
+                                color = WaAnswerGreen,
+                                shape = CircleShape,
+                                shadowElevation = (8f + swipeProgress * 8f).dp,
+                                modifier = Modifier
+                                    .offset {
+                                        val y = if (dragOffsetY < 0f) animatedDragY else answerBouncePx
+                                        IntOffset(0, y.roundToInt())
+                                    }
+                                    .size(68.dp)
+                                    .scale(1f + swipeProgress * 0.08f)
+                                    .pressScale()
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        CallAudioCuePlayer.stopForSession(session.id)
+                                        onAccept()
+                                    }
+                                    .testTag("accept_incoming_call"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
+                                        contentDescription = "Answer call",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(30.dp),
+                                    )
                                 }
-                                .size(68.dp)
-                                .pressScale()
-                                .clip(CircleShape)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    CallAudioCuePlayer.stopForSession(session.id)
-                                    onAccept()
-                                }
-                                .testTag("accept_incoming_call"),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Call,
-                                    contentDescription = "Answer call",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(30.dp),
-                                )
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -1163,12 +1299,22 @@ fun CallOverlayDialog(
                     ) {
                         itemsIndexed(session.groupParticipants, key = { _, p -> p.userId }) { idx, participant ->
                             val isSpeaking = callConnected && idx == activeSpeakerIndex
+                            val speakerBorderColor by animateColorAsState(
+                                targetValue = if (isSpeaking) WaAnswerGreen else Color.White.copy(alpha = 0.08f),
+                                animationSpec = tween(220),
+                                label = "groupSpeakerBorder",
+                            )
+                            val speakerCardBg by animateColorAsState(
+                                targetValue = if (isSpeaking) Color(0xFF192B24) else WaDockSurface.copy(alpha = 0.92f),
+                                animationSpec = tween(220),
+                                label = "groupSpeakerBg",
+                            )
                             Surface(
-                                color = WaDockSurface.copy(alpha = 0.92f),
+                                color = speakerCardBg,
                                 shape = RoundedCornerShape(18.dp),
                                 border = BorderStroke(
                                     width = if (isSpeaking) 2.dp else 0.75.dp,
-                                    color = if (isSpeaking) WaAnswerGreen else Color.White.copy(alpha = 0.08f),
+                                    color = speakerBorderColor,
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1197,14 +1343,18 @@ fun CallOverlayDialog(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    if (isSpeaking) {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = isSpeaking,
+                                        enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(tween(140)),
+                                        exit = scaleOut(tween(120)) + fadeOut(tween(120)),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(10.dp),
+                                    ) {
                                         Surface(
                                             color = WaAnswerGreen,
                                             shape = CircleShape,
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(10.dp)
-                                                .size(22.dp),
+                                            modifier = Modifier.size(22.dp),
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Icon(
@@ -1249,6 +1399,18 @@ fun CallOverlayDialog(
                         animateRings = !callConnected && permissionsGranted && callError == null,
                         avatarSize = if (isVideoCall) 156.dp else 188.dp,
                     )
+
+                    AnimatedVisibility(
+                        visible = callConnected && !isVideoCall,
+                        enter = fadeIn(tween(240)) + scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
+                        exit = fadeOut(tween(150)),
+                    ) {
+                        LiveVoiceEqualizer(
+                            active = callConnected,
+                            muted = muted,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
 
                     AnimatedVisibility(
                         visible = muted,
@@ -1511,10 +1673,15 @@ fun CallOverlayDialog(
                     .padding(horizontal = 16.dp, vertical = 20.dp),
             ) {
                 Surface(
-                    color = WaDockSurface.copy(alpha = if (showRemoteVideo) 0.88f else 0.96f),
+                    color = WaDockSurface.copy(alpha = if (showRemoteVideo) 0.86f else 0.94f),
                     shape = RoundedCornerShape(36.dp),
-                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.08f)),
-                    shadowElevation = 14.dp,
+                    border = BorderStroke(
+                        width = 0.85.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.05f)),
+                        ),
+                    ),
+                    shadowElevation = 18.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = if (isVideoCall) 420.dp else 330.dp),

@@ -1,5 +1,12 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -121,51 +128,60 @@ fun CallsTab(
                     actionIconContentColor = verde.topBarContent,
                 ),
                 title = {
-                    if (searchOpen) {
-                        Surface(
-                            color = if (verde.isDark) Color(0xFF20272B) else Color(0xFFF0F2F5),
-                            shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    AnimatedContent(
+                        targetState = searchOpen,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + slideInHorizontally { it / 6 }) togetherWith
+                                (fadeOut(tween(120)) + slideOutHorizontally { -it / 6 })
+                        },
+                        label = "callsSearchTitleMorph",
+                    ) { isSearching ->
+                        if (isSearching) {
+                            Surface(
+                                color = if (verde.isDark) Color(0xFF20272B) else Color(0xFFF0F2F5),
+                                shape = RoundedCornerShape(24.dp),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Search,
-                                    contentDescription = null,
-                                    tint = verde.textSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = "Search calls...",
-                                            color = verde.textSecondary,
-                                            fontSize = 15.sp,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Search,
+                                        contentDescription = null,
+                                        tint = verde.textSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(
+                                                text = "Search calls...",
+                                                color = verde.textSecondary,
+                                                fontSize = 15.sp,
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = searchQuery,
+                                            onValueChange = { searchQuery = it },
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = verde.textPrimary, fontSize = 15.sp),
+                                            cursorBrush = SolidColor(verde.accent),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("search_calls_input"),
                                         )
                                     }
-                                    BasicTextField(
-                                        value = searchQuery,
-                                        onValueChange = { searchQuery = it },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = verde.textPrimary, fontSize = 15.sp),
-                                        cursorBrush = SolidColor(verde.accent),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("search_calls_input"),
-                                    )
                                 }
                             }
+                        } else {
+                            Text(
+                                text = "Calls",
+                                fontWeight = FontWeight.Normal,
+                                fontSize = 23.sp,
+                                letterSpacing = (-0.2).sp,
+                            )
                         }
-                    } else {
-                        Text(
-                            text = "Calls",
-                            fontWeight = FontWeight.Normal,
-                            fontSize = 23.sp,
-                            letterSpacing = (-0.2).sp,
-                        )
                     }
                 },
                 actions = {
@@ -348,6 +364,7 @@ fun CallsTab(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
+                                    .animateItem()
                                     .fillMaxWidth()
                                     .clickable {
                                         if (log.peerUid != currentUserId) {
@@ -395,16 +412,19 @@ fun CallsTab(
                                     }
                                 }
                                 if (log.peerUid != currentUserId) {
-                                    IconButton(onClick = {
-                                        onStartCall(
-                                            ActiveCallSession(
-                                                peerUid = log.peerUid,
-                                                peerName = log.peerName,
-                                                peerPhotoUrl = resolvedPeerPhoto,
-                                                callType = callType,
+                                    IconButton(
+                                        onClick = {
+                                            onStartCall(
+                                                ActiveCallSession(
+                                                    peerUid = log.peerUid,
+                                                    peerName = log.peerName,
+                                                    peerPhotoUrl = resolvedPeerPhoto,
+                                                    callType = callType,
+                                                )
                                             )
-                                        )
-                                    }) {
+                                        },
+                                        modifier = Modifier.pressScale(),
+                                    ) {
                                         Icon(
                                             imageVector = if (callType == CallType.VIDEO) Icons.Filled.Videocam else Icons.Filled.Call,
                                             contentDescription = "Call again",
